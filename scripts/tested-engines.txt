@@ -1,0 +1,8 @@
+# The Docker engines that the install was tested on. A line is a part of the
+# name that "docker info" gives (OperatingSystem and ServerVersion).
+# Docker Engine in a container (Docker in Docker, image docker:29-dind)
+Alpine Linux
+# Docker Engine on Ubuntu, amd64 (27 December 2026)
+Ubuntu 24.04
+# OrbStack on macOS, arm64 (27 December 2026)
+OrbStack

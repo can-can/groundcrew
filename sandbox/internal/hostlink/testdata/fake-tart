@@ -1,0 +1,43 @@
+#!/bin/bash
+# A fake "tart" for the tests of the host agent. The state is in $FAKE_TART_DIR:
+# vms/<name> has "running" or "stopped". "exec" runs the command on this machine.
+# The file "oci" has the names of the images in the cache.
+# When the file "guest" is there, it runs in the place of a script that comes
+# on stdin (bash -s -- ARGUMENTS), with the same arguments.
+D="$FAKE_TART_DIR"
+echo "$*" >> "$D/calls"
+verb="$1"; shift
+case "$verb" in
+  list)
+    case " $* " in
+      *" oci "*) cat "$D/oci" 2>/dev/null; exit 0 ;;
+      *" --quiet "*) ls "$D/vms"; exit 0 ;;
+    esac
+    echo "Source Name Disk Size Accessed State"
+    for f in "$D"/vms/*; do [ -f "$f" ] && echo "local $(basename "$f") 50 20 now $(cat "$f")"; done
+    exit 0
+    ;;
+  clone) echo "no auto prune: ${TART_NO_AUTO_PRUNE:-}" >> "$D/calls"; [ -f "$D/vms/$1" ] || grep -qsxF "$1" "$D/oci" || { echo "no source" >&2; exit 1; }; echo stopped > "$D/vms/$2" ;;
+  set) : ;;
+  run)
+    if [ -f "$D/run-fail" ]; then echo "The number of VMs exceeds the system limit"; exit 1; fi
+    echo running > "$D/vms/$1"
+    while [ "$(cat "$D/vms/$1" 2>/dev/null)" = running ]; do sleep 0.1; done
+    ;;
+  exec)
+    [ "$1" = -i ] && shift
+    vm="$1"; shift
+    [ "$(cat "$D/vms/$vm" 2>/dev/null)" = running ] || { echo "VM is not running" >&2; exit 1; }
+    [ -f "$D/exec-not-ready" ] && { echo "guest agent is not ready" >&2; exit 1; }
+    if [ -f "$D/guest" ] && [ "$2" = -s ]; then
+      shift 3
+      cat > /dev/null
+      set -- /bin/bash "$D/guest" "$@"
+    fi
+    cd "$D/home" && exec "$@"
+    ;;
+  stop) while [ $# -gt 1 ]; do shift; done; [ -f "$D/vms/$1" ] || exit 2; echo stopped > "$D/vms/$1" ;;
+  delete) rm -f "$D/vms/$1" ;;
+  rename) mv "$D/vms/$1" "$D/vms/$2" ;;
+  *) echo "fake tart: unknown $verb" >&2; exit 2 ;;
+esac

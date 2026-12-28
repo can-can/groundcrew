@@ -1,0 +1,75 @@
+/* The colours, the font and the curves of the portal, light and dark. */
+@import "@fontsource-variable/overpass/wght.css";
+
+:root {
+  color-scheme: light dark;
+  --bg: #edf0ea;
+  --panel: #fff;
+  --soft: #f3f5f1;
+  --ink: #16201b;
+  --mute: #55625b;
+  --line: #d8ddd6;
+  --edge: #89948d;
+  --run: #12694a;
+  --run-bg: #d9eee3;
+  --wait: #7a5000;
+  --wait-bg: #fbeabd;
+  --bad: #a52a1e;
+  --bad-bg: #fbe1dc;
+  --idle-bg: #e5e9e3;
+  --focus: #1b5fc1;
+  --sun: #ffc917;
+  --on-sun: #14201b;
+
+  /* The navigation is dark in both themes. */
+  --rail: #0f3a2c;
+  --rail-on: #17503d;
+  --rail-ink: #eaf4ee;
+  --rail-mute: #a9cbbb;
+
+  /* The picture of the apron, and the signs on it. */
+  --grass: #1d6a4e;
+  --mown: #22745690;
+  --concrete: #b9c0b8;
+  --joint: #a7afa6;
+  --tarmac: #87918a;
+  --lead: #e0a800;
+  --cast: #2a35304d;
+  --sign: #14211b;
+  --sign-mute: #b9c8c0;
+  --night: 0;
+
+  --sans: "Overpass Variable", system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e1512;
+    --panel: #17201b;
+    --soft: #1c2621;
+    --ink: #e8eeea;
+    --mute: #9fada5;
+    --line: #2a3530;
+    --edge: #6f7d75;
+    --run: #86d8b1;
+    --run-bg: #143c2b;
+    --wait: #f0c667;
+    --wait-bg: #40300b;
+    --bad: #ffa094;
+    --bad-bg: #4a1f1a;
+    --idle-bg: #27322c;
+    --focus: #8ab8ff;
+    --rail: #0a2a20;
+    --rail-on: #134232;
+    --grass: #0d3427;
+    --mown: #103d2e;
+    --concrete: #4d5852;
+    --joint: #434d48;
+    --tarmac: #333d38;
+    --lead: #c79a10;
+    --cast: #0007;
+    --sign: #07100c;
+    --night: 1;
+  }
+}

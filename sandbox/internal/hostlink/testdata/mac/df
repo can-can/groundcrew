@@ -1,0 +1,7 @@
+#!/bin/bash
+# A fake "df" for the tests of build-image.sh: FAKE_FREE_GB are free. The VM of
+# a build uses 25 GB of them.
+free="${FAKE_FREE_GB:-500}"
+[ ! -f "$FAKE_TART_DIR/vms/gc-base-build" ] || free=$((free - 25))
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/disk3s5 971350180 1 $((free * 1048576)) 50% /"

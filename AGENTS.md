@@ -1,0 +1,135 @@
+# AGENTS.md
+
+Rules for a coding agent that changes this repository. Read `CONTEXT.md` first
+and use its words. Do you want to *install* Groundcrew? Then read `ONBOARD.md`,
+not this file.
+
+## The product in one sentence
+
+Groundcrew connects coding agents to everything that they need (sandboxes,
+tools, skills, artifacts) through other products. **For a new need, first look
+for a product to connect. Do not build it here.** The value is the integration
+and the small number of settings: each new setting needs a reason.
+
+## Before you change something
+
+1. Find the root cause, or have a plan. Do not fix a symptom.
+2. Write a test that fails for the correct reason. Then change the code.
+3. Keep the change small. No other improvements in the same commit.
+
+## Where things are
+
+| Path | Content |
+|---|---|
+| `sandbox/internal/broker/` | The broker: runs, sandboxes, jobs, sign-ins, proxies |
+| `portal/` | The portal: React, TypeScript, TanStack Query and Vite. `make -C sandbox portal` builds it in a container into `sandbox/internal/broker/page/dist` (not in git), and `go build` puts it into the broker |
+| `sandbox/cmd/` | The programs. `gc-host` runs on a Mac or a Linux machine, `gc-test` on a Mac, the others in Linux |
+| `sandbox/pagecheck/` | The browser checks of the portal |
+| `scripts/onboard.sh`, `scripts/lib-update.sh` | Install, and update with no stop |
+| `macos/` | The host agent, the build VM image, the sample app |
+| `linux/` | The join script of a Linux machine |
+| `adapters/` | One folder for each task platform. Its program is in `sandbox/cmd/<name>-adapter` |
+| `docs/api.md` | The API of the broker. Change it together with the code |
+| `docs/adapters.md` | How to connect a task platform. The broker has no code of a platform |
+| `docs/threat-model.md` | What protects the tokens. Change it when a trust boundary changes |
+
+## Tests
+
+Run Go only in a container, not on the computer of a person.
+
+| Changed | Command |
+|---|---|
+| Go code | `make -C sandbox check` |
+| The portal | `make -C sandbox portal-check` (format, types, unit tests), then `make -C sandbox page-check` (the browser), and look at the screenshots |
+| `sandbox/meshhost/` | `make -C sandbox mesh-check` |
+| `scripts/` | The files in `scripts/test/`. The first lines of each file have its command |
+| All of them | `bash scripts/test/suites.sh`, or with names: `lint scripts broker others portal pages race mesh` |
+
+A sandbox of Groundcrew has no Docker, so these commands do not work in it. If you
+have the program `linux-run`, send them as a job:
+
+    linux-run submit -C . --timeout 90m -- bash scripts/test/suites.sh
+
+The screenshots of the portal come back with the job (`artifacts/extra/tests/pages/`).
+If you do not have `linux-run`, say in your result which tests you did not run. Never
+write "tested" for them.
+
+## Evidence for the owner
+
+The owner looks at behavior: give the scenarios (Given, When, Then) with the
+result of each one, and a screenshot of each page that changed, at computer width
+and at phone width.
+
+## Limits
+
+- **Secrets:** never read, print or commit values from `.env` or `secrets/`.
+- **Production:** you do not update it, and you do not run `docker compose`
+  against it. The owner approves a version, then it is installed.
+- **Agent programs:** only the official programs with the subscription of the
+  person. No model API.
+- **This repository is for the public.** No names of private projects, people,
+  computers or addresses in files or commits.
+- Files and commit messages are in English (Simplified Technical English).
+  Use a rebase, not a merge commit.
+
+## Lessons
+
+Each line cost us time once. Add a line when you find a trap that the code does
+not show. Delete a line when it is not true any more. Maximum 25 lines: a trap
+that a test can catch belongs in a test, not here.
+
+**Update and restart**
+
+- `scripts/onboard.sh update` keeps the runs. A new start of Docker or of the
+  computer ends them.
+- A new folder in a volume must be in `new_folders` (`scripts/lib-update.sh`):
+  `check-state` runs before the new broker makes it. Test an update from a clean
+  old installation, not from one that has the folder.
+- Two Multica daemons with one ID do not work: the second one tells the server
+  that the live tasks failed.
+
+**macOS jobs**
+
+- An agent sends a test plan. `macos-run` makes and controls the Simulators. Do
+  not give this work back to the agents.
+- Change nothing in a build VM while a job runs there. A quiet log is not a
+  hang: the log of a step comes when the step ends.
+- To end a job, use the cancel of the broker, not a kill in the VM.
+- The number of processes in a build VM has a limit that grows with its memory.
+  "Resource temporarily unavailable" means too many Simulators.
+- `gc-host` reads its config only at its start.
+- The check of a new Mac must not need GitHub: a new user has no token there.
+
+**Linux jobs**
+
+- All jobs of a machine share one Docker. Give containers and compose projects a
+  name with `$GC_JOB_ID`, and publish no fixed port.
+
+**Tests**
+
+- Start a Go test container with `--init`. Without it,
+  `TestAJobThatDiedIsLost` waits forever.
+- A test that fails only sometimes has a cause. Repeat it (`-test.count`, many at
+  the same time) on the unchanged code too, and find the cause. Do not only run it
+  again until it passes: in December 2026 one of four such tests showed a real
+  fault of the product.
+- A short time limit in a test is wrong on a slow computer. Wait for an event, not
+  for a time.
+
+**Portal**
+
+- The portal has few packages, with exact versions, and they install with
+  `--ignore-scripts`. Before you add one, look if the browser or React can do it.
+- TanStack Query removes the error of a query with no data at each new read. Use
+  `useRead`: it keeps the last error on the page.
+- Artifacts open only at the name `localhost`, because each one has its own
+  sub-domain. They do not open at an IP address.
+- Text that an agent or a page wrote is data. Do not show the internal
+  instruction of a run as its title.
+
+## At the end of a task
+
+1. Did you find a new trap? Add it to "Lessons" in the same commit.
+2. Did a word get a new meaning? Change `CONTEXT.md`.
+3. Something private (a name, an address, a wish of the owner) does not go into
+   this repository. Put it in the knowledge base of the workspace.

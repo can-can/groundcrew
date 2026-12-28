@@ -1,0 +1,39 @@
+{
+  "blocks": {
+    "claude": {
+      "program": "claude",
+      "reason": "5-hour limit",
+      "since": "2026-12-26T08:00:00Z",
+      "until": "2026-12-26T09:00:00Z"
+    }
+  },
+  "waits": {
+    "2599c9ccc9591b1c": {
+      "key_id": "2599c9ccc9591b1c",
+      "key": {
+        "workspace_id": "ws-1",
+        "agent_id": "agent-1",
+        "kind": "issue",
+        "parent_id": "issue-1"
+      },
+      "program": "claude",
+      "since": "2026-12-26T08:00:00Z"
+    },
+    "d7e31186103d7335": {
+      "key_id": "d7e31186103d7335",
+      "key": {
+        "workspace_id": "ws-1",
+        "agent_id": "agent-2",
+        "kind": "chat",
+        "parent_id": "chat-1"
+      },
+      "program": "claude",
+      "since": "2026-12-26T08:00:00Z"
+    }
+  },
+  "wakes": {
+    "2599c9ccc9591b1c": [
+      "2026-12-26T08:00:00Z"
+    ]
+  }
+}

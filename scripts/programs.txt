@@ -1,0 +1,18 @@
+# The agent programs of other companies in the sandbox. Their licenses do not let
+# us give copies to others, so each installation gets them from the official
+# address (scripts/programs.sh).
+#
+# To take a new version, change its two lines. The checksum is a SHA-256 or a
+# SHA-512:
+#   claude  the field dist.integrity of the npm package for the processor, as hex
+#   agy     the release manifest of Google (SHA-512):
+#           antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_<arch>.json
+#   grok    xAI gives none. Take it from the file, and write the date here: 2026-12-19
+#
+# name arch bytes checksum file-in-the-download (-: it is the program) address
+claude amd64 165696364 f9ed3414ca370ccfc92c40fbc54761b13ec318a8331ae0ae150e13b11c5bd0ea88d982542a3dade93e315259f95809b72c46fd10c5ce182800da18947e1303cd package/claude https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.354.tgz
+claude arm64 170237569 ecdba19ada6c2f2fc0e12020ecc5354ad3cc4a39eedb4031d6d077636d9ad6b8a7651f5b876c65e7c7aaa2d53c865b5b72b41fae1bc791e51ad2d7cf9744cbe0 package/claude https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.354.tgz
+agy amd64 130971707 30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0 antigravity https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz
+agy arm64 120072918 285b61051acd1d6ff45caf837e7ec8c967fd19ebaae3f9f497f1e1518d90c7eed0cff59a5d210d59f52488655868e405f4fef4cd3d9c9908cd7288edf75cd474 antigravity https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-arm/cli_linux_arm64.tar.gz
+grok amd64 217900104 96b7d436d7405eb8b4da5ad5fd9f97c900b8d63175682aa41db119a5ec1c29c0 - https://x.ai/cli/grok-1.0.116-linux-x86_64
+grok arm64 186134128 a6ca2d0d93579b4f035037e791e0c2079929a4c905ce61a6fe037ce82636f07c - https://x.ai/cli/grok-1.0.116-linux-aarch64

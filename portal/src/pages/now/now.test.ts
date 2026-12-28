@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { BrokerState, KeyRow, Label, Sandbox } from "../../api/types.ts";
+import { needsOf } from "./needs.ts";
+import { movesOf, placed, type Seen, standsOf } from "./scene.ts";
+
+const label = (n: number, more: Partial<Label> = {}): Label => ({
+  kind: "issue",
+  platform: "acme",
+  issue: `DEMO-${n}`,
+  issue_id: `i${n}`,
+  title: `Title ${n}`,
+  agent: "Leo",
+  workspace: "App",
+  ...more,
+});
+const sandbox = (n: number, runs: Partial<Sandbox["runs"][0]>[] = [{}], more: Partial<Label> = {}): Sandbox => ({
+  key_id: `s${n}`,
+  label: label(n, more),
+  state: "running",
+  old: false,
+  can_delete: false,
+  runs: runs.map((r) => ({
+    id: `r${n}`,
+    program: "claude",
+    state: "running",
+    since: new Date(Date.UTC(2026, 11, 9, 8, n)).toISOString(),
+    can_stop: true,
+    ...r,
+  })),
+});
+const state = (more: Partial<BrokerState>) =>
+  ({
+    now: "2026-12-09T09:00:00Z",
+    sandboxes: [],
+    macs: [],
+    queue: [],
+    last_jobs: [],
+    faults: [],
+    ...more,
+  }) as unknown as BrokerState;
+
+test("a stand is a sandbox with a run, and it tells the last step", () => {
+  const s = state({
+    sandboxes: [
+      sandbox(2, [{ step: "Runs npm test" }]),
+      sandbox(1, [{ state: "starting", step: "old" }]),
+      sandbox(3, []),
+    ],
+  });
+  assert.deepEqual(
+    standsOf(s, []).map((x) => [x.id, x.who, x.code, x.title, x.state, x.says]),
+    [
+      ["s1", "Leo", "DEMO-1", "Title 1", "starts", "Starts"],
+      ["s2", "Leo", "DEMO-2", "Title 2", "works", "Runs npm test"],
+    ],
+  );
+});
+
+test("a task at a usage limit keeps its stand", () => {
+  const wait = (n: number) => ({
+    key_id: `s${n}`,
+    key: { platform: "acme", agent_id: "a", kind: "issue", parent_id: `i${n}` },
+    program: "claude",
+    since: "2026-12-09T08:30:00Z",
+  });
+  const s = state({
+    sandboxes: [sandbox(1, []), sandbox(2)],
+    limits: { blocks: [], waits: [wait(1), wait(2), wait(9)] },
+  });
+  const got = standsOf(s, []);
+  assert.deepEqual(
+    got.map((x) => [x.id, x.state, x.code]),
+    [
+      ["s2", "works", "DEMO-2"], // a run is more than an old wait
+      ["s1", "limit", "DEMO-1"],
+      ["s9", "limit", "Issue"], // its sandbox is gone
+    ],
+  );
+  assert.equal(got[1].says, "At a usage limit");
+  const until = (t: string) =>
+    standsOf(
+      { ...s, limits: { blocks: [{ program: "claude", reason: "", since: "", until: t }], waits: [wait(1)] } },
+      [],
+    )
+      .filter((x) => x.state === "limit")
+      .map((x) => x.says)
+      .join();
+  assert.match(until("2026-12-09T12:00:00Z"), /^At a limit until \d\d:\d\d$/);
+  assert.match(until("2026-12-12T12:00:00Z"), /^At a limit until \S+ \S+, \d\d:\d\d$/); // a different day
+});
+
+test("the task of the portal, a chat and a model check have a name", () => {
+  const s = state({
+    sandboxes: [
+      sandbox(1, [{ program: "codex" }], { kind: "task", issue: "", issue_id: "", task: "7f", agent: "" }),
+      sandbox(2, [{}], { kind: "chat", issue: "", issue_id: "", title: "" }),
+      sandbox(3, [{}], { kind: "probe", issue: "", issue_id: "", agent: "claude" }),
+    ],
+  });
+  const task = { task: "7f", prompt: "Fix\nthe test" } as never;
+  assert.deepEqual(
+    standsOf(s, [task]).map((x) => [x.who, x.code, x.title]),
+    [
+      ["Codex", "Task 7f", "Fix the test"],
+      ["Leo", "Chat", "App"],
+      ["Groundcrew", "", "Model check: Claude"],
+    ],
+  );
+});
+
+test("a stand keeps its place", () => {
+  assert.deepEqual(placed([], []), [null, null, null, null]);
+  assert.deepEqual(placed([], ["a", "b"]), ["a", "b", null, null]);
+  assert.deepEqual(placed(["a", "b", "c", null], ["c", "d"]), ["d", null, "c", null]);
+  assert.deepEqual(placed(["a", "b", "c", "d", "e"], ["a", "d"]), ["a", null, null, "d"]);
+  const many = [..."abcdefghijklmn"];
+  assert.deepEqual(placed([], many), many);
+  assert.deepEqual(placed(many, ["a", "b", "g"]), ["a", "b", null, null, null, null, "g"]);
+});
+
+test("a vehicle shows only what is new", () => {
+  const seen = (more: Partial<Seen>): Seen => ({
+    stands: standsOf(state({ sandboxes: [sandbox(1)] }), []),
+    jobs: [],
+    calls: [],
+    ...more,
+  });
+  const call = (at: string, key_id = "s1") => ({ at, key_id, action: "linear.create_issue" });
+  const old = seen({ calls: [call("2026-12-09T08:00:00Z")] });
+  assert.deepEqual(movesOf(undefined, old), []);
+  assert.deepEqual(movesOf(old, old), []);
+  assert.deepEqual(
+    movesOf(old, seen({ calls: [call("2026-12-09T08:00:05Z"), call("2026-12-09T08:00:06Z", "gone"), ...old.calls] })),
+    [{ kind: "call", id: "s1", service: "linear" }],
+  );
+  // The page read the calls for the first time: they are not new.
+  assert.deepEqual(movesOf(seen({ calls: undefined }), old), []);
+  const job = { id: "j1", label: label(1) };
+  assert.deepEqual(movesOf(seen({}), seen({ jobs: [job, { id: "j2", label: label(1, { agent: "Ivy" }) }] })), [
+    { kind: "job", id: "s1" },
+  ]);
+  const waits = seen({});
+  waits.stands = waits.stands.map((x) => ({ ...x, state: "limit" as const }));
+  assert.deepEqual(movesOf(waits, seen({})), [{ kind: "resume", id: "s1" }]);
+});
+
+test("what needs the person: problems first, and a computer that is off only when a job waits", () => {
+  const key = (more: Partial<KeyRow>): KeyRow => ({
+    id: "k",
+    title: "Key",
+    who: "",
+    kept: "store",
+    state: "ok",
+    ends: null,
+    since: null,
+    page: "access",
+    ...more,
+  });
+  const mac = { name: "mac-1", online: false } as never;
+  assert.deepEqual(needsOf(state({ macs: [mac] }), [key({})], undefined), []);
+  const got = needsOf(
+    state({
+      macs: [mac],
+      queue: [{ id: "j", label: label(1) } as never],
+      faults: [{ id: "f", at: "2026-12-09T08:00:00Z", label: label(11), text: "No branch main." }],
+    }),
+    [
+      key({ id: "crm", state: "ending", page: "tools/crm", warn: "The key of CRM ends in 3 days. Make a new one." }),
+      key({ id: "grok", state: "ended", warn: "The Grok sign-in ended. The tasks of Grok cannot start." }),
+    ],
+    undefined,
+  );
+  assert.deepEqual(
+    got.map((n) => [n.kind, n.title, n.to?.[0]]),
+    [
+      ["bad", "DEMO-11: Leo did not start", undefined],
+      ["bad", "The Grok sign-in ended", "#access"],
+      ["bad", "1 job waits for a Mac", "#machines"],
+      ["wait", "The key of CRM ends in 3 days", "#tools/crm"],
+    ],
+  );
+  assert.equal(got[2].text, "mac-1 is not connected. Is the computer on?");
+});

@@ -1,0 +1,14 @@
+# The test plan of the check of a Mac. "macos-run test macos/sample/plan.yml"
+# runs it from the root of the repository.
+version: 1
+app: com.example.groundcrewcheck
+prepare: xcodegen generate --spec macos/sample/project.yml
+build: >-
+  xcodebuild build-for-testing -project macos/sample/Check.xcodeproj -scheme Check
+  $GC_XCODEBUILD_ARGS -quiet
+devices:
+  iphone: { family: iPhone }
+tests:
+  - xctest: CheckUITests/CheckUITests/testTapChangesTheText
+  - maestro: macos/sample/maestro/check.yaml
+    film: true

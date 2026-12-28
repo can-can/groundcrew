@@ -1,0 +1,3 @@
+#!/bin/bash
+# A fake "uname" for the tests of build-image.sh: a Mac with Apple silicon.
+case "$1" in -m) echo "${FAKE_ARCH:-arm64}" ;; *) echo Darwin ;; esac

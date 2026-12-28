@@ -1,0 +1,987 @@
+# Threat model
+
+This document says what Groundcrew protects, what protects it, and what
+does not. It is written from the code of 14 December 2026. The parts about
+the secret store, the sessions of the portal, the page "Sign-ins and keys" and the check of
+the GitHub token are from the code of 27 December 2026. Groundcrew is not
+released, and no person outside the project did a security review of it.
+
+Each statement names the file and the function that it comes from. "Not
+verified" means: the code of this repository does not show it, or nobody
+tested it.
+
+**The short form:**
+
+- Groundcrew runs an agent with no permission questions. The sandbox is the
+  safety boundary. A sandbox is a Docker container, not a virtual machine.
+- An agent in a sandbox **can read the model sign-in** of its program. The
+  owner decided this.
+- An agent in a sandbox **cannot read the GitHub token** when the GitHub
+  proxy is on. But the agent can **use** the token for each request to
+  GitHub, with all the rights of the token.
+- OpenSandbox and the setup helper have the Docker socket. A person who controls
+  OpenSandbox, or the broker, controls the Docker engine.
+- An agent runs only read actions of a connected service, until the owner
+  permits more for that service. This write rule is applied. It has unit tests, and
+  it was verified from a real sandbox with a service that is not connected.
+- Some parts are built but not verified to the end. The text says "not
+  verified" at each of them.
+
+## The parts
+
+```mermaid
+flowchart LR
+  owner["Owner browser"]
+  caller["Adapter<br/>(groundcrew, Multica, GitHub Issues)"]
+  mac["Host agent of a Mac or a Linux machine<br/>(optional)"]
+
+  subgraph engine["Docker engine"]
+    subgraph net["Compose network"]
+      broker["Broker<br/>8090 run API<br/>8091 sandbox API<br/>8092 portal and artifacts"]
+      osb["OpenSandbox server<br/>has the Docker socket"]
+      conn["OpenConnector"]
+      arts["Open Artifacts<br/>(own network, no internet)"]
+      relay["Relay"]
+    end
+    helper["Setup helper<br/>has the Docker socket, no network"]
+    subgraph bridge["Default bridge"]
+      sbx["Run sandbox<br/>agent program"]
+      sign["Sign-in sandbox"]
+    end
+  end
+
+  owner -- "B1: owner key, HTTP, port 3200" --> broker
+  owner -- "B7: portal session, HTTP, port 3200" --> broker
+  broker -- "B7" --> arts
+  caller -- "B2: broker token" --> broker
+  sbx -- "B3: run token" --> relay --> broker
+  broker -- "B4: API key" --> osb
+  osb -- "Docker socket" --> sbx
+  osb --> sign
+  helper -- "B4: docker exec: asks for work" --> broker
+  broker -- "B5: runtime and admin token" --> conn
+  mac -- "B6: TLS, Mac token, port 8093" --> broker
+```
+
+Published ports in `compose.yml`: the portal
+(`${GC_BIND_ADDR:-127.0.0.1}:${GC_PAGE_PORT:-3200}`), the relay
+(`${GC_GATEWAY}:18081`, the gateway address of the Docker default bridge), and
+the port for the Macs (`${GC_MACOS_BIND:-0.0.0.0}:${GC_MACOS_PORT:-8093}`). The
+broker listens on the port for the Macs only while a Mac has a token or a join
+code is open (`macjoin.go`, `MacJoin.update`).
+OpenSandbox also publishes one port for each sandbox, on the gateway address
+of the default bridge, in the range 40000 to 60000
+(`opensandbox/sandbox.toml`, `[docker]`).
+
+## Assets
+
+| Asset | Where it is | Who can read it |
+|---|---|---|
+| **Claude sign-in**: a token from `claude setup-token`. The code takes its life as 365 days (`admin.go`, `claudeTokenLife`). | The secret store, name `signin-claude`. A file `secrets/claude_oauth_token` that a person made goes into the store when it is new or changed (`secrets.go`, `takeHand`). | The broker. **Each `claude` run**: it is the environment value `CLAUDE_CODE_OAUTH_TOKEN` (`manager.go`, `envFileFor`). |
+| **Codex and Grok sign-in**: a sign-in file with a refresh token | The secret store, names `signin-codex` and `signin-grok`. A file `secrets/codex_auth.json` or `secrets/grok_auth.json` that a person made is the first version of the sign-in (`loginservice.go`). | The broker has the full file. The sandbox of a renewal gets it for one renewal (`renew.go`). **Each run of that program** gets a copy with no refresh token (`logincodec.go`, `codexCodec.Access`, `grokCodec.Access`), in `/home/sandbox/.codex/auth.json` or `/home/sandbox/.grok/auth.json`. |
+| **Antigravity sign-in**: a sign-in file with a refresh token | The secret store, name `signin-agy`. A file `secrets/agy_auth.json` that a person made goes into the store when it is new or changed. | The broker. **Each `agy` run gets the full file, with the refresh token** (`login.go`, `loginData`, `readLogin`). |
+| **GitHub token** | The shared token: the secret store, name `github-token`. A file `secrets/gh_pat` that a person made goes into the store when the store has no token, or when the file changes after that. The token of one agent, `secrets/gh_pat_<agent>`, is a file and not in the store. | The broker. A sandbox only when the GitHub proxy is off for that run. A macOS build VM during a job (`jobs_vm.go`). |
+| **Multica tokens** (optional): two personal access tokens, one for the daemon and one for the broker | `secrets/multica_token` and `secrets/bot_multica_pat`, or, when the owner gave them on the page, in the volume `groundcrew_multica_data` (mode 0600) | The container `multica-adapter`. **The broker does not have them**: it only passes the values of the page to the adapter, one time, when the owner saves them. The container `multica-agent` gets the token for the daemon from the adapter (`GET /v1/multica/daemon`, only with the token of the adapter). No sandbox gets one of the two from Groundcrew. |
+| **The token of a Multica run** (`mat_...`): Multica makes it for one run, and it has the rights of the agent in its workspace for 24 hours | With [`gc-task`](multica.md#agents-use-gc-task): `/data/runs/` in the volume `groundcrew_multica_data` (mode 0600), until the run ends (24 hours at most). Without it: the environment of the run. | With `gc-task`: `multica-agent` and `multica-adapter`. The broker and the sandbox do not have it. Without `gc-task`: also the broker, which passes it on, and the sandbox. |
+| **The GitHub token of the adapter for GitHub issues** (optional) | The volume `groundcrew_github_issues_data` | The container `github-issues-adapter` |
+| **Connector accounts**: the tokens of outside services | In OpenConnector, volume `groundcrew_connector_data`. The keys of the connector are in `secrets/connector.env`. | OpenConnector. No sandbox. The broker has the admin token and the runtime token of the connector, not the tokens of the services. |
+| **The Docker socket** | Mounted in `opensandbox-server` (`compose.yml`), in `groundcrew-agent-update` while an update of the Multica daemon waits (`adapters/multica/update.sh`), in `groundcrew-helper` ([B4](#b4-broker-to-opensandbox)), and in the container `groundcrew-setup` while an install or update from a release runs ([B8](#b8-the-install-and-the-update-of-a-release)) | OpenSandbox. This is the place with the most power: the socket gives control of the Docker engine, and usually of the computer. |
+| **The Mac hosts** (optional module) | Each Mac runs the host agent `gc-host` | The broker can make, start, stop and delete build VMs and run commands in them. See `docs/macos.md`. |
+| **The code of the owner** | Volume `groundcrew-work` (`/work/ws/...`), and on GitHub | A sandbox reads and writes the work folders that its run names. Through the GitHub proxy an agent reaches each repository that the token can reach. |
+| **Owner key, broker token, OpenSandbox API key** | `secrets/broker_admin_key`, `secrets/broker_token`, `secrets/opensandbox.env` | Plain files on the host. The broker container has the full `secrets/` folder, read-only. |
+| **The key of the secret store** | `secrets/store_key`: 32 random bytes as 64 hexadecimal characters (`scripts/setup.sh`) | A plain file on the host. The broker reads it at its start (`secretstore/builtin.go`, `ReadKey`). It opens each secret of the built-in store. |
+| **The sessions of the portal** | `/work/home/.settings/sessions.json` in the volume `groundcrew-key-homes` (`sessions.go`) | The broker. The file has the SHA-256 of the token of each session, the name of the browser and three times. It has no value that signs a browser in. |
+
+## What is inside a run sandbox
+
+This list is the base of the rest of the document. A program in the sandbox,
+and each command that it starts, runs as user `sandbox` (uid 1000) and can
+read all of this.
+
+| Thing | Detail |
+|---|---|
+| The model sign-in of the program of the run | See the table above. One run gets the sign-in of one program. But the home folder of a key stays between runs, so the sign-in file of an earlier run with a different program can be there too. |
+| The work folders of the run | Read and write. Only the folders that the adapter named (`mounts.go`, `MountsFor`). The broker also reads and writes there: the skills of the program and the results of a job. An agent can put a link or a pipe there at any time, so the broker uses no path into a work folder. It opens the mount folder, which the agent cannot replace, and all other names are below it (`jobs_files.go`). |
+| The home folder of the key | Read and write, `/home/sandbox`. It stays between runs of the same key. |
+| The config folder of the program | A task of the broker (page, `groundcrew run`) has its own: `/work/ws/local/<task>/.claude-home` or `.codex-home`. Claude with `groundcrew run --direct`: `/work/claude/<agent>`. **All `--direct` tasks of the same agent name share it.** |
+| The token for the sandbox API | `GC_JOBS_TOKEN`. Each run gets one. Good until the run ends. The token of an agent that is not in the list of macOS job agents cannot send a macOS job (`jobs.go`, `JobGrant.NoMacOS`). |
+| The GitHub proxy token | In `GC_GH_PROXY` and `GIT_CONFIG_VALUE_0`. Good until the run ends. |
+| `GH_TOKEN` | The placeholder `gc-github-proxy` when the proxy is on. The real token when the proxy is off. |
+| Network | Deny by default. The permitted hosts are in boundary B3. |
+
+Not in the sandbox: the Docker socket, `secrets/`, the secret store, the
+owner key, the broker token, the OpenSandbox API key, connector tokens, the
+refresh tokens of Codex and Grok.
+
+The broker gives the environment in a file of mode 0600. The start command
+reads the file and deletes it before the program starts
+(`manager.go`, `programCommand`). The values are then in the environment of
+the program. This removes the file; it does not hide the values from the
+program or from its child processes.
+
+## Trust boundaries
+
+### B1. Owner browser to portal
+
+Code: `admin_api.go` (`AdminHandler`, `adminAPI.signedIn`).
+
+What protects it:
+
+- **The owner key.** `scripts/setup.sh` makes it from 32 random bytes. The
+  broker refuses a key file with less than 24 characters (`ReadAdminKey`),
+  and then the portal is off. The compare is in constant time (`same`).
+- **The session cookie.** `HttpOnly`, `SameSite=Strict`, 30 days. Its name has
+  the port of the installation (`broker_session_<port>`), because a browser
+  sends the cookies of `localhost` to all its ports. So a second installation
+  on this computer gets this cookie too, as each program there that listens
+  on a port of `localhost`. Its value
+  is a random token of 32 bytes for this browser. The broker keeps only the
+  SHA-256 of the token, in a file (`sessions.go`, `PageSessions`), so a new
+  start of the broker does not sign a browser out. There are 20 sessions at
+  most: one more ends the session with the oldest use.
+- **The list of the browsers.** The page Settings shows each session: the
+  name of the browser, the time of the sign-in and the last use. The owner
+  can end one session, or all (`sessionRoutes`). A new owner key also ends
+  all sessions.
+- **A header on each `POST`.** A `POST` with no `X-Broker-Page` header gets
+  `403`. A different web site cannot add this header to a request from the
+  browser of the owner, because the broker sends no CORS answer.
+- **A content security policy** and other headers on each answer: scripts,
+  styles, fonts and videos only from the portal, no frames.
+- **The default address.** `compose.yml` publishes the portal on
+  `127.0.0.1`.
+- **The one-time link** (`link.go`, `LinkCodes`) signs a browser in with no
+  owner key. Only a caller that is signed in can make one (`POST /api/link`):
+  a browser with a session, or a program with the owner key. The command
+  `sandbox-broker portal-link` in the broker container reads that key, so
+  each user who can use Docker on the host can make a link. A link works one
+  time, for 30 minutes. The broker keeps only a SHA-256 hash of its code, in
+  memory, and at most 5 links that are not used. The code is after the `#` of
+  the address, so the browser does not send it in the address of a request.
+  A wrong code counts for the lock of the sign-in.
+- **No token in the data.** `GET /api/state` has no token (`Admin`, comment
+  and `LoginView`). The page builds text as text, never as HTML: React does
+  this, and no file of `portal/` uses `dangerouslySetInnerHTML`.
+- **Few packages.** The scripts of the page come from the broker, not from a
+  different server. `portal/package-lock.json` pins each package with a
+  hash, and the build runs no install script of a package (`npm ci
+  --ignore-scripts`).
+
+What does not protect it:
+
+- **No TLS.** The portal is plain HTTP. On `127.0.0.1` this is not a problem.
+  If the owner sets `GC_BIND_ADDR` to an address of the LAN, the owner key
+  (at sign-in) and the cookie go over the network as plain text. The cookie
+  has the `Secure` flag only when the request came with TLS or with the
+  header `X-Forwarded-Proto: https` (`setCookie`).
+- **The lock on `POST /api/sign-in` is simple.** A wrong key costs 500
+  milliseconds. After 10 incorrect keys in 1 minute, each sign-in gets `429`
+  until the oldest of them is out of the window (`adminAPI.signInLocked`).
+  So a search gets about 10 tries each minute. With the key of
+  `scripts/setup.sh` (256 random bits) a guess is not practical. The count
+  is for all callers together: a person who can reach the port can keep the
+  owner out of the portal, because the broker also refuses the correct key
+  in that time. A session that is open continues to work. The count is in
+  memory and starts again with the broker.
+- **A stolen cookie is a session.** It is good until its end time, or until
+  the owner ends it in the list of the browsers. The person who has it can
+  also make a one-time link, and so a new session of 30 days. That session
+  is a new row in the list. The same person can end the session of the
+  owner. The name of a browser in the list comes from the `User-Agent`
+  header of the sign-in, so it is not a proof: the broker takes only words
+  of a fixed list from it (`browserName`).
+- **The owner key has no end,** and the sign-in page still accepts it.
+- **A one-time link is a key for 30 minutes.** Each person who gets the link
+  before its use, and who can reach the port, gets full control of the
+  portal. The link is in the output of the terminal, and a coding agent that
+  runs the install sees it (`ONBOARD.md`, rule 5).
+- **`--admin-open`.** With this flag the broker makes no key check
+  (`servePage`; `signedIn` gives true for an empty key). Each person and each
+  program that can reach the port has full control of the portal. A web site
+  in the browser of the owner cannot: the `X-Broker-Page` check stays, and
+  the portal answers only to the names `localhost`, an IP address and the name in
+  `GC_PAGE_URL` (`ownName`). So a site that gives its own name the address of the
+  portal (DNS rebinding) gets `421`. `compose.yml` does not use the flag. Use it
+  only when a different layer does the sign-in (for example a private mesh
+  network), and know that each device on that network is then an owner.
+- **One owner.** There are no users and no roles.
+
+What a person with portal control can do: stop runs, delete idle sandboxes,
+end a usage block, read the state and the last 60 log lines, and start a
+sign-in of a program. A new sign-in **replaces** the sign-in of the owner,
+so this person can make the agents work with a different account. On the
+page Tools this person can also add and remove connections and MCP servers,
+select the agents of a service and permit write actions. In Settings this person can add and
+remove the adapter of a task platform. On the page Settings this person can add hosts to the
+network rules of new sandboxes. This person can also replace the GitHub token
+of the page Setup, so the agents
+then work with a different GitHub account. This person also sees the page
+"Sign-ins and keys": the names of all keys, their end times, and the number of the
+repositories of the GitHub token. The page Setup has the names of 20 of
+these repositories. No page has the value of a key (`keys.go`,
+`onboarding.go`, `gitHubView`). And this person can start a run
+(the first run on the page Setup, and a task with its own text from "New
+task"). Such a run uses the model sign-in and the GitHub token of the owner.
+
+### B2. Adapter to run API
+
+Code: `server.go` (`Server.auth`), `manager.go` (`StartRun`),
+`key/key.go` (`Validate`), `mounts.go`, `envpolicy/envpolicy.go`.
+
+What protects it:
+
+- **The broker token**, in the header `X-GC-Token`, compared in constant
+  time. An empty token in the broker refuses all requests.
+- **A platform token for each task platform** (`adapters.go`). It is good only
+  for runs with keys of its platform, and for the events and calls of its platform. It
+  cannot read the tasks of the owner or the settings of a different platform. It can also
+  start a model probe. A probe runs with the sign-in of the program, in a sandbox that all
+  platforms share. For Antigravity it only shows the models. For Grok it is a session of the
+  program, so an adapter can give it a prompt, also at a usage limit. The broker token cannot use the routes of a platform. For an adapter, a run of a
+  different platform is not there. An adapter can do harm to its own platform only: say that
+  a task is closed (the broker then deletes its sandbox and its home folder, but not
+  the work folder), or that the platform is off.
+- **The manifest is a file of the installation**, so an adapter cannot give itself
+  more capabilities.
+- **Texts of an adapter are not trusted.** The page shows them as text, and an address must
+  start with `http://` or `https://`.
+- **The port is not published.** Only containers on the compose network
+  reach port 8090. The network rules of a sandbox do not permit it.
+- **Checks of the request.** The key has a fixed character set, so two keys
+  cannot get the same sandbox. A path must be below `/work/ws/<a>/<b>` or
+  `/work/claude/<agent>`, also after symbolic links are resolved. An
+  environment name must be safe for a shell; the broker puts each value and
+  each argument in shell quotes (`shellQuote`). A request cannot set
+  `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `LD_*` or the telemetry values.
+- **A sandbox is never made with no network rules.** `createBody` in
+  `opensandbox.go` refuses a create with no "deny by default" policy.
+
+What does not protect it:
+
+- **The adapter is trusted for its platform.** With its token, an adapter starts each
+  program with each argument, for each key and each folder of its platform.
+  It can mount the work folder of a different task of the platform. Its runs use the
+  same subscriptions as all others.
+- **The broker token also reads all tasks.** `GET /v1/tasks` gives the prompts
+  and the output of all tasks, with no secret values that the broker knows by
+  their form (`redact.go`), and the token can stop or continue each task.
+- **The request selects the GitHub token.** The broker reads the `agent_name`
+  of the request, and then the agent ID of the key, to select
+  `secrets/gh_pat_<name>`; if there is no such file it uses the shared
+  `secrets/gh_pat` (`Manager.ghToken`). For a key of the platform `multica` with no
+  `agent_name`, the broker takes `MULTICA_AGENT_NAME` of the request environment
+  (`wire.RunRequest.FillLegacy`). In these files and in all lists of agents, an
+  agent of another platform has the name of its platform (`rights.go`), so the
+  rights of an agent of Multica are not for an agent of another platform with the
+  same name. A path of a request must be in the folders of its platform
+  (`mounts.go`, `envRoot`). One folder is not of one platform: `/work/claude/<agent>`, for
+  `local` and `multica`. So the Multica adapter can use the config folder of the Claude tasks
+  that ran with `groundcrew run --direct`.
+- **The broker token is good for two platforms**, `local` and `multica`, and the
+  request says which one. The second one is for a Multica daemon from before the adapter
+  for Multica: it keeps this token until it has its new container. But one key ID
+  is never a task of two platforms: a key of `multica` cannot have a
+  `workspace_id` that the broker uses (`local`, `probe`, `signin`, `macos`), and the
+  hash of all other platforms has the name of the platform (`key.go`,
+  `Key.Validate`, `Key.ID`).
+- **No TLS** between the adapter and the broker. They are on the same
+  compose network.
+- **No rate limit.** The only limit is the usage limit of the subscription.
+- **The output of a run says that the program is at its usage limit.** An agent can write
+  such a text itself. The program then gets no new run for some time, in all tasks. The
+  broker reads the real usage each 15 minutes and ends a wrong block, and the owner can end
+  it in the portal ("Run now").
+- A run of a program with no sign-in gets `409` and does not start
+  (`server.go`, `writeStarted`).
+
+### B3. Sandbox to the outside
+
+This is the most important boundary: the thing in the sandbox is an agent
+that reads text from the internet and from repositories, and code that
+nobody read.
+
+#### B3a. The container
+
+Code: `opensandbox/sandbox.toml`, `manager.go` (`create`), `sandbox.Dockerfile`.
+
+What protects it:
+
+- Each key has its own sandbox and its own home folder.
+- The program runs as a user that is not root (uid 1000).
+- OpenSandbox drops capabilities (`NET_ADMIN`, `NET_RAW`, `SYS_ADMIN`,
+  `SYS_PTRACE`, `SYS_MODULE` and more), sets `no_new_privileges`, and limits
+  the number of processes to 4096.
+- CPU and memory limits: 2 CPUs and 4 GiB by default (`--cpu`, `--memory`).
+- The control program in the sandbox (execd) needs a token. The sandbox has
+  only the SHA-256 of that token (`execdauth.go`).
+- When a task platform declares `"tools": true` in its manifest, its volume
+  (`groundcrew-tools-<platform>`) is mounted **read-only** at `/opt/gc-tools`
+  in sandboxes of that platform only. Only the adapter writes to the volume.
+  Sandboxes of other platforms, local tasks and runs with `task_tool` do not
+  mount it, and `/opt/gc-tools/bin` is last in `PATH` so a platform tool cannot
+  take the place of `git`, `gh` or `claude`.
+
+What does not protect it:
+
+- **It is a container.** A fault in the Linux kernel or in the container
+  runtime that lets a process leave a container breaks this boundary. There
+  is no virtual machine around a sandbox. Which seccomp and AppArmor
+  profiles apply: not verified (they are the defaults of the Docker engine
+  and of OpenSandbox).
+- **The home and the config folder stay.** A run can write files that the
+  next run of the same key reads and executes: shell start files, git hooks,
+  settings of the program. The tasks of the broker share no folder. With
+  `groundcrew run --direct`, all Claude tasks of the same agent name share one
+  config folder: one task can read the sessions of the other tasks and change
+  the settings of the next task.
+- No limit on disk space: not verified.
+
+#### B3b. The network
+
+Code: `opensandbox.go` (`NetworkPolicyFor`, `githubHosts`, `packageHosts`,
+`modelHosts`).
+
+The policy is "deny", plus a list of names. OpenSandbox applies it with its
+egress container (`mode = "dns+nft"` in `sandbox.toml`).
+
+| Permitted | Hosts |
+|---|---|
+| The relay | The gateway address of the bridge, port 18081 only (the sandbox API). For a sandbox of a task platform with a relay and without `task_tool`, also the relay of that platform (Multica: port 18080). |
+| The model hosts of one program: the program of the run that the sandbox was made for | `claude`: `api.anthropic.com`. `codex`: `api.openai.com`, `chatgpt.com`. `grok`: `api.x.ai`, `cli-chat-proxy.grok.com`. `agy`: five `googleapis.com` hosts. |
+| GitHub | `github.com`, `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, two `actions.githubusercontent.com` hosts, and `productionresultssa0` to `31` `.blob.core.windows.net` (CI logs) |
+| Packages | `registry.npmjs.org` |
+| Hosts that the owner added | The names from the page Settings of the portal (`settings.go`, `Manager.networkPolicy`). None by default. |
+
+What does not protect it:
+
+- **The permitted hosts are ways out for data.** A request to a model host
+  or to GitHub can carry data of the owner. For example, an agent can write a
+  secret into a public gist through the GitHub proxy.
+- **Web fetch is a way out too.** `POST /v1/webfetch` sends a `GET` to each
+  public address that the agent names. The address can carry data in its
+  path or query. The limit is 60 fetches for each task in one broker run.
+- **Direct GitHub stays open** when the GitHub proxy is on. The sandbox
+  reaches `github.com` directly, with no token.
+- **How strong the name rules are** (DNS answers that change, a permitted
+  host that passes traffic on, direct IP addresses): this is the work of the
+  OpenSandbox egress container. Not verified in this repository.
+- The rules are set when a sandbox is made. A sandbox with old rules is
+  replaced only when it has no run (`pickSandbox`, `specID`).
+- **Each host that the owner adds on the Settings page is a new way out.**
+  The broker accepts a host name or all names below a name
+  (`*.pythonhosted.org`). It refuses IP addresses, ports, paths, a full
+  top-level domain, and names that end in `.local`, `.internal` or
+  `.localhost` (`validHostRule`). An added host applies to all programs and
+  all agents. Verified with unit tests; not verified with a real sandbox.
+
+#### B3c. The sandbox API
+
+Code: `jobs_api.go`, `jobs.go` (`JobService.Grant`, `GrantOf`),
+`webfetch.go`, `connector.go`.
+
+What protects it:
+
+- **A token for each run**: 32 random bytes, only in the memory of the
+  broker, removed when the run ends (`Manager.EndRun`). The token gives the
+  key of the run; an agent cannot act for a different key.
+- **A list of agents** for each service.
+- **Web fetch** refuses addresses that are not public and connects to the
+  address that it checked (`WebFetchService.dial`, `publicAddr`). It sends
+  no cookie and no secret. So an agent cannot use it to reach the broker,
+  the compose network, the LAN or a cloud metadata address.
+- **The relay** passes TCP only to `broker:8091`. The Multica relay passes TCP
+  only to `multica-adapter:8094`, and the adapter passes these requests only to the
+  Multica backend of its settings. It adds no token. Only the sandboxes of Multica have a
+  network rule for this relay.
+- **The two Multica tokens** go only to the host name of the Multica
+  settings. The adapter follows no redirect of a write, and none to a different
+  host name or from `https` to `http`. A token that is saved on the page is not
+  sent to a different server (scheme, host or port): the owner must type it
+  again.
+
+What does not protect it:
+
+- The relay listens on the gateway address of the default bridge. Each
+  container on that bridge can connect to it, also containers that are not
+  from Groundcrew. They have no token.
+- No TLS between the sandbox and the broker. The tokens go as plain text
+  over the bridge of the Docker engine.
+
+#### B3d. The model sign-in is in the sandbox
+
+This is a decision of the owner: the model token stays in the run sandbox for
+now. The official programs do the model
+requests from the sandbox, so they need the sign-in there.
+
+The result: **an agent, and each dependency that it runs, can read the
+sign-in and send it out** through a permitted host.
+
+| Program | What an attacker gets | For how long |
+|---|---|---|
+| Claude | The token `CLAUDE_CODE_OAUTH_TOKEN` | Until the token ends or the owner removes it at the provider. The code takes 365 days as its life. |
+| Codex, Grok | An access token with no refresh token | Until the access token ends. Codex: a comment in `logincodec.go` says 10 days. Grok: not verified. |
+| Antigravity | The full sign-in, with the refresh token | Until the owner removes it at the provider |
+
+The broker keeps the refresh tokens of Codex and Grok out of the sandbox
+(`Access` in `logincodec.go`), and makes Codex in the sandbox not able to
+refresh (`CODEX_REFRESH_TOKEN_URL_OVERRIDE`). The network rules do not
+permit the refresh hosts (`modelHosts`, comment). Only the sandbox of a
+renewal has the refresh token (see "The broker itself"). There is no such
+protection for Antigravity: its program renews the sign-in in each sandbox.
+
+#### B3e. The GitHub token is not in the sandbox, but its rights are
+
+Code: `ghproxy.go` (`GitHubProxy.ServeHTTP`, `forward`), `manager.go`
+(`githubProxyFor`, `githubProxyEnv`).
+
+`compose.yml` turns the proxy on for all agents
+(`--github-proxy-agents=${GC_GITHUB_PROXY_AGENTS:-all}`).
+
+What protects it:
+
+- The sandbox gets a placeholder for `GH_TOKEN`. The real token stays in the
+  broker. An agent cannot copy the token and use it later or from a
+  different place.
+- The proxy token is good for one run. After the run it is not valid, also in a connection
+  that is still open: the proxy looks at the token at each request.
+- The proxy connects only to a fixed list of GitHub hosts, on port 443.
+- The key of the CA of the proxy is only in the secret store of the broker
+  (name `github-proxy-ca`), which no sandbox mounts. The CA stays
+  the same after a broker start, so that `gh` and `git` programs continue
+  during an update. The broker makes a new one 30 days before its end (366
+  days). Its name constraints limit it to the proxy hosts. The sandbox
+  trusts it only in `gh` and in `git` for `https://github.com/`. As X.509
+  defines the constraints, the CA could also sign names below the listed
+  names (for example `x.github.com`).
+- The broker writes a log line for each request (key ID, method, host, path,
+  status).
+
+What does not protect it:
+
+- **The proxy adds the token to each request.** There is no rule for
+  repositories, no rule for branches and no rule for the type of request.
+  During its run, an agent can do all that the token can do on GitHub: read
+  each private repository that the token reaches, push to each branch,
+  delete a branch, merge, change settings, make a gist. To protect a branch, use
+  the branch rules of GitHub.
+- So the scope of the token is the real limit. Use a fine-grained token with
+  the least rights and the fewest repositories.
+- **With the proxy off, the sandbox has the token.** This is so when
+  `GC_GITHUB_PROXY_AGENTS` does not name the agent, or `--jobs-url` is empty.
+- **A macOS or Linux job has the token.** The broker gives the real token to the
+  build VM or the Linux machine as `GH_TOKEN` (`jobs_vm.go`). An agent that can send
+  jobs selects the command of the job, so it can read the token there.
+- The proxy was tested with unit tests, with the real `gh` and `git` in
+  containers, and in real runs.
+- **The request selects the token file**, see B2.
+
+#### B3f. Connector tokens never enter a sandbox
+
+Code: `connector.go` (`ConnectorService.ServeHTTP`, `connectorAllowed`),
+`connector_admin.go` (`ConnectorAdmin.Allow`), `connector_access.go`
+(`Access.Has`), `connector_mcp.go`.
+
+What protects it:
+
+- A sandbox has no route to OpenConnector. The broker adds the runtime token
+  of the connector (`--connector-token-file`). Only two headers of the
+  request go on (`Content-Type`, `Idempotency-Key`).
+- The broker permits only: read the catalog, read the connected accounts,
+  list, search and read actions, and run one action. It refuses the
+  connection API, the raw provider proxy, triggers, the MCP endpoint of
+  OpenConnector and the admin API.
+  So an agent cannot read a stored token and cannot make a connection.
+- The broker does not follow redirects of the connector.
+- **Who can use a service.** Each service has a list: all agents, workspaces or
+  single agents. A service gets an empty list with its first account, so
+  nobody can use it before the owner selects somebody. The broker knows the
+  agent from the token of its run. It compares the platform, the workspace
+  and the ID, not the name. An agent that is not in the list gets `403`, and
+  the service is not in its list of connected accounts.
+- **The write rule.** Before the broker runs an action, `ServeHTTP` calls
+  `ConnectorAdmin.Allow`. Each service has a level that the owner sets on
+  the page Tools: `read` (the default), `write` or `all`. An action
+  above the level gets `403`. An action with no known type counts as
+  destructive. Verified with unit tests, and from a real sandbox with a service
+  that is not connected.
+- **The call log.** The broker records each action that an agent ran, and
+  each refusal (the last 500), with no input and no output of the action.
+
+What does not protect it:
+
+- **The rule needs the admin token of the connector.** `main.go` gives the
+  `ConnectorAdmin` to the `ConnectorService` only when the file
+  `secrets/connector_admin_token` is there and not empty.
+  `scripts/setup.sh` writes it. With no such file the broker applies no
+  rule, and an agent can run each action, also write and destructive
+  actions, of each connected service. The broker log then has the line
+  `connectors page: on false`.
+- The type of an action (`read`, `write`, `destructive`) comes from the
+  catalog of OpenConnector. A wrong type in the catalog gives a wrong
+  decision.
+- The levels and the call log are one plain file in the volume
+  `groundcrew-key-homes` (`.connectors/state.json`). If the file is not good
+  JSON, all services go back to `read`. The lists of the agents are in
+  `.connectors/state-access.json`. If that file is not good JSON, nobody can
+  use a service until the owner selects the agents again, and the broker keeps
+  the bad file with the end `.bad`. If it is not there, each service that has
+  an account is for all agents: this is the state of an older version.
+- **An MCP server of a stranger.** The names and the descriptions of its tools,
+  and its answers, are text that a stranger wrote and that an agent reads. It
+  can try to change what the agent does. Its marks "only reads" are its own
+  words too. The broker takes only an `https` address, and OpenConnector refuses
+  an address in a private network. Add only servers that you trust.
+- **Read actions are not harmless.** They give the agent the data of the
+  connected accounts (mail, files, issues), and the agent has ways to send
+  data out (B3b).
+
+#### B3g. Neutral sandboxes and the task tool
+
+Code: `task_tool.go` (`TaskToolService`), `manager.go` (`networkPolicy`,
+`toolsVolume`, `envFileFor`), `adapters.go` (`getFile`, `putFile`).
+
+When a run starts with `"task_tool": true`, the sandbox knows only Groundcrew
+and talks to its task platform only through `/v1/task/...` on the sandbox API.
+
+What protects it:
+
+- **No platform token or platform address in the sandbox.** The broker omits the
+  platform relay from the network policy, omits the tools volume mount (changing
+  `specID` so an idle older sandbox is replaced), omits `relay.to` from the
+  environment, and refuses (`400`) any request environment variable whose name
+  starts with the platform prefix (`relay.to` up to the first `_`, or
+  `wire.LegacyEnvPrefix`).
+- **Bound to one run.** Each call uses the `Key` and `ExternalRunID` recorded in
+  the run's `JobGrant` (from the bearer run token). A sandbox cannot name a
+  different key or run. Runs without `task_tool` get `404`.
+- **Per-run file isolation and limits.** Files live in
+  `task-files/<run ID>/<in|out>/<id>` (mode `0600`) on the broker state volume,
+  with 32-hex IDs checked by pattern. A sandbox can download only `out/` files
+  that the adapter gave to its own run; an adapter can download only `in/` files
+  uploaded by runs of its own platform. Limits: 50 MB per file, 5 files and
+  100 MB per run, 4 operations at the same time per run, 1 MiB request and
+  answer JSON, 60-second timeout, 10-minute file expiry after last use. When the
+  run ends, active operations are cancelled and the run's folder is deleted.
+- **No agent text in logs and token redaction.** Broker logs record only run ID,
+  operation name, duration and answer kind. Refused messages pass through
+  `safetext.Secrets`.
+
+What does not protect it:
+
+- **Operations have the rights that the adapter grants to the run.** The broker
+  does not inspect `task` or `args`; the adapter must verify that any target
+  task belongs to the workspace of `Key` and that the run is still valid. The adapter
+  for Multica does this with the token of the run, and it refuses a task of a different
+  workspace. In its workspace, an agent can read and change each task, as with `multica`.
+
+### B4. Broker to OpenSandbox
+
+Code: `opensandbox.go` (`Client.do`), `compose.yml`.
+
+- The broker calls the lifecycle API of OpenSandbox with the header
+  `OPEN-SANDBOX-API-KEY`. The key is in `secrets/opensandbox.env`, as 32
+  random bytes. Port 8080 of OpenSandbox is not published.
+- **OpenSandbox has the Docker socket.** It must start containers. A person
+  who controls the OpenSandbox process controls the Docker engine: each
+  container, each volume, and usually the host.
+- **The broker is one step from that power.** A person who controls the
+  broker has the API key and can ask OpenSandbox for containers. What the
+  OpenSandbox API permits in such a request (host paths, privileged mode):
+  not verified.
+- **The container `groundcrew-agent-update` has the Docker socket too.**
+  `onboard.sh update` starts it on the Docker host when the Multica daemon has a
+  new version. It runs one script of this repository as root, with no network
+  and no open port, and it ends when the daemon has its new container. The page
+  and the broker cannot start it: an update starts only on the Docker host.
+- **The setup helper, `groundcrew-helper`, has the Docker socket all the time**
+  (`scripts/lib-helper.sh`). It adds or removes an adapter when the owner clicks. It
+  runs as root, with no network and no open port, and it mounts the installation
+  folder and nothing else of the computer.
+  - It takes only two words from the broker: `add` or `remove`, and a name. It
+    compares the name with the folders in `adapters/` of the installation. It takes no
+    command, path, address or image name. So a person who controls the broker can,
+    through the helper, only add or remove the adapters that we ship. This
+    person can do more through OpenSandbox (above).
+  - Nobody can send it a request. It asks the broker with `docker exec`, and the
+    broker answers with a job only after a `POST` or `DELETE` of a signed-in owner
+    (B1). A sandbox and an agent have no way to it, and no route of the run API or of
+    the sandbox API gives it a job.
+  - A remove stops with a message while a run of that platform is active. The
+    settings of the platform stay.
+  - The files that it runs are those of the installation folder. A person who
+    can write there controls the helper, and also each install and update.
+  - `docker rm -f groundcrew-helper` removes it until the next update. The portal
+    then shows commands for a terminal.
+- The broker container itself has no Docker socket. It runs as uid 1000 in
+  an image with no shell (`broker.Dockerfile`, distroless).
+- The broker talks to execd in each sandbox over plain HTTP, at the address
+  that OpenSandbox gives for the sandbox, with the header
+  `X-EXECD-ACCESS-TOKEN`. The token of
+  each sandbox is also in the metadata of the sandbox in OpenSandbox
+  (`gc.execd_token`), so that a restarted broker finds it. A person with
+  the OpenSandbox API key reads these tokens and can run commands in each
+  sandbox.
+- The images of OpenSandbox are fixed by digest in `compose.yml` and
+  `sandbox.toml`. The execd image is built from a fixed upstream commit plus our
+  patches (`scripts/build-execd.sh`): on the computer of the owner, or by us for a
+  release (B8).
+- No TLS on the compose network.
+
+### B5. Broker to OpenConnector
+
+Code: `connector.go`, `connector_admin.go` (`ConnectorAdmin.do`,
+`callbackProxy`), `compose.yml`.
+
+- OpenConnector has no published port. The broker is its only client.
+- The broker has two tokens of the connector: the runtime token (for agent
+  requests) and the admin token (for the page Tools).
+  `scripts/setup.sh` makes both from 24 random bytes.
+- OpenConnector keeps the tokens of the outside services. The compose file
+  gives it an encryption key (`OOMOL_CONNECT_ENCRYPTION_KEY`). What the
+  connector encrypts with it: not verified here.
+- OpenConnector can reach the internet; it must call the outside services.
+  It is a program of a different project, fixed by digest at version 1.12.1.
+- `GET /oauth/callback` of the portal has no owner check. It must not: the
+  provider sends the browser there. The broker passes only this path to the
+  connector, with no header of the portal, and removes cookies from the
+  answer. The connector checks the `state` value. Not verified with a real
+  OAuth sign-in.
+- The origin of the callback address is `GC_PAGE_URL` in `.env`
+  (`OOMOL_CONNECT_ORIGIN` in `compose.yml`); the default is
+  `http://localhost:<GC_PAGE_PORT>`.
+
+### B6. Broker and the Mac host agents
+
+This boundary exists only while there is a Mac, a Linux machine or an open join code.
+What is written here for a Mac is also true for a Linux machine, if there is no
+other text.
+`docs/macos.md`, "Security
+model", has the full text. In short:
+
+- The Mac connects out to the broker (port 8093, TLS 1.3). The Mac accepts
+  only the certificate with the configured SHA-256 fingerprint
+  (`hostlink/agent.go`, `sameCert`).
+- The broker knows a Mac by its token. The broker keeps only the SHA-256 of
+  each token and compares in constant time (`hostlink/server.go`,
+  `Server.auth`).
+- A Mac gets its token with a join code of the portal: 8 characters, one use, 30
+  minutes, one code for each Mac. After 10 bad codes in 10 minutes all open codes
+  end (`macjoin.go`, `JoinCodes`). So a person on the LAN can end an open code,
+  and cannot find one. The join command has the pin of the public key of the
+  broker, so the Mac takes the join script, the program and the token only from
+  this broker.
+- For the jobs, the host agent runs only `tart`, and only for VMs with the name form
+  `gc-<16 hex>`. It also runs one script on the Mac itself: the one that makes the
+  image of the build VM. The script comes from the broker (`docs/macos.md`).
+- **A person who controls the broker controls the build VMs** of each Mac,
+  and uses the CPU, memory and disk of the Mac.
+- **All jobs of a Mac share one build VM** and one macOS user. An agent that
+  can send macOS jobs can read and change the code of all other projects in
+  the VM, and it can read the GitHub token of a job that runs at the same
+  time. See `docs/macos.md`, "Security model".
+- **The broker sends jobs of its own** to a new Mac (`maccheck.go`): a fixed
+  command with no code, and the sample test plan with the sample app from the
+  broker image. These jobs get no token. An agent cannot send a job with this key and
+  cannot choose a Mac. The page
+  shows the last lines of a check job that failed; the broker removes secrets and
+  addresses from them by pattern.
+- The film of the check stays on the volume of the key homes. Only the session of
+  the owner can read it (`GET /api/macs/{name}/film`), and the name must be in the
+  list of the Macs.
+- **A build VM can reach the LAN of the Mac** and the internet. It is not
+  limited as a sandbox is.
+- **A Linux machine has no VM between the jobs and the machine.** The host agent
+  runs each job as its user, and this user controls Docker, so a job controls the
+  machine (`hostlink/linux.go`). This is why the machine must have no other work
+  (`docs/linux.md`, "Which machine"). A person who controls the broker, and each
+  agent that can send Linux jobs, controls the machine. Its agents are a list of
+  their own: an agent of a Mac cannot send Linux jobs, and an agent of a Linux
+  machine cannot send macOS jobs (`jobs.go`, `JobService.Submit`).
+- A join code is good for one system: with the code of a Mac, a Linux machine
+  gets no token (`macjoin.go`).
+- `docs/macos.md` says that this module was not run on a Mac in its present
+  form.
+
+### B7. The artifacts
+
+Code: `artifacts_gate.go` (`artifactGate`), `artifacts.go`.
+
+An agent writes the pages, so a page can have hostile scripts. The daemon of
+Open Artifacts has no sign-in: each program that reaches its port is the owner.
+
+What protects it:
+
+- Only the broker reaches the daemon. It has a Docker network of its own, with
+  no internet and no open port. A sandbox has no route to it.
+- **The gate.** The broker passes a request for `localhost:3200` on only with the
+  session cookie of the portal. There the owner reads, comments, asks and
+  shares. The cookie is `SameSite=Strict` and never goes on to the daemon.
+- **An origin for each part.** The page of an agent runs at
+  `<id>.frame.localhost`, an editor at `<type>.type.localhost`. The browser does
+  not send the cookie there, and a script there cannot read `localhost:3200`. A page at a
+  different port of `localhost` has the cookie, but cannot change an artifact: the gate
+  refuses a request from another origin.
+- **One folder for each key.** The broker names the caller of each tool call. The
+  daemon refuses each path that is not in the folder of the caller. Verified from
+  a second sandbox: the list is empty, and the first artifact is `not_granted`.
+- Agents cannot share (`share`), and the service cannot fetch (`import`).
+- Only a comment or a request of the owner starts a run, at most 20 in one hour
+  for each task.
+
+What does not protect it:
+
+- **The frame around an artifact and the portal have the same origin.** The frame
+  is code of Open Artifacts, from one fixed commit, and no agent can change it.
+  But a fault in it that lets a page run a script in the frame also gives that
+  script the portal.
+- **The names `*.frame.localhost` and `*.type.localhost` have no cookie check**,
+  because the browser does not send the cookie there. Their addresses have an ID
+  or a token of 80 bits or more. A program on this computer that knows such an
+  address can read that page.
+- **A comment is an instruction to an agent.** The owner can copy hostile text
+  into it. This is the same as for a prompt.
+- The text of a page can try to deceive the owner. The frame around the page
+  shows that an agent made it, not that it is true.
+
+### B8. The install and the update of a release
+
+Code: `install/install.sh`, `install/start.sh`, `scripts/lib-release.sh`,
+`scripts/lib-host.sh`, `scripts/release.sh`. An install from the repository does not
+have this boundary: it builds its images from the files that the person has.
+
+- **What a person trusts.** `install.sh` comes over HTTPS from `ez2.dev`, and the shell
+  of the person runs it with the rights of that user. A person who controls that
+  website, or the registry account that has our images, controls each computer that
+  installs or updates after that. There is no signature on the script or on the images.
+  A release takes three images (execd, relay, artifacts) again from the registry when their
+  inputs did not change (`release.sh`, `publish_changed`). So after a change of the registry
+  by another person, check or delete the tags `inputs-*` before the next release.
+- **One value fixes all the rest.** `release.env` on the website has the version and the
+  digest (SHA-256) of the setup image. The setup image has the digests of all other
+  images (`images.env`) and the checksums of the agent programs
+  (`scripts/programs.txt`). So the registry cannot give a different content for a
+  version, and a changed program of an agent maker does not go into a sandbox.
+- **The setup container has the Docker socket** (`lib-host.sh`, `start_setup`): it starts the
+  services. It runs as root, only for the time of an install, an update or a command
+  such as `platform add`. It has no open port. It mounts the installation folder and
+  nothing else of the computer. The broker and the portal cannot start it: an update
+  starts only on the Docker host. For one click in the portal there is the setup helper
+  (B4): the same image, with only the two actions of an adapter.
+- **Claude Code, Antigravity and Grok** come directly from their makers, at a fixed version
+  with a fixed checksum. Our images do not have them. Codex is in our image.
+- **The command does not need root.** A user who can use Docker has, by this, the power of
+  root on most computers. The install does not change this.
+
+**The Docker socket and `--privileged` in one container.** With
+`docker run --privileged … groundcrew`, all of Groundcrew has its own Docker engine:
+
+- The socket of the computer is not in the container. OpenSandbox, the setup container and
+  an update control only the engine inside.
+- But `--privileged` gives the container all capabilities and all devices of the machine
+  that runs Docker. **It is not a safety boundary against a person who controls the
+  engine inside, OpenSandbox or the broker**: that person can reach the machine. On a
+  Mac that machine is the Linux VM of OrbStack or Docker Desktop, with the folders that
+  the VM shares. For an agent in a sandbox nothing changes: it is in a container with no
+  such rights, inside the engine inside (B3a).
+- The gain is order, not safety: nothing of Groundcrew is in your Docker beside the
+  container and its volume, and each Groundcrew has its own networks and volumes.
+
+**Two installations on one computer.** The browser sends a cookie to each port of
+`localhost`, so each installation has its own cookie name (`broker_session_<port>`,
+`admin_api.go`). A broker gets also the cookie of the other one, but cannot use it: it knows
+only its own sessions.
+
+### The broker itself
+
+The broker is the centre. A person who controls the broker process has: all
+files in `secrets/`, the secret store with its key and so all sign-ins and refresh tokens,
+the OpenSandbox API key (and so the Docker engine, see B4), the connector
+tokens, and the build VMs.
+
+The broker still does some work with the sign-ins itself:
+
+- **It keeps the refresh tokens of Codex and Grok, and does not send them.**
+  Before a sign-in ends, the broker gives it to the official program in a
+  sandbox for this one renewal (`renew.go`, `Manager.RenewLogin`), and reads
+  the login file that the program writes. That sandbox runs no agent and has
+  no volume, no GitHub token and no other token. It can reach only the
+  sign-in hosts and the API hosts of the program (`RenewNetworkPolicy`), and
+  the broker deletes it only after it writes the new sign-in to the store.
+  When the broker stops during a renewal, the sandbox stays: the next broker
+  takes the new sign-in out of it (`leftRenewal`), and deletes it after 30
+  minutes once the stored sign-in no longer needs it.
+- **It does not read the usage of an account itself.** The official program
+  gives the values: in the output of each run (`ratelimit_watch.go`), or as
+  the answer to a question. The question is a run of the program in its probe
+  sandbox (`official.go`, `Manager.AskUsage`), with the sign-in of the program
+  and no other token. A test (`TestNoDirectRequestToAModelProvider`) fails
+  when any `.go` file under `sandbox/` has an `http://` or `https://` literal
+  pointing to a model provider API.
+- **Sign-in from the portal:** the broker starts the official command in a
+  sign-in sandbox and reads the result out of it. That sandbox has no
+  volume and can reach only the sign-in hosts (`SignInNetworkPolicy`). The
+  Claude token goes through the output of the command; the broker does not
+  log it (`signin.go`). Verified on the test engine
+  (19 December 2026): a real sign-in of each of the four programs, to its
+  end.
+
+Secrets at rest:
+
+- **`secrets/` is a folder of plain files on the host.** `scripts/setup.sh`
+  sets mode 0710 for the folder (owner uid 1000, group of the owner of the
+  repository folder) and 0600 for the files, owner uid 1000. The two files
+  `opensandbox.env` and `connector.env` belong to the owner of the repository
+  folder, because `docker compose` reads them as this user. So this user can
+  read the OpenSandbox API key and the three connector values.
+  Nothing encrypts them. `.gitignore` and `.dockerignore` keep them out of
+  git and out of image builds.
+- The broker container mounts the full folder read-only, also the files that
+  the broker does not need (`connector_encryption_key`, `mac_<name>.join`).
+- **The secret store** (`secretstore/store.go`, `Store`) is one interface
+  with five operations: get, put, delete, list and describe. The sign-ins of
+  the programs, the shared GitHub token, the Mobbin sign-in, the ElevenLabs
+  key, the key of the CA of the GitHub proxy and the certificate for the
+  Macs go through it (`broker/secrets.go`). The broker has one store. A
+  different store is a different implementation of the interface; only the
+  built-in store is built.
+- **The built-in store** (`secretstore/builtin.go`) is one file for each
+  secret in the folder `store/` of the volume `groundcrew-login-store`,
+  mode 0600. It encrypts each value with AES-256-GCM and the key
+  `secrets/store_key`. The name, the version and the time of a secret are
+  not secret, and they are a part of what the encryption protects: a file
+  that was copied to a different name does not open. So a copy of the
+  volume alone has no secret that works, and a copy of `secrets/` alone has
+  the key and no secret of the store. A copy of the two has all.
+- **With no key file the store does not encrypt.** An installation from
+  before this version has no `secrets/store_key` until `scripts/setup.sh`
+  runs (an update runs it). Until then the broker keeps the secrets as plain
+  text, writes this in its log, and the page "Sign-ins and keys" says "Not encrypted". At
+  the first start with a key the broker encrypts them (`Seal`).
+- **The plain files of an older version stay for 24 hours** after the store
+  took them, and the broker writes a renewed sign-in into them in that time
+  (`TakeOldSecrets`, `oldFilesTime`). So a person can go back to the old
+  version. A start of the broker does not begin the 24 hours again, but after
+  each start the files stay for 1 hour or more, for an update that goes back
+  by itself. In that time the volume has the secrets as plain text, as
+  before. Then the broker removes the files. It does not remove a file whose
+  secret the store cannot open, for example when `secrets/store_key` was
+  lost: that file is the only copy that can be read.
+- **A file that a person made in `secrets/`** (`claude_oauth_token`,
+  `gh_pat`, a sign-in file, `elevenlabs_api_key`) stays a plain file. The
+  store takes its content, and the page "Sign-ins and keys" names the file so that the
+  person can delete it. The broker cannot delete it: it mounts the folder
+  read-only.
+- **The home folders of the sandboxes are plain files** in the volume
+  `groundcrew-key-homes`. An agent program keeps its sign-in there between the runs of
+  a task. For Codex and Grok this is an access token. For Antigravity it is the full
+  sign-in. A home folder goes away when its sandbox is deleted.
+- The memory of the broker has a copy of each secret that it used.
+- The broker removes secret values from error texts of OpenSandbox and execd
+  before it logs them (`redact.go`, `redactBody`). This is a filter by
+  pattern, not a guarantee.
+
+## Attacker and result
+
+| Attacker | What they get | What stops them |
+|---|---|---|
+| **An agent that follows injected instructions** (text in a web page, an issue, a file of a repository), in a run sandbox | Commands as uid 1000 in that sandbox. The model sign-in of the program (B3d). All files of the work folders and of the key home. All rights of the GitHub token on GitHub during the run (B3e). The read actions of all connected services, and the write or destructive actions of each service where the owner set that level (B3f). 60 web fetches. Ways to send data out: the model host, GitHub, web fetch. Files that stay for the next run of the same key, and, with `groundcrew run --direct`, for the next Claude task of the same agent name. | No route to the broker run API, the portal, OpenSandbox, OpenConnector, the LAN or other sandboxes. No Docker socket. No `secrets/`. No copy of the GitHub token (proxy on, no macOS jobs). No connector token. No refresh token of Codex or Grok. The work folders of other keys are not mounted. |
+| **A malicious dependency** that runs in a sandbox (an npm package, a build script, a test) | The same as the row above. It runs as the same user, with the same files, environment and network. It needs no injected text: a normal `npm install` is enough. | The same as the row above. The package host is `registry.npmjs.org` only, so the code cannot download a second stage from a different host; it can get one from npm or from GitHub. |
+| **A person on the LAN**, default settings | Nothing. The portal is on `127.0.0.1`. The relay and the execd ports are on the gateway address of the Docker bridge. If that address answers from the LAN on the Docker engine in use: not verified. | The bind addresses. And for each port a token: owner key, run token, execd token. |
+| **A person on the LAN**, portal opened to the LAN (`GC_BIND_ADDR`) | The sign-in page, and a way to keep the owner out of it: 10 incorrect keys each minute (B1). With a view of the network traffic: the owner key or the cookie, because there is no TLS; then full portal control (B1). With `--admin-open`: full portal control at once. | The owner key, when the traffic is not visible to them. |
+| **A person on the LAN**, with a Mac or an open join code | Port 8093 (default bind `0.0.0.0`). With no token: the join script, the install script and the program `gc-host` (no secret), and tries of a join code. They can end the open codes with 10 bad ones. | TLS 1.3, and a token for each Mac; a wrong token gets "refused" and a log line. The limit for bad codes. At most 128 connections with no token, each with a time limit; one more ends the oldest one. A flood of new connections can still keep a new connection out, but not end the one of a Mac. |
+| **A person with a copy of `secrets/`** | `gh_pat`: the GitHub rights of the token, from each place, until the owner removes the token. `claude_oauth_token`, `codex_auth.json`, `grok_auth.json`, `agy_auth.json`, if the owner put them there: the model accounts. `broker_admin_key`: the portal, if they reach its port. `broker_token` and the OpenSandbox key: the run API with the prompts and the output of all tasks, and the Docker engine, if they get on the compose network. The connector tokens and its encryption key: the connector, if they reach it; with a copy of the volume `groundcrew_connector_data` probably the tokens of the outside services (not verified). `hosts_key.pem` and `mac_<name>.join`: they can act as the broker to a Mac, or as a Mac to the broker. | Sign-ins and a GitHub token that were given in the portal are **not** in `secrets/`; they are in the secret store, in the volume `groundcrew-login-store`. `store_key` opens them only together with that volume. A backup that has the two together has all. |
+| **A person with a copy of the volume `groundcrew-login-store` alone** | The names of the secrets, their versions and times. No value, when the store is encrypted. The plain files of an older version, in the first 24 hours after the update. A session of the portal: nothing (the list is not in this volume, and it has only hashes). | AES-256-GCM with `secrets/store_key`, which is not in a volume. Not verified by a person outside the project. |
+| **A person who controls the broker container** | All of the two rows above together, with each secret of the secret store as plain text, plus control of the Docker engine through OpenSandbox. | Nothing in Groundcrew. |
+
+## Not done yet
+
+Each item was checked in the code.
+
+- **No real connection of a connector service was made.** The write rule
+  was verified from a real sandbox with a service that is not connected; a
+  connection with an API key or an OAuth app is not verified.
+- **No rule in the GitHub proxy** for repositories, branches or types of
+  request (`ghproxy.go`, `forward`).
+- **The model sign-in is in the sandbox** (decision of the owner, "for
+  now").
+- **The renewal of the Codex and Grok sign-ins needs functions of the
+  programs that a new version can change** (`renew.go`): the request
+  `account/read` of `codex app-server`, and the setting
+  `GROK_AUTH_EARLY_INVALIDATION_SECS` of `grok`. Measured on 28 December 2026
+  with codex 0.179.0, grok 1.0.116 and a local sample token service (no real
+  sign-in): both programs write the new sign-in to their file. When the
+  renewal fails, the broker tries again after 1, 2, 4, 8, and then 15 minutes
+  while the sign-in is still valid (and at most 1 minute once it has expired),
+  and the runs use the sign-in until it ends. The portal shows the error.
+- **The full sign-in file of Antigravity**, with the refresh token, goes
+  into each `agy` sandbox.
+- **The lock on the portal sign-in is one count for all callers**
+  (`admin_api.go`, `POST /api/sign-in`: 10 incorrect keys in 1 minute, then
+  `429`). There is no limit for each address, and a person who can reach
+  the port can keep the owner out.
+- **No TLS** on the portal, the run API, the sandbox API, or between the
+  broker and OpenSandbox, execd and OpenConnector. Only the listener for the
+  Macs has TLS.
+- **No audit log file for portal actions.** The broker writes a log line for
+  most owner actions (stop a run, delete a sandbox, cancel a job, clean-up,
+  a refused sign-in, a sign-in of a program) to the log of the container.
+  The portal shows the last 60 of 200 lines that the broker keeps in memory
+  (`logring.go`). There is no separate record that an attacker with portal
+  control cannot fill or that stays after the container is made again. The
+  call log of connector actions is a file (the last 500 calls).
+- **No users and no roles.** One owner key, with no end.
+- **Encryption at rest is only for the secret store.** The files of
+  `secrets/` are plain text, also `store_key` and each file that a person
+  made there. The tokens of a task platform are in the volume of its
+  adapter, and the keys of the tools are in OpenConnector.
+- **The broker container still mounts the full folder `secrets/`.** The
+  design of 27 December gives each container only its own files. That part
+  is not built.
+- **No store service.** A different secret store (for example of a cloud)
+  needs the protocol and a program of its own. They are not built.
+- **The secret store was tried in one test installation, with sample
+  secrets.** With Docker on Linux: an update that takes the plain files, an
+  update that fails and goes back to the old version, a wrong key file, and
+  a Codex and a Claude run that got their sign-ins from the store. No real
+  sign-in was renewed there.
+- **The check of the GitHub token was not tried with a real token.** The
+  end time comes from the header `GitHub-Authentication-Token-Expiration`,
+  and the form of its value is not in the documents of GitHub. When the
+  broker cannot read it, the page says that GitHub did not tell an end.
+- **The added hosts** (`settings.go`) are not verified with a real sandbox,
+  and there is no added host for one program or one agent only.
+- **Sandbox escape is not in scope of a test.** Nobody tested the sandbox
+  against a container escape, and nobody tested the egress rules against DNS
+  tricks.
+- **Not tested on each Docker engine.** `scripts/tested-engines.txt` has those that were
+  tested. Docker Desktop is not one of them. The bind address of the relay and of the
+  sandbox ports depends on the engine.
+- **No signature on a release** (B8). The digests protect against a changed registry, not
+  against a changed website.
+- **The terms of each provider are yours to read.** Groundcrew runs the official
+  programs with your own sign-in. It does not know the terms of your subscription.
+- **Some names of Multica are in the code** (see the table "Names" in
+  `docs/api.md`).
+
+## What the owner can do today
+
+- Keep the portal on `127.0.0.1`. To use it from a different computer, use
+  an SSH tunnel or a private mesh network with TLS, not `GC_BIND_ADDR` on a
+  shared LAN. Then set `GC_PAGE_URL` in `.env` to the address that the
+  browser uses.
+- Add a host on the Settings page only when a task needs it.
+- Use a fine-grained GitHub token: only the repositories of the tasks, only
+  the rights that are necessary. Protect the main branch on GitHub.
+- Keep each connected service at the level `read`, unless a task needs
+  more. To turn the connector off for agents, set `GC_CONNECTOR_AGENTS` in `.env` to a value that names no
+  agent, for example `none`. An empty value does not work: the compose file
+  uses `${GC_CONNECTOR_AGENTS:-all}`, and an empty value becomes `all`.
+- Think of each model sign-in as a thing that an agent can copy. Remove a
+  sign-in at the provider when a run did something that you did not expect.
+- Do not give a task to an agent together with data that must not leave the
+  computer.
+- Keep backups of `secrets/` and of the volumes in different places. The
+  key of the secret store is in `secrets/`, and its secrets are in a volume.
+- Look at the page "Sign-ins and keys". Delete a file that it names, and renew a key before
+  its end.
+- On the page Settings, sign a browser out when you do not know it.

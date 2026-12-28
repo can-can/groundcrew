@@ -1,0 +1,13 @@
+{
+  "protocol": "gc-adapter.v1",
+  "platform": "multica",
+  "title": "Multica",
+  "kinds": {
+    "issue": ["task_state", "async_wake", "human_reply", "cancel_run", "transcript"],
+    "chat": ["cancel_run"],
+    "autopilot": ["cancel_run"],
+    "task": ["cancel_run"]
+  },
+  "relay": {"from": "GC_MULTICA_RELAY_URL", "to": "MULTICA_SERVER_URL"},
+  "tools": true
+}

@@ -1,0 +1,63 @@
+From c1b9794fc778648fadbfb94b93f763502efde2ea Mon Sep 17 00:00:00 2001
+From: groundcrew <noreply@localhost>
+Date: Mon, 28 Dec 2026 13:14:36 -0800
+Subject: [PATCH] build(execd): put the license texts into the image
+
+The image gives copies of Go modules, bubblewrap, musl and libcap to others.
+Their licenses ask for their texts, and bubblewrap also for its source.
+licenses.sh is scripts/licenses.sh of Groundcrew.
+---
+ components/execd/Dockerfile | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/components/execd/Dockerfile b/components/execd/Dockerfile
+index 77b1b96..88227ff 100644
+--- a/components/execd/Dockerfile
++++ b/components/execd/Dockerfile
+@@ -73,6 +73,11 @@ RUN CGO_ENABLED=0 GOOS=windows go build ${GOFLAGS} -trimpath -buildvcs=false \
+               -X 'github.com/alibaba/opensandbox/internal/version.GitCommit=${GIT_COMMIT}'" \
+     -o /build/execd.exe ./main.go
+ 
++# The license texts of the Go modules in the programs.
++COPY licenses.sh /
++RUN GOFLAGS=-tags=ebpf sh /licenses.sh go /licenses/opensandbox/execd.txt . && \
++    cd ../internal && sh /licenses.sh go /licenses/opensandbox/supervisor.txt ./cmd/supervisor
++
+ # Build static bubblewrap with musl.
+ FROM alpine:latest AS bwrap-builder
+ RUN apk add --no-cache git musl-dev meson ninja gcc libcap-dev libcap-static pkgconfig bash
+@@ -95,6 +100,9 @@ RUN rm /usr/lib/libcap.so /usr/lib/libcap.so.2 && \
+     -Dc_link_args='-static' && \
+     ninja -C builddir && \
+     cp builddir/bwrap /build/bwrap/bwrap
++# bubblewrap has the license LGPL-2.0-or-later: its source goes with the program.
++RUN mkdir -p /licenses/bubblewrap && cp COPYING /licenses/bubblewrap/ && \
++    git archive --format=tar.gz --prefix=bubblewrap-0.11.2/ -o /licenses/bubblewrap/bubblewrap-0.11.2.tar.gz HEAD
+ 
+ # execd-ebpf: observation variant binary (OSEP-0018 §5). The default image
+ # below carries both the minimal control-plane binary and this variant; who
+@@ -113,7 +121,9 @@ ARG VERSION=dev
+ ARG GIT_COMMIT=unknown
+ ARG BUILD_TIME=unknown
+ ARG TARGETARCH
+-RUN apt-get update && apt-get install -y --no-install-recommends clang
++RUN apt-get update && apt-get install -y --no-install-recommends clang musl libcap2
++# The static programs above have musl and libcap. Alpine has no license files for them.
++RUN for p in musl libcap2; do mkdir -p "/licenses/$p" && cp "/usr/share/doc/$p/copyright" "/licenses/$p/" || exit 1; done
+ WORKDIR /build
+ COPY components/internal/go.mod components/internal/go.sum ./components/internal/
+ COPY components/execd/go.mod components/execd/go.sum ./components/execd/
+@@ -154,6 +164,10 @@ COPY --from=builder /build/opensandbox-supervisor ./opensandbox-supervisor
+ COPY --from=ebpf-builder /build/execd-ebpf ./execd-ebpf
+ COPY components/execd/bootstrap.sh ./bootstrap.sh
+ COPY components/execd/install.bat ./install.bat
++COPY LICENSE /usr/share/licenses/opensandbox/
++COPY --from=builder /licenses/ /usr/share/licenses/
++COPY --from=bwrap-builder /licenses/ /usr/share/licenses/
++COPY --from=ebpf-builder /licenses/ /usr/share/licenses/
+ 
+ # Defensive: normalize execd-related file modes regardless of source checkout
+ # permissions or the builder's umask.
+-- 
+2.50.1 (Apple Git-155)
+

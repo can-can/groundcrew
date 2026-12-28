@@ -1,0 +1,156 @@
+import { useSyncExternalStore } from "react";
+import { textOf } from "../../api/client.ts";
+import { useBroker, useKeys } from "../../api/queries.ts";
+import type { KeyRow, Keys } from "../../api/types.ts";
+import { byEnd, endMarks, endText } from "../../lib/ends.ts";
+import { count, programLabel } from "../../lib/format.ts";
+import { href } from "../../lib/route.ts";
+import { useNow } from "../../rows/labels.tsx";
+import { ProgramUsage } from "../../rows/usage.tsx";
+import { Empty, Fault, Lines, Section, ShortRow, Tag, type TagKind } from "../../ui/basics.tsx";
+import { PageHead } from "../../ui/Page.tsx";
+import { LoginRow } from "./LoginRow.tsx";
+
+// The sign-ins of the agent programs, and each key that the owner gave to Groundcrew: who
+// can use it, where it is kept, and when it ends. The broker gives no value of a key.
+
+export function AccessPage() {
+  return (
+    <>
+      <PageHead title="Sign-ins and keys" sub="Each agent program signs in with your own subscription." />
+      <Programs />
+      <KeyList />
+    </>
+  );
+}
+
+function Programs() {
+  const s = useBroker();
+  return (
+    <Section title="Agent programs" sub="The mark in a line shows how much of the time is gone">
+      <div className="programs">
+        {s.logins.map((l) => (
+          <div className="program" key={l.program} data-program={l.program}>
+            <LoginRow login={l} name={programLabel(l.program)} fin />
+            <ProgramUsage login={l} all />
+          </div>
+        ))}
+        {!s.logins.length && <Empty>There are no programs.</Empty>}
+      </div>
+    </Section>
+  );
+}
+
+const places: Record<KeyRow["kept"], string> = {
+  store: "the secret store",
+  connector: "OpenConnector",
+  adapter: "its adapter",
+  machine: "the machine itself",
+  file: "a file in the folder secrets/",
+};
+const kinds: Record<KeyRow["state"], TagKind> = { ok: "", ending: "wait", ended: "bad", fault: "bad" };
+
+function KeyList() {
+  const { data: d, error } = useKeys();
+  const now = useNow();
+  if (!d)
+    return (
+      <Section title="Keys">
+        {error ? (
+          <Fault className="empty error">The broker cannot read the keys: {textOf(error)}</Fault>
+        ) : (
+          <Empty>Reads the keys.</Empty>
+        )}
+      </Section>
+    );
+  return (
+    <>
+      <Section title="Keys" sub="Each thing that you gave to Groundcrew, and when it ends">
+        <Ends keys={d.keys} now={now} />
+        {d.tools_error && <Fault className="empty error">{d.tools_error}</Fault>}
+        {byEnd(d.keys).map((k) => (
+          <KeyLine key={k.id} k={k} now={now} />
+        ))}
+        {!d.keys.length && <Empty>Groundcrew has no key yet.</Empty>}
+      </Section>
+      <Store d={d} />
+    </>
+  );
+}
+
+const small = window.matchMedia("(max-width: 700px)");
+const heard = (f: () => void) => {
+  small.addEventListener("change", f);
+  return () => small.removeEventListener("change", f);
+};
+/** Ends is a line from today, with a mark where each key ends. The rows below tell the same in words. */
+function Ends({ keys, now }: { keys: KeyRow[]; now: string }) {
+  const isSmall = useSyncExternalStore(heard, () => small.matches);
+  const marks = endMarks(keys, now, isSmall ? 40 : 20);
+  if (!marks.length) return null;
+  return (
+    <div className="ends-line" aria-hidden="true">
+      {marks.map((m) => (
+        <div
+          key={m.id}
+          className={`${m.high ? "high" : ""}${m.soon ? " soon" : ""}${m.at > 75 ? " late" : ""}`}
+          style={{ left: `${m.at}%` }}
+        >
+          <i />
+          <span>
+            <b>{m.names[0]}</b>
+            {m.names.length > 1 && ` and ${m.names.length - 1} more`}
+            <br />
+            {m.text}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function KeyLine({ k, now }: { k: KeyRow; now: string }) {
+  return (
+    <div className="line keyline" id={`key-${k.id}`}>
+      <div className="grow">
+        <div className="name">{k.title}</div>
+        <div className="sub">
+          <Lines of={[`${k.who} Kept in ${places[k.kept]}.`, k.warn && <span className="warn">{k.warn}</span>]} />
+        </div>
+      </div>
+      <Tag kind={kinds[k.state]}>{endText(k, now)}</Tag>
+      {/* A sign-in has its button above. */}
+      {k.page !== "access" && (
+        <a className="btn" href={href(...k.page.split("/"))}>
+          {/^(tools|settings\/(setup|platform))/.test(k.page) ? "Replace" : "Open"}
+          <span className="heard"> {k.title}</span>
+        </a>
+      )}
+    </div>
+  );
+}
+
+/** Store is where Groundcrew keeps what the owner gave. */
+function Store({ d }: { d: Keys }) {
+  const s = d.store;
+  return (
+    <Section title="Secret store" sub="Where Groundcrew keeps what you gave" className="short">
+      <ShortRow name={s.title} sub={s.error || `${s.place} It answers. ${count(s.count, "secret", "secrets")}.`}>
+        <Tag kind={s.error ? "bad" : s.encrypted ? "run" : "wait"}>
+          {s.error ? "No answer" : s.encrypted ? "Encrypted" : "Not encrypted"}
+        </Tag>
+      </ShortRow>
+      {d.hand_files.length > 0 && (
+        <ShortRow
+          name={d.hand_files.length === 1 ? "A file that you can delete" : "Files that you can delete"}
+          sub={
+            <>
+              The secret store has what is in the folder <code>secrets/</code> in:{" "}
+              <code>{d.hand_files.join(", ")}</code>
+            </>
+          }
+        />
+      )}
+    </Section>
+  );
+}

@@ -1,0 +1,245 @@
+# Groundcrew: the broker, the OpenSandbox lifecycle server, OpenConnector and
+# the relay. Only the broker has open ports: the portal, on this computer only,
+# and the port for the Macs. The broker listens on the port for the Macs only
+# while there is a Mac or an open join code (docs/macos.md).
+# First run scripts/setup.sh (it writes .env, secrets/ and the OpenSandbox
+# config for this Docker engine), then: docker compose up -d
+# Only opensandbox-server mounts the Docker socket. It makes the sandboxes on
+# the default bridge of the engine, outside this compose project.
+name: groundcrew
+
+services:
+  opensandbox-server:
+    # opensandbox/server:release-1.3.1
+    image: opensandbox/server@sha256:2e529fbadc4ac4758303a08020bb4661b98f2d594b758fa895d30d7b2aaa2985
+    command: ["--config", "/etc/opensandbox/config.toml"]
+    env_file:
+      - secrets/opensandbox.env
+    environment:
+      SANDBOX_CONFIG_PATH: /etc/opensandbox/config.toml
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./opensandbox/sandbox.toml.local:/etc/opensandbox/config.toml:ro
+      - opensandbox_data:/root/.opensandbox
+      # Read-only: only makes compose create the volumes with their names.
+      - work:/mnt/work:ro
+      - key_homes:/mnt/key_homes:ro
+    restart: unless-stopped
+
+  # Build-only: sh scripts/build-sandbox.sh
+  sandbox-image:
+    image: groundcrew-sandbox:dev
+    build:
+      context: .
+      dockerfile: sandbox.Dockerfile
+    profiles: ["build"]
+
+  # One-shot: makes the top dirs of the work volume and sets the owner of the
+  # key home volume and the login store (uid 1000: sandbox user and broker).
+  work-init:
+    # alpine:3
+    image: alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+    user: "0:0"
+    network_mode: none
+    command:
+      - sh
+      - -c
+      - mkdir -p /work/home /work/ws /work/claude /work/artifacts && chown 1000:1000 /work/home /work/ws /work/claude /work/artifacts /key_homes /login_store /artifacts_data && chmod 0755 /work/home /work/ws /work/claude /work/artifacts && chmod 0700 /key_homes /login_store /artifacts_data
+    volumes:
+      - work:/work
+      - key_homes:/key_homes
+      - login_store:/login_store
+      - artifacts_data:/artifacts_data
+    restart: "no"
+
+  broker:
+    build:
+      context: .
+      dockerfile: broker.Dockerfile
+      args:
+        BROKER_VERSION: ${BROKER_VERSION:-dev}
+    image: groundcrew-broker:dev
+    user: "1000:1000"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/sandbox-broker", "health"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      # The broker waits up to 60 seconds for OpenSandbox at its start.
+      start_period: 90s
+    command:
+      - serve
+      - --listen=:8090
+      - --token-file=/run/secrets/broker_token
+      - --secrets-dir=/run/secrets
+      - --opensandbox-url=http://opensandbox-server:8080/v1
+      - --image=groundcrew-sandbox:dev
+      # scripts/build-sandbox.sh writes GC_SANDBOX_REV after each image build.
+      - --image-rev=${GC_SANDBOX_REV:-}
+      # GC_GATEWAY is the gateway of the default bridge (scripts/setup.sh).
+      - --jobs-url=http://${GC_GATEWAY:?run scripts/setup.sh first}:${GC_RELAY_PORT:-18081}
+      - --work-root=/work
+      - --home-root=/work/home
+      - --volume=groundcrew-work
+      - --home-volume=groundcrew-key-homes
+      - --instance=${GC_INSTANCE:-main}
+      # Agent IDs, or "all": their sandboxes get no GitHub token.
+      - --github-proxy-agents=${GC_GITHUB_PROXY_AGENTS:-all}
+      - --webfetch-agents=${GC_WEBFETCH_AGENTS:-all}
+      # The connector proxy: agents list, search and run actions through
+      # the broker. No sandbox gets a connector token.
+      # GC_CONNECTOR_URL names a different OpenConnector (one that the owner
+      # has already). Then put its runtime token in a file of secrets/ and
+      # name that file in GC_CONNECTOR_TOKEN_FILE. The portal page Connectors
+      # shows only when the file of GC_CONNECTOR_ADMIN_TOKEN_FILE is there.
+      - --connector-url=${GC_CONNECTOR_URL:-http://connector:3000}
+      - --connector-token-file=/run/secrets/${GC_CONNECTOR_TOKEN_FILE:-connector_runtime_token}
+      - --connector-admin-token-file=/run/secrets/${GC_CONNECTOR_ADMIN_TOKEN_FILE:-connector_admin_token}
+      - --connector-agents=${GC_CONNECTOR_AGENTS:-all}
+      # Off by default. Audio needs secrets/elevenlabs_api_key; Mobbin needs
+      # a sign-in by the owner in the portal.
+      - --audio-agents=${GC_AUDIO_AGENTS:-}
+      - --audio-voice=${GC_AUDIO_VOICE:-}
+      - --mobbin-agents=${GC_MOBBIN_AGENTS:-}
+      # Artifacts: pages, documents and slides of the agents (service
+      # artifacts). The pages need the name localhost.
+      - --artifacts-url=http://artifacts:4801
+      - --artifacts-agents=${GC_ARTIFACTS_AGENTS:-all}
+      - --artifacts-page-url=http://localhost:${GC_PAGE_PORT:-3200}
+      - --admin-listen=:8092
+      - --admin-key-file=/run/secrets/broker_admin_key
+      - --page-url=${GC_PAGE_URL:-http://localhost:${GC_PAGE_PORT:-3200}}
+      # How a person calls the command groundcrew (a release). Empty: the page
+      # shows the scripts of this folder.
+      - --command=${GC_COMMAND:-}
+    ports:
+      - "${GC_BIND_ADDR:-127.0.0.1}:${GC_PAGE_PORT:-3200}:8092"
+      # The port for the Macs, with TLS. GC_MACOS_BIND is the address of this
+      # computer where it is open (default: all networks of this computer).
+      - "${GC_MACOS_BIND:-0.0.0.0}:${GC_MACOS_PORT:-8093}:8093"
+    env_file:
+      - secrets/opensandbox.env
+    environment:
+      GC_HOSTS_LISTEN: ":8093"
+      # For the join command of a Mac.
+      GC_MACOS_PORT: ${GC_MACOS_PORT:-8093}
+    volumes:
+      - ./secrets:/run/secrets:ro
+      # The manifests of the task platforms with an adapter.
+      - ./adapters:/adapters:ro
+      - work:/work:ro
+      - key_homes:/work/home
+      - login_store:/var/lib/gc-logins
+      - type: volume
+        source: work
+        target: /work/claude
+        volume:
+          subpath: claude
+      - type: volume
+        source: work
+        target: /work/ws
+        volume:
+          subpath: ws
+      - type: volume
+        source: work
+        target: /work/artifacts
+        volume:
+          subpath: artifacts
+      # daemon.json of Open Artifacts: its port and its token.
+      - artifacts_data:/var/lib/gc-artifacts:ro
+    networks: [default, artifacts]
+    depends_on:
+      opensandbox-server:
+        condition: service_started
+      work-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # At its stop, the broker ends the requests in progress (20 seconds).
+    stop_grace_period: 40s
+
+  # OpenConnector: the accounts of outside services. No open port: the owner
+  # uses the portal of the broker, and agents use the connector proxy of the
+  # broker. Its keys are in secrets/connector.env (scripts/setup.sh).
+  connector:
+    # ghcr.io/oomol-lab/open-connector:v1.12.1
+    image: ghcr.io/oomol-lab/open-connector@sha256:d236390a6e5ef8b5ec85d13e911e255758fbdc564963a8423c11e8e35a66b42b
+    env_file:
+      - secrets/connector.env
+    environment:
+      OOMOL_CONNECT_DATA_DIR: /app/data
+      # The browser of the owner comes back to the portal after an OAuth
+      # sign-in; the broker passes the callback on to this service.
+      OOMOL_CONNECT_ORIGIN: ${GC_PAGE_URL:-http://localhost:${GC_PAGE_PORT:-3200}}
+    volumes:
+      - connector_data:/app/data
+    restart: unless-stopped
+
+  # Open Artifacts: the pages that agents make and the owner comments on. It has
+  # no sign-in of its own, so only the broker reaches it: no open port, and a
+  # network with no internet. The broker asks the browser for the session of the
+  # portal, and it gives the comments of the owner to the agent of the task.
+  artifacts:
+    image: groundcrew-artifacts:dev # sh scripts/build-artifacts.sh
+    init: true
+    environment:
+      # Open Artifacts answers only to the address that the browser uses.
+      OPEN_ARTIFACTS_PORT: ${GC_PAGE_PORT:-3200}
+    volumes:
+      - artifacts_data:/data
+      # One folder for each key. The sandbox of the key has the same folder.
+      - type: volume
+        source: work
+        target: /work/artifacts
+        volume:
+          subpath: artifacts
+    networks: [artifacts]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    depends_on:
+      work-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # The command line tool (docs/cli.md). On demand:
+  #   docker compose run --rm cli run "PROMPT"
+  cli:
+    image: groundcrew-broker:dev
+    user: "1000:1000"
+    entrypoint: ["/usr/local/bin/groundcrew"]
+    environment:
+      BROKER_URL: http://broker:8090
+    volumes:
+      - work:/work
+      - ./secrets/broker_token:/run/secrets/broker_token:ro
+    profiles: ["cli"]
+
+  # Sandboxes sit on the default bridge and cannot resolve compose names. They
+  # reach the job API of the broker through this relay on the bridge gateway.
+  # The relay stays while the broker gets a new container: a connection waits in
+  # it for 60 seconds.
+  relay:
+    image: groundcrew-relay:dev # sh scripts/build-relay.sh
+    command: ["--route", ":18081=broker:8091"]
+    ports:
+      - "${GC_GATEWAY}:${GC_RELAY_PORT:-18081}:18081"
+    depends_on:
+      broker:
+        condition: service_started
+    restart: unless-stopped
+
+networks:
+  artifacts:
+    internal: true
+
+volumes:
+  # Explicit names: the OpenSandbox API accepts only DNS-label claimNames.
+  work:
+    name: groundcrew-work
+  key_homes:
+    name: groundcrew-key-homes
+  login_store:
+    name: groundcrew-login-store
+  opensandbox_data:
+  connector_data:
+  artifacts_data:

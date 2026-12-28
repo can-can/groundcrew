@@ -1,0 +1,276 @@
+From fda9cdf78acf2a7c011b62108d2c41770a5e14e8 Mon Sep 17 00:00:00 2001
+From: Groundcrew <noreply@localhost>
+Date: Thu, 26 Nov 2026 23:52:22 -0800
+Subject: [PATCH 1/2] feat(execd): add stdin_close PTY WebSocket frame for pipe
+ mode
+
+A client can send {"type":"stdin_close"} on a ?pty=0 session to close
+the process stdin and deliver EOF. PTY mode rejects it with
+STDIN_CLOSE_FAILED; viewers get READ_ONLY. The call is idempotent.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Groundcrew <noreply@localhost>
+---
+ components/execd/pkg/runtime/pty_session.go   | 26 ++++++++
+ .../execd/pkg/runtime/pty_session_test.go     | 64 +++++++++++++++++++
+ .../execd/pkg/runtime/pty_session_windows.go  |  2 +
+ components/execd/pkg/web/controller/pty_ws.go |  9 ++-
+ .../execd/pkg/web/controller/pty_ws_test.go   | 36 +++++++++++
+ components/execd/pkg/web/model/pty_ws.go      |  1 +
+ docs/architecture/data-plane/execd.md         |  6 ++
+ 7 files changed, 143 insertions(+), 1 deletion(-)
+
+diff --git a/components/execd/pkg/runtime/pty_session.go b/components/execd/pkg/runtime/pty_session.go
+index 2c232ef77..751e46633 100644
+--- a/components/execd/pkg/runtime/pty_session.go
++++ b/components/execd/pkg/runtime/pty_session.go
+@@ -52,6 +52,7 @@ type PTYSession interface {
+ 	StartPTY() error
+ 	StartPipe() error
+ 	WriteStdin(p []byte) (int, error)
++	CloseStdin() error
+ 	AttachOutput() (io.Reader, io.Reader, func())
+ 	AttachOutputWithSnapshot(since int64) (io.Reader, io.Reader, func(), []byte, int64)
+ 	ReadOutput(since int64) ([]byte, int64, <-chan struct{})
+@@ -88,6 +89,8 @@ type ptySession struct {
+ 
+ 	// Stdin (PTY master in PTY mode; write end of os.Pipe in pipe mode)
+ 	stdin io.WriteCloser
++	// stdinClosed is set once CloseStdin ran (pipe mode).
++	stdinClosed bool
+ 
+ 	// PTY-specific
+ 	isPTY bool
+@@ -627,7 +630,11 @@ func (s *ptySession) WriteStdin(p []byte) (int, error) {
+ 	s.mu.Lock()
+ 	w := s.stdin
+ 	exited := s.pid == 0
++	closed := s.stdinClosed
+ 	s.mu.Unlock()
++	if closed {
++		return 0, errors.New("stdin closed")
++	}
+ 	if w == nil {
+ 		return 0, errors.New("session not started")
+ 	}
+@@ -637,6 +644,25 @@ func (s *ptySession) WriteStdin(p []byte) (int, error) {
+ 	return w.Write(p)
+ }
+ 
++// CloseStdin closes the stdin write end of a pipe-mode session so the process
++// sees EOF. It is idempotent. PTY mode has no separate stdin to close, so it
++// returns an error there. Later WriteStdin calls fail with "stdin closed".
++func (s *ptySession) CloseStdin() error {
++	if s.isPTY {
++		return errors.New("stdin_close is not supported in PTY mode")
++	}
++	s.mu.Lock()
++	w := s.stdin
++	s.stdin = nil
++	s.stdinClosed = true
++	s.mu.Unlock()
++	if w != nil {
++		// Closing an already closed *os.File (waitAndExitPipe) is harmless.
++		_ = w.Close()
++	}
++	return nil
++}
++
+ // Separate replay reads and attachment can lose output; use AttachOutputWithSnapshot for an atomic handoff.
+ func (s *ptySession) AttachOutput() (io.Reader, io.Reader, func()) {
+ 	stdoutR, stdoutW := io.Pipe()
+diff --git a/components/execd/pkg/runtime/pty_session_test.go b/components/execd/pkg/runtime/pty_session_test.go
+index 119e91126..d852a0f7f 100644
+--- a/components/execd/pkg/runtime/pty_session_test.go
++++ b/components/execd/pkg/runtime/pty_session_test.go
+@@ -840,3 +840,67 @@ func TestPTYSession_CloseStopsBackgroundJobsWhenShellIgnoresSIGHUP(t *testing.T)
+ 	assert.Eventually(t, func() bool { return processReaped(shellPid) }, 3*time.Second, 25*time.Millisecond,
+ 		"killed PTY shell %d remained unreaped zombie after close()", shellPid)
+ }
++
++func TestPipeSessionCloseStdinEOF(t *testing.T) {
++	requireBash(t)
++
++	s := newPTYSession(uuidString(), "", "")
++	require.NoError(t, s.StartPipe())
++	t.Cleanup(func() { s.close() })
++
++	stdoutR, _, detach := s.AttachOutput()
++	defer detach()
++	outCh := make(chan string, 32)
++	safego.Go(func() {
++		sc := bufio.NewScanner(stdoutR)
++		for sc.Scan() {
++			outCh <- sc.Text()
++		}
++	})
++
++	// The shell reads its script from stdin; `cat` then consumes the rest of it.
++	_, err := s.WriteStdin([]byte("cat; echo done:$?\nhello\n"))
++	require.NoError(t, err)
++	require.NoError(t, s.CloseStdin())
++
++	select {
++	case <-s.Done():
++	case <-time.After(5 * time.Second):
++		t.Fatal("session did not exit after CloseStdin")
++	}
++	require.Equal(t, 0, s.ExitCode())
++	var lines []string
++	for len(lines) < 2 {
++		select {
++		case l := <-outCh:
++			lines = append(lines, l)
++		case <-time.After(5 * time.Second):
++			t.Fatalf("stdout incomplete: %q", lines)
++		}
++	}
++	require.Equal(t, []string{"hello", "done:0"}, lines)
++}
++
++func TestPTYSessionCloseStdinRejected(t *testing.T) {
++	requireBash(t)
++
++	s := newPTYSession(uuidString(), "", "")
++	require.NoError(t, s.StartPTY())
++	t.Cleanup(func() { s.close() })
++
++	require.Error(t, s.CloseStdin())
++}
++
++func TestCloseStdinTwice(t *testing.T) {
++	requireBash(t)
++
++	s := newPTYSession(uuidString(), "", "")
++	require.NoError(t, s.StartPipe())
++	t.Cleanup(func() { s.close() })
++
++	require.NoError(t, s.CloseStdin())
++	require.NoError(t, s.CloseStdin())
++	_, err := s.WriteStdin([]byte("x"))
++	require.Error(t, err)
++	<-s.Done()
++}
+diff --git a/components/execd/pkg/runtime/pty_session_windows.go b/components/execd/pkg/runtime/pty_session_windows.go
+index d774caeac..1344c2129 100644
+--- a/components/execd/pkg/runtime/pty_session_windows.go
++++ b/components/execd/pkg/runtime/pty_session_windows.go
+@@ -43,6 +43,7 @@ type PTYSession interface {
+ 	StartPTY() error
+ 	StartPipe() error
+ 	WriteStdin(p []byte) (int, error)
++	CloseStdin() error
+ 	AttachOutput() (io.Reader, io.Reader, func())
+ 	AttachOutputWithSnapshot(since int64) (io.Reader, io.Reader, func(), []byte, int64)
+ 	ReadOutput(since int64) ([]byte, int64, <-chan struct{})
+@@ -89,6 +90,7 @@ func (s *ptySession) ReplayBuffer() *replayBuffer                  { return nil
+ func (s *ptySession) StartPTY() error                              { return errPTYSessionNotSupported }
+ func (s *ptySession) StartPipe() error                             { return errPTYSessionNotSupported }
+ func (s *ptySession) WriteStdin(_ []byte) (int, error)             { return 0, errPTYSessionNotSupported }
++func (s *ptySession) CloseStdin() error                            { return errPTYSessionNotSupported }
+ func (s *ptySession) AttachOutput() (io.Reader, io.Reader, func()) { return nil, nil, func() {} }
+ func (s *ptySession) AttachOutputWithSnapshot(_ int64) (io.Reader, io.Reader, func(), []byte, int64) {
+ 	return nil, nil, func() {}, nil, 0
+diff --git a/components/execd/pkg/web/controller/pty_ws.go b/components/execd/pkg/web/controller/pty_ws.go
+index d76a8145f..c08c2d31a 100644
+--- a/components/execd/pkg/web/controller/pty_ws.go
++++ b/components/execd/pkg/web/controller/pty_ws.go
+@@ -563,7 +563,7 @@ func ptyViewerHandleTextMessage(data []byte, writeJSON func(any) error, readOnly
+ 		return true
+ 	}
+ 	switch frame.Type {
+-	case "stdin", "signal", "resize":
++	case "stdin", "stdin_close", "signal", "resize":
+ 		return readOnlyError()
+ 	case "ping":
+ 		ptyViewerReplyPong(writeJSON, cancelOnce)
+@@ -710,6 +710,13 @@ func ptyHandleTextMsg(session runtime.PTYSession, id string, data []byte, writeJ
+ 			cancelOnce()
+ 			return true
+ 		}
++	case "stdin_close":
++		// Pipe mode only: send EOF to the process. The connection stays open
++		// so the client still receives output and the exit frame.
++		if closeErr := session.CloseStdin(); closeErr != nil {
++			_ = writeJSON(model.ServerFrame{Type: "error", Code: model.WSErrCodeStdinCloseFailed,
++				Error: closeErr.Error()})
++		}
+ 	case "signal":
+ 		session.SendSignal(frame.Signal)
+ 	case "resize":
+diff --git a/components/execd/pkg/web/controller/pty_ws_test.go b/components/execd/pkg/web/controller/pty_ws_test.go
+index 07b4e60dc..2a5395d38 100644
+--- a/components/execd/pkg/web/controller/pty_ws_test.go
++++ b/components/execd/pkg/web/controller/pty_ws_test.go
+@@ -1020,3 +1020,39 @@ func TestPTYWS_RESTDeleteSession(t *testing.T) {
+ 	_ = resp2.Body.Close()
+ 	require.Equal(t, http.StatusNotFound, resp2.StatusCode)
+ }
++
++func TestWSStdinCloseFrame(t *testing.T) {
++	requireBash(t)
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++
++	id := ptyCreateSession(t, srv)
++	conn := wsDialPTY(t, srv.URL, "/pty/"+id+"/ws", "pty=0")
++	f := ptyWaitFrame(t, conn, "connected", 10*time.Second)
++	require.Equal(t, "pipe", f.Mode)
++
++	// The shell reads its script from stdin; `cat` then echoes the rest ("x").
++	ptyWriteStdin(t, conn, "cat\nx")
++	require.NoError(t, conn.WriteJSON(model.ClientFrame{Type: "stdin_close"}))
++
++	ptyOutputContains(t, conn, "x", 8*time.Second)
++	f = ptyWaitFrame(t, conn, "exit", 10*time.Second)
++	require.NotNil(t, f.ExitCode)
++	require.Equal(t, 0, *f.ExitCode)
++}
++
++func TestWSViewerStdinCloseReadOnly(t *testing.T) {
++	requireBash(t)
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++
++	id := ptyCreateSession(t, srv)
++	holder := wsDialPTY(t, srv.URL, "/pty/"+id+"/ws", "pty=0")
++	ptyWaitFrame(t, holder, "connected", 10*time.Second)
++	viewer := wsDialPTY(t, srv.URL, "/pty/"+id+"/ws", "mode=viewer")
++	ptyWaitFrame(t, viewer, "connected", 8*time.Second)
++
++	require.NoError(t, viewer.WriteJSON(model.ClientFrame{Type: "stdin_close"}))
++	f := ptyWaitFrame(t, viewer, "error", 5*time.Second)
++	require.Equal(t, model.WSErrCodeReadOnly, f.Code)
++}
+diff --git a/components/execd/pkg/web/model/pty_ws.go b/components/execd/pkg/web/model/pty_ws.go
+index aebe2d1d7..622287fbb 100644
+--- a/components/execd/pkg/web/model/pty_ws.go
++++ b/components/execd/pkg/web/model/pty_ws.go
+@@ -53,6 +53,7 @@ const (
+ 	WSErrCodeSessionGone      = "SESSION_GONE"
+ 	WSErrCodeStartFailed      = "START_FAILED"
+ 	WSErrCodeStdinWriteFailed = "STDIN_WRITE_FAILED"
++	WSErrCodeStdinCloseFailed = "STDIN_CLOSE_FAILED"
+ 	WSErrCodeInvalidFrame     = "INVALID_FRAME"
+ 	WSErrCodeAlreadyConnected = "ALREADY_CONNECTED"
+ 	WSErrCodeTakenOver        = "TAKEN_OVER"
+diff --git a/docs/architecture/data-plane/execd.md b/docs/architecture/data-plane/execd.md
+index aca5aeab4..2f75798b1 100644
+--- a/docs/architecture/data-plane/execd.md
++++ b/docs/architecture/data-plane/execd.md
+@@ -41,6 +41,12 @@ For interactive CLIs, REPLs, and browser shells, `/pty` allocates real pseudo-te
+ 
+ Each PTY session enforces a **one-holder, many-viewers** model: one interactive client owns keyboard input while read-only viewers replay recent terminal history and follow live output (browsers authenticate handshakes via a bearer WebSocket subprotocol when custom headers cannot be set).
+ 
++### Client control frames
++
++| Frame | Effect |
++|-------|--------|
++| `{"type":"stdin_close"}` | Pipe mode only (`?pty=0`). Closes the process stdin so it reads EOF. Calling it again does nothing. In PTY mode, execd replies with an `error` frame, code `STDIN_CLOSE_FAILED`. Viewers get `READ_ONLY`. |
++
+ ### Filesystem operations
+ 
+ The filesystem API provides streaming uploads and downloads, glob search, batch renames, and permission management. Writes stage to a temporary sibling file and atomically rename into place whenever directory permissions allow (falling back to in-place writes otherwise) so interrupted uploads do not corrupt existing files. On Linux, trusted backends can also execute file operations under an explicit `/v1/filesystem/{uid}/{gid}` worker identity when sharing a sandbox across distinct local users.
+-- 
+2.50.1 (Apple Git-155)
+

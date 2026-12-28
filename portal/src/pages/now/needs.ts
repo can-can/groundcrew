@@ -1,0 +1,105 @@
+import type { BrokerState, KeyRow, Onboarding } from "../../api/types.ts";
+import { count, moment, sentence } from "../../lib/format.ts";
+import { backupFault, checkFault } from "../../lib/health.ts";
+import { href } from "../../lib/route.ts";
+import { personSteps, personTurn } from "../../lib/steps.ts";
+
+/** Need is one thing that only the person can do or know. */
+export interface Need {
+  id: string;
+  kind: "bad" | "wait";
+  title: string;
+  text: string;
+  /** The page that repairs it, and the text of its button. */
+  to?: [href: string, button: string];
+  /** The fault of a run: the person starts the run again in its place, and hides it here. */
+  fault?: string;
+}
+
+type State = Pick<BrokerState, "now" | "faults" | "macs" | "queue" | "update" | "backup" | "doctor">;
+
+/** A key or a sign-in that ends. The broker gives the sentences: the first one is the title. */
+function keyNeed(k: KeyRow): Need {
+  const [title, ...text] = (k.warn || "").split(/(?<=\.) /);
+  const button = k.page === "access" ? "Sign in again" : "Give a new key";
+  return {
+    id: `key:${k.id}`,
+    kind: k.state === "ending" ? "wait" : "bad",
+    title: title.replace(/\.$/, ""),
+    text: text.join(" "),
+    to: [href(...k.page.split("/")), button],
+  };
+}
+
+/** Jobs that wait for a computer that is not connected. A computer that is off, with no job, is no problem. */
+function machineNeeds(s: State): Need[] {
+  return ["", "linux"].flatMap((os) => {
+    const waits = s.queue.filter((j) => (j.os || "") === os).length;
+    const all = s.macs.filter((m) => (m.os || "") === os);
+    if (!waits || all.some((m) => m.online)) return [];
+    const kind = os ? "Linux machine" : "Mac";
+    return [
+      {
+        id: `machine:${os || "macos"}`,
+        kind: "bad" as const,
+        title: `${count(waits, "job waits", "jobs wait")} for a ${kind}`,
+        text: all.length
+          ? `${all.map((m) => m.name).join(" and ")} ${all.length === 1 ? "is" : "are"} not connected. Is the computer on?`
+          : `There is no ${kind}.`,
+        to: [href("machines"), "Open Machines"] as [string, string],
+      },
+    ];
+  });
+}
+
+/** needsOf gives all that needs the person, the problems first. */
+export function needsOf(s: State, keys: KeyRow[], d: Onboarding | undefined): Need[] {
+  const out: Need[] = [];
+  const health = href("settings", "health");
+  if (s.update?.result === "returned")
+    out.push({
+      id: "update",
+      kind: "bad",
+      title: "The update did not succeed",
+      text: "The old version runs again.",
+      to: [health, "See why"],
+    });
+  for (const f of s.faults)
+    out.push({
+      id: `fault:${f.id}`,
+      kind: "bad",
+      title: `${f.label.issue || (f.label.task ? `Task ${f.label.task}` : "A run")}: ${f.label.agent || "the agent"} did not start`,
+      text: `${moment(f.at, s.now)}. ${sentence(f.text)} Start the run again.`,
+      fault: f.id,
+    });
+  out.push(...keys.filter((k) => k.warn).map(keyNeed), ...machineNeeds(s));
+  const backup = backupFault(s);
+  if (backup)
+    out.push({
+      id: "backup",
+      kind: "bad",
+      title: "The backup has a problem",
+      text: backup,
+      to: [health, "Open Health"],
+    });
+  const check = checkFault(s);
+  if (check)
+    out.push({
+      id: "check",
+      kind: "bad",
+      title: "The health check found something",
+      text: check,
+      to: [health, "Open Health"],
+    });
+  if (d && personTurn(d)) {
+    const n = personSteps(d);
+    out.push({
+      id: "setup",
+      kind: "wait",
+      title: `Setup: ${n === 1 ? "1 step waits" : `${n} steps wait`} for you`,
+      text: "",
+      to: [href("settings", "setup"), "Open Setup"],
+    });
+  }
+  return out.sort((a, b) => Number(b.kind === "bad") - Number(a.kind === "bad"));
+}

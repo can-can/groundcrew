@@ -1,0 +1,4 @@
+# This file has no service now: Multica is an adapter, and its compose file is
+# adapters/multica/compose.yml. The file is still here because the COMPOSE_FILE of an
+# older installation names it. You can remove it from COMPOSE_FILE in .env.
+services: {}

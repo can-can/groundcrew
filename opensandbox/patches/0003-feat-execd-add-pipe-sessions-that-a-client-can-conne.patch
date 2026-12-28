@@ -1,0 +1,1209 @@
+From 1d6c7f1c40c515cb57a7acb023a4878f812f00d9 Mon Sep 17 00:00:00 2001
+From: Groundcrew <noreply@localhost>
+Date: Wed, 23 Dec 2026 23:28:10 -0800
+Subject: [PATCH] feat(execd): add pipe sessions that a client can connect to
+ again
+
+POST /pty with "resumable": true makes a session with the path
+GET /pty/:sessionId/stream. The output stays until the client confirms it,
+separate for stdout and stderr, and the process waits when 8 MiB of one kind
+wait. Each part of the input has its offset, so a part that comes two times is
+written one time. No later connection starts the process again.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Groundcrew <noreply@localhost>
+---
+ components/execd/pkg/runtime/pipe_stream.go   | 376 ++++++++++++++++++
+ .../execd/pkg/runtime/pipe_stream_unix.go     |  56 +++
+ .../execd/pkg/runtime/pipe_stream_windows.go  |  24 ++
+ components/execd/pkg/runtime/pty_session.go   |  13 +
+ .../pkg/web/controller/codeinterpreting.go    |   2 +
+ .../web/controller/codeinterpreting_test.go   |   2 +
+ .../pkg/web/controller/pipe_stream_ws.go      | 224 +++++++++++
+ .../pkg/web/controller/pipe_stream_ws_test.go | 285 +++++++++++++
+ .../pkg/web/controller/pty_controller.go      |   9 +-
+ components/execd/pkg/web/controller/pty_ws.go |   2 +-
+ .../execd/pkg/web/controller/pty_ws_test.go   |   1 +
+ components/execd/pkg/web/model/pty.go         |   3 +
+ components/execd/pkg/web/model/pty_ws.go      |  21 +
+ components/execd/pkg/web/router.go            |   1 +
+ 14 files changed, 1016 insertions(+), 3 deletions(-)
+ create mode 100644 components/execd/pkg/runtime/pipe_stream.go
+ create mode 100644 components/execd/pkg/runtime/pipe_stream_unix.go
+ create mode 100644 components/execd/pkg/runtime/pipe_stream_windows.go
+ create mode 100644 components/execd/pkg/web/controller/pipe_stream_ws.go
+ create mode 100644 components/execd/pkg/web/controller/pipe_stream_ws_test.go
+
+diff --git a/components/execd/pkg/runtime/pipe_stream.go b/components/execd/pkg/runtime/pipe_stream.go
+new file mode 100644
+index 0000000..52c4a4d
+--- /dev/null
++++ b/components/execd/pkg/runtime/pipe_stream.go
+@@ -0,0 +1,376 @@
++// Copyright 2025 The OpenSandbox Authors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package runtime
++
++import (
++	"errors"
++	"sync"
++	"time"
++)
++
++const (
++	// streamBufferSize is how much output of one kind (stdout or stderr) waits
++	// for the confirmation of the client. The process waits in its write when
++	// the buffer is full, as for a full pipe.
++	streamBufferSize = 8 << 20
++	// streamStdinSize is how much input waits for the process to read it.
++	streamStdinSize = 8 << 20
++	// streamQuietTime: a background child can hold the output pipes open after
++	// the process ended. The output is complete when nothing came for this time.
++	streamQuietTime = 2 * time.Second
++)
++
++// StreamPosition is a number of bytes for each kind of output, counted from the
++// start of the process.
++type StreamPosition struct {
++	Stdout, Stderr int64
++}
++
++// PipeStream is a pipe session that a client can leave and connect to again
++// with no lost and no doubled byte. The output stays until the client confirms
++// it, and each part of the input has its position.
++type PipeStream struct {
++	Stdout, Stderr *OutputLog
++
++	proc interface {
++		StartPipe() error
++		Done() <-chan struct{}
++		ExitCode() int
++		SendSignal(name string)
++	}
++	writeStdin func([]byte) (int, error)
++	closeStdin func() error
++	outputDone func() <-chan struct{}
++
++	startOnce sync.Once
++	startErr  error
++	ended     chan struct{} // closed when the process ended and its output is complete
++
++	stdinMu     sync.Mutex
++	stdinQueue  []byte
++	stdinTotal  int64 // bytes accepted from the clients
++	stdinClosed bool
++	stdinWake   chan struct{} // capacity 1: the queue changed
++	stdinRoom   chan struct{} // closed and replaced when the queue has room again
++
++	clientMu  sync.Mutex
++	clientGen uint64
++	evict     func()
++
++	closeOnce sync.Once
++	closed    chan struct{}
++}
++
++func newPipeStream() *PipeStream {
++	return &PipeStream{
++		Stdout: newOutputLog(streamBufferSize), Stderr: newOutputLog(streamBufferSize),
++		ended: make(chan struct{}), closed: make(chan struct{}),
++		stdinWake: make(chan struct{}, 1), stdinRoom: make(chan struct{}),
++	}
++}
++
++// Start starts the process, only at the first call. Each later call gives the
++// result of the first one, also after the process ended.
++func (p *PipeStream) Start() error {
++	p.startOnce.Do(func() {
++		if p.startErr = p.proc.StartPipe(); p.startErr != nil {
++			return
++		}
++		go p.pumpStdin()
++		go p.awaitEnd()
++	})
++	return p.startErr
++}
++
++// Ended closes when the process ended and its output is complete.
++func (p *PipeStream) Ended() <-chan struct{} { return p.ended }
++
++// ExitCode is the exit code of the process after Ended.
++func (p *PipeStream) ExitCode() int { return p.proc.ExitCode() }
++
++// SendSignal sends a signal to the process group.
++func (p *PipeStream) SendSignal(name string) { p.proc.SendSignal(name) }
++
++// Attach makes the caller the only client: the client before it gets a call of
++// its evict function. The result ends the attachment.
++func (p *PipeStream) Attach(evict func()) (detach func()) {
++	p.clientMu.Lock()
++	old := p.evict
++	p.clientGen++
++	gen := p.clientGen
++	p.evict = evict
++	p.clientMu.Unlock()
++	if old != nil {
++		old()
++	}
++	return func() {
++		p.clientMu.Lock()
++		defer p.clientMu.Unlock()
++		if p.clientGen == gen {
++			p.evict = nil
++		}
++	}
++}
++
++// awaitEnd waits for the end of the process and of its output.
++func (p *PipeStream) awaitEnd() {
++	select {
++	case <-p.proc.Done():
++	case <-p.closed:
++		return
++	}
++	done := p.outputDone()
++	for last := int64(-1); ; {
++		total := p.Stdout.Total() + p.Stderr.Total()
++		waits := p.Stdout.full() || p.Stderr.full()
++		if total == last && !waits {
++			break
++		}
++		last = total
++		select {
++		case <-done:
++			last = p.Stdout.Total() + p.Stderr.Total()
++		case <-p.closed:
++			return
++		case <-time.After(streamQuietTime):
++			continue
++		}
++		break
++	}
++	p.Stdout.end()
++	p.Stderr.end()
++	close(p.ended)
++}
++
++// ErrStreamGap says that input is missing before the offset of a write.
++var ErrStreamGap = errors.New("input is missing before this offset")
++
++// WriteStdin accepts input that starts at offset. It drops the part that it has
++// already. It waits while the queue is full, until cancel closes. The result is
++// the number of all bytes that it accepted.
++func (p *PipeStream) WriteStdin(offset int64, b []byte, cancel <-chan struct{}) (int64, error) {
++	for {
++		p.stdinMu.Lock()
++		if offset > p.stdinTotal {
++			defer p.stdinMu.Unlock()
++			return p.stdinTotal, ErrStreamGap
++		}
++		if skip := p.stdinTotal - offset; skip >= int64(len(b)) {
++			defer p.stdinMu.Unlock()
++			return p.stdinTotal, nil
++		}
++		if p.stdinClosed {
++			defer p.stdinMu.Unlock()
++			return p.stdinTotal, errors.New("stdin closed")
++		}
++		if len(p.stdinQueue) < streamStdinSize {
++			b = b[p.stdinTotal-offset:]
++			p.stdinQueue = append(p.stdinQueue, b...)
++			p.stdinTotal += int64(len(b))
++			defer p.stdinMu.Unlock()
++			p.wakeStdin()
++			return p.stdinTotal, nil
++		}
++		room := p.stdinRoom
++		p.stdinMu.Unlock()
++		select {
++		case <-room:
++		case <-cancel:
++			return 0, errors.New("the client left")
++		case <-p.closed:
++			return 0, errors.New("the session is closed")
++		}
++	}
++}
++
++// CloseStdin gives the process the end of the input, after total bytes. A second
++// call does nothing.
++func (p *PipeStream) CloseStdin(total int64) error {
++	p.stdinMu.Lock()
++	defer p.stdinMu.Unlock()
++	if total > p.stdinTotal {
++		return ErrStreamGap
++	}
++	p.stdinClosed = true
++	p.wakeStdin()
++	return nil
++}
++
++// Stdin gives the number of accepted input bytes, and if the input is closed.
++func (p *PipeStream) Stdin() (int64, bool) {
++	p.stdinMu.Lock()
++	defer p.stdinMu.Unlock()
++	return p.stdinTotal, p.stdinClosed
++}
++
++func (p *PipeStream) wakeStdin() {
++	select {
++	case p.stdinWake <- struct{}{}:
++	default:
++	}
++}
++
++// pumpStdin writes the queue to the process. A process that does not read its
++// input any more loses it, as with a closed pipe.
++func (p *PipeStream) pumpStdin() {
++	broken := false
++	for {
++		p.stdinMu.Lock()
++		chunk := p.stdinQueue
++		p.stdinQueue = nil
++		last := p.stdinClosed
++		if len(chunk) > 0 {
++			close(p.stdinRoom)
++			p.stdinRoom = make(chan struct{})
++		}
++		p.stdinMu.Unlock()
++		if len(chunk) > 0 {
++			if !broken {
++				_, err := p.writeStdin(chunk)
++				broken = err != nil
++			}
++			continue
++		}
++		if last {
++			_ = p.closeStdin()
++			return
++		}
++		select {
++		case <-p.stdinWake:
++		case <-p.ended:
++			return
++		case <-p.closed:
++			return
++		}
++	}
++}
++
++// Release frees the output that waits. The client calls it when it has the exit
++// code.
++func (p *PipeStream) Release() {
++	p.Stdout.Confirm(p.Stdout.Total())
++	p.Stderr.Confirm(p.Stderr.Total())
++}
++
++func (p *PipeStream) close() {
++	p.closeOnce.Do(func() {
++		close(p.closed)
++		p.Stdout.end()
++		p.Stderr.end()
++	})
++}
++
++// OutputLog keeps the output that the client did not confirm.
++type OutputLog struct {
++	size int
++
++	mu      sync.Mutex
++	data    []byte // the bytes from base to total
++	base    int64
++	total   int64
++	ended   bool // write drops its data
++	waiting int  // the number of writes that wait for room
++	changed chan struct{}
++}
++
++func newOutputLog(size int) *OutputLog {
++	return &OutputLog{size: size, changed: make(chan struct{})}
++}
++
++// notify wakes all that wait. l.mu is held.
++func (l *OutputLog) notify() {
++	close(l.changed)
++	l.changed = make(chan struct{})
++}
++
++// write adds b. It waits while the log is full.
++func (l *OutputLog) write(b []byte) {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	for len(b) > 0 && !l.ended {
++		if n := min(l.size-len(l.data), len(b)); n > 0 {
++			l.data = append(l.data, b[:n]...)
++			l.total += int64(n)
++			b = b[n:]
++			l.notify()
++			continue
++		}
++		changed := l.changed
++		l.waiting++
++		l.mu.Unlock()
++		<-changed
++		l.mu.Lock()
++		l.waiting--
++	}
++}
++
++func (l *OutputLog) full() bool {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	return l.waiting > 0
++}
++
++func (l *OutputLog) end() {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if !l.ended {
++		l.ended = true
++		l.notify()
++	}
++}
++
++// Total is the number of bytes that the process wrote.
++func (l *OutputLog) Total() int64 {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	return l.total
++}
++
++// From gives the position where a client that asks for offset starts: not
++// before the bytes that a client confirmed. A negative offset asks for the end.
++func (l *OutputLog) From(offset int64) int64 {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if offset < 0 {
++		return l.total
++	}
++	return max(offset, l.base)
++}
++
++// Confirm says that the client has all bytes before offset. The log drops them.
++func (l *OutputLog) Confirm(offset int64) {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	n := min(offset, l.total) - l.base
++	if n <= 0 {
++		return
++	}
++	// A copy, so that the memory of the dropped part is free.
++	l.data = append([]byte(nil), l.data[n:]...)
++	l.base += n
++	l.notify()
++}
++
++// Read gives at most limit bytes from offset, and a channel that closes at the
++// next change of the log.
++func (l *OutputLog) Read(offset int64, limit int) ([]byte, <-chan struct{}) {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if offset < l.base || offset >= l.total {
++		return nil, l.changed
++	}
++	b := l.data[offset-l.base:]
++	return append([]byte(nil), b[:min(limit, len(b))]...), l.changed
++}
+diff --git a/components/execd/pkg/runtime/pipe_stream_unix.go b/components/execd/pkg/runtime/pipe_stream_unix.go
+new file mode 100644
+index 0000000..180fb13
+--- /dev/null
++++ b/components/execd/pkg/runtime/pipe_stream_unix.go
+@@ -0,0 +1,56 @@
++// Copyright 2025 The OpenSandbox Authors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++//go:build !windows
++// +build !windows
++
++package runtime
++
++import (
++	"fmt"
++	"os"
++
++	"github.com/alibaba/opensandbox/execd/pkg/log"
++	"github.com/alibaba/opensandbox/execd/pkg/util/pathutil"
++)
++
++// CreatePipeStream creates a session that a client can connect to again. It is
++// in the same table as the PTY sessions, so status and delete work for it.
++func (c *Controller) CreatePipeStream(id, cwd, command string) error {
++	dir, err := pathutil.ExpandPath(cwd)
++	if err != nil {
++		return fmt.Errorf("error resolving session work directory: %w", err)
++	}
++	if dir != "" {
++		if err := os.MkdirAll(dir, os.ModePerm); err != nil {
++			return fmt.Errorf("error creating session work directory: %w", err)
++		}
++	}
++	s := newPTYSession(id, dir, command)
++	s.replay = &replayBuffer{} // the stream keeps the output
++	s.stream = newPipeStream()
++	s.stream.proc, s.stream.writeStdin = s, s.WriteStdin
++	s.stream.closeStdin, s.stream.outputDone = s.CloseStdin, s.OutputDone
++	c.ptySessionMap.Store(id, s)
++	log.Info("pty: created stream session %s", id)
++	return nil
++}
++
++// GetPipeStream gives the stream of a session of CreatePipeStream, or nil.
++func (c *Controller) GetPipeStream(id string) *PipeStream {
++	if s := c.getPTYSession(id); s != nil {
++		return s.stream
++	}
++	return nil
++}
+diff --git a/components/execd/pkg/runtime/pipe_stream_windows.go b/components/execd/pkg/runtime/pipe_stream_windows.go
+new file mode 100644
+index 0000000..5b50d04
+--- /dev/null
++++ b/components/execd/pkg/runtime/pipe_stream_windows.go
+@@ -0,0 +1,24 @@
++// Copyright 2025 The OpenSandbox Authors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++//go:build windows
++// +build windows
++
++package runtime
++
++// CreatePipeStream is not supported on Windows.
++func (c *Controller) CreatePipeStream(_, _, _ string) error { return errPTYSessionNotSupported }
++
++// GetPipeStream gives no stream on Windows.
++func (c *Controller) GetPipeStream(_ string) *PipeStream { return nil }
+diff --git a/components/execd/pkg/runtime/pty_session.go b/components/execd/pkg/runtime/pty_session.go
+index 751e466..f411c13 100644
+--- a/components/execd/pkg/runtime/pty_session.go
++++ b/components/execd/pkg/runtime/pty_session.go
+@@ -98,6 +98,8 @@ type ptySession struct {
+ 
+ 	// Replay
+ 	replay *replayBuffer
++	// stream is set for a session of CreatePipeStream. It then gets the output.
++	stream *PipeStream
+ 
+ 	// WS exclusive lock: only one WebSocket client at a time.
+ 	wsConnected atomic.Bool
+@@ -454,6 +456,14 @@ func (s *ptySession) broadcastPipe(r *os.File, isStdout bool) {
+ 
+ // Replay insertion and fanout selection share outMu with snapshot attachment; pipe writes remain outside it.
+ func (s *ptySession) writeAndFanout(chunk []byte, isStdout bool) {
++	if s.stream != nil {
++		if isStdout {
++			s.stream.Stdout.write(chunk)
++		} else {
++			s.stream.Stderr.write(chunk)
++		}
++		return
++	}
+ 	s.outMu.Lock()
+ 	s.replay.write(chunk) // acquires replay.mu inside (outMu → replay.mu)
+ 	var w *io.PipeWriter
+@@ -816,6 +826,9 @@ func (s *ptySession) close() {
+ 		return
+ 	}
+ 	s.closing = true
++	if s.stream != nil {
++		s.stream.close()
++	}
+ 	pid := s.pid
+ 	ptmx := s.ptmx
+ 	stdin := s.stdin
+diff --git a/components/execd/pkg/web/controller/codeinterpreting.go b/components/execd/pkg/web/controller/codeinterpreting.go
+index eb121fe..76abb9d 100644
+--- a/components/execd/pkg/web/controller/codeinterpreting.go
++++ b/components/execd/pkg/web/controller/codeinterpreting.go
+@@ -59,6 +59,8 @@ type codeExecutionRunner interface {
+ 	GetPTYSession(id string) runtime.PTYSession
+ 	DeletePTYSession(id string) error
+ 	GetPTYSessionStatus(id string) (bool, int64, error)
++	CreatePipeStream(id, cwd, command string) error
++	GetPipeStream(id string) *runtime.PipeStream
+ }
+ 
+ func NewCodeInterpretingController(ctx *gin.Context) *CodeInterpretingController {
+diff --git a/components/execd/pkg/web/controller/codeinterpreting_test.go b/components/execd/pkg/web/controller/codeinterpreting_test.go
+index ec3692e..9426b88 100644
+--- a/components/execd/pkg/web/controller/codeinterpreting_test.go
++++ b/components/execd/pkg/web/controller/codeinterpreting_test.go
+@@ -110,6 +110,8 @@ func (f *fakeCodeRunner) CreatePTYSession(_ string, _ string, _ string) (runtime
+ func (f *fakeCodeRunner) GetPTYSession(_ string) runtime.PTYSession         { return nil }
+ func (f *fakeCodeRunner) DeletePTYSession(_ string) error                   { return nil }
+ func (f *fakeCodeRunner) GetPTYSessionStatus(_ string) (bool, int64, error) { return false, 0, nil }
++func (f *fakeCodeRunner) CreatePipeStream(_, _, _ string) error             { return nil }
++func (f *fakeCodeRunner) GetPipeStream(_ string) *runtime.PipeStream        { return nil }
+ 
+ func TestCreateContextRejectsUnsupportedLanguage(t *testing.T) {
+ 	previousRunner := codeRunner
+diff --git a/components/execd/pkg/web/controller/pipe_stream_ws.go b/components/execd/pkg/web/controller/pipe_stream_ws.go
+new file mode 100644
+index 0000000..f540c37
+--- /dev/null
++++ b/components/execd/pkg/web/controller/pipe_stream_ws.go
+@@ -0,0 +1,224 @@
++// Copyright 2025 The OpenSandbox Authors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package controller
++
++import (
++	"encoding/binary"
++	"encoding/json"
++	"net/http"
++	"sync"
++	"time"
++
++	"github.com/alibaba/opensandbox/internal/safego"
++	"github.com/gin-gonic/gin"
++	"github.com/gorilla/websocket"
++
++	"github.com/alibaba/opensandbox/execd/pkg/log"
++	"github.com/alibaba/opensandbox/execd/pkg/runtime"
++	"github.com/alibaba/opensandbox/execd/pkg/web/model"
++)
++
++const (
++	streamChunkSize = 64 << 10
++	// streamExitAckTimeout is how long the connection stays open for the
++	// confirmation of the exit frame. After it, a new connection gets the frame
++	// again.
++	streamExitAckTimeout = 30 * time.Second
++)
++
++// PipeStreamWebSocket handles GET /pty/:sessionId/stream, for a session with
++// "resumable". The client gives the number of output bytes that it has. The
++// first connection starts the process; no later one does. The newest
++// connection replaces the one before it.
++func PipeStreamWebSocket(ctx *gin.Context) {
++	id := ctx.Param("sessionId")
++	stream := codeRunner.GetPipeStream(id)
++	if stream == nil {
++		ctx.JSON(http.StatusNotFound, model.ErrorResponse{
++			Code:    model.ErrorCodeContextNotFound,
++			Message: "stream session " + id + " not found",
++		})
++		return
++	}
++	conn, err := wsUpgrader.Upgrade(ctx.Writer, ctx.Request, nil)
++	if err != nil {
++		log.Warn("pty stream: upgrade session=%s: %v", id, err)
++		return
++	}
++	defer conn.Close()
++	if err := stream.Start(); err != nil {
++		log.Warn("pty stream: start session=%s: %v", id, err)
++		writeErrFrame(conn, model.WSErrCodeStartFailed, err.Error())
++		return
++	}
++	c := &streamClient{id: id, stream: stream, conn: conn, cancelCh: make(chan struct{}), acked: make(chan struct{})}
++	c.cancel = sync.OnceFunc(func() {
++		close(c.cancelCh)
++		_ = conn.Close()
++	})
++	defer c.cancel()
++	defer stream.Attach(func() {
++		_ = conn.WriteControl(websocket.CloseMessage,
++			websocket.FormatCloseMessage(model.WSCloseTakenOver, model.WSErrCodeTakenOver),
++			time.Now().Add(wsTakeoverCloseTimeout))
++		c.cancel()
++	})()
++
++	_ = conn.SetReadDeadline(time.Now().Add(wsReadDeadline))
++	conn.SetPongHandler(func(string) error {
++		return conn.SetReadDeadline(time.Now().Add(wsReadDeadline))
++	})
++	stdout := stream.Stdout.From(queryInt64(ctx.Query("stdout"), 0))
++	stderr := stream.Stderr.From(queryInt64(ctx.Query("stderr"), 0))
++	stdin, stdinClosed := stream.Stdin()
++	if err := c.writeJSON(model.StreamConnectedFrame{
++		Type: "connected", SessionID: id, Stdin: stdin, StdinClosed: stdinClosed, Stdout: stdout, Stderr: stderr,
++	}); err != nil {
++		return
++	}
++	safego.Go(func() { ptyPingLoop(conn, &c.connMu, c.cancelCh, c.cancel) })
++	safego.Go(func() { c.sendOutput(stdout, stderr) })
++	c.read()
++}
++
++// streamClient is one connection to a stream session.
++type streamClient struct {
++	id       string
++	stream   *runtime.PipeStream
++	conn     *websocket.Conn
++	connMu   sync.Mutex // one write at a time
++	cancelCh chan struct{}
++	cancel   func()
++	ackOnce  sync.Once
++	acked    chan struct{} // closed at the exit_ack of the client
++}
++
++func (c *streamClient) writeJSON(v any) error {
++	c.connMu.Lock()
++	defer c.connMu.Unlock()
++	_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteDeadline))
++	return c.conn.WriteJSON(v)
++}
++
++// send writes one part of an output log from *pos, and moves *pos. It gives the
++// channel for the next change of the log when it has nothing to send.
++func (c *streamClient) send(l *runtime.OutputLog, kind byte, pos *int64) (changed <-chan struct{}, sent bool, err error) {
++	b, changed := l.Read(*pos, streamChunkSize)
++	if len(b) == 0 {
++		return changed, false, nil
++	}
++	c.connMu.Lock()
++	defer c.connMu.Unlock()
++	_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteDeadline))
++	if err := c.conn.WriteMessage(websocket.BinaryMessage, append([]byte{kind}, b...)); err != nil {
++		return nil, false, err
++	}
++	*pos += int64(len(b))
++	return changed, true, nil
++}
++
++// sendOutput sends the output, then the exit frame, and waits for its
++// confirmation.
++func (c *streamClient) sendOutput(stdout, stderr int64) {
++	defer c.cancel()
++	ended := false
++	for {
++		outChanged, sentOut, err := c.send(c.stream.Stdout, model.BinStdout, &stdout)
++		if err != nil {
++			return
++		}
++		errChanged, sentErr, err := c.send(c.stream.Stderr, model.BinStderr, &stderr)
++		if err != nil {
++			return
++		}
++		if sentOut || sentErr {
++			continue
++		}
++		if ended {
++			break
++		}
++		select {
++		case <-outChanged:
++		case <-errChanged:
++		case <-c.stream.Ended():
++			ended = true // one more look: the last output came before the end
++		case <-c.cancelCh:
++			return
++		}
++	}
++	code := c.stream.ExitCode()
++	if c.writeJSON(model.ServerFrame{Type: "exit", ExitCode: &code}) != nil {
++		return
++	}
++	select {
++	case <-c.acked:
++		c.stream.Release()
++		c.connMu.Lock()
++		_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteDeadline))
++		_ = c.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "process exited"))
++		c.connMu.Unlock()
++	case <-c.cancelCh:
++	case <-time.After(streamExitAckTimeout):
++	}
++}
++
++// read handles the frames of the client until the connection ends.
++func (c *streamClient) read() {
++	for {
++		kind, data, err := c.conn.ReadMessage()
++		if err != nil {
++			return
++		}
++		_ = c.conn.SetReadDeadline(time.Now().Add(wsReadDeadline))
++		switch kind {
++		case websocket.BinaryMessage:
++			if len(data) < 9 || data[0] != model.BinStdin {
++				continue
++			}
++			total, err := c.stream.WriteStdin(int64(binary.BigEndian.Uint64(data[1:9])), data[9:], c.cancelCh)
++			if err != nil {
++				_ = c.writeJSON(model.ServerFrame{Type: "error", Code: model.WSErrCodeStdinWriteFailed, Error: err.Error()})
++				continue
++			}
++			if c.writeJSON(model.StreamConnectedFrame{Type: "stdin_ack", Stdin: total}) != nil {
++				return
++			}
++		case websocket.TextMessage:
++			c.text(data)
++		}
++	}
++}
++
++func (c *streamClient) text(data []byte) {
++	var f model.StreamClientFrame
++	if json.Unmarshal(data, &f) != nil {
++		return
++	}
++	switch f.Type {
++	case "ack":
++		c.stream.Stdout.Confirm(f.Stdout)
++		c.stream.Stderr.Confirm(f.Stderr)
++	case "stdin_close":
++		if err := c.stream.CloseStdin(f.Stdin); err != nil {
++			_ = c.writeJSON(model.ServerFrame{Type: "error", Code: model.WSErrCodeStdinCloseFailed, Error: err.Error()})
++		}
++	case "signal":
++		c.stream.SendSignal(f.Signal)
++	case "exit_ack":
++		c.ackOnce.Do(func() { close(c.acked) })
++	case "ping":
++		_ = c.writeJSON(model.ServerFrame{Type: "pong"})
++	}
++}
+diff --git a/components/execd/pkg/web/controller/pipe_stream_ws_test.go b/components/execd/pkg/web/controller/pipe_stream_ws_test.go
+new file mode 100644
+index 0000000..9892049
+--- /dev/null
++++ b/components/execd/pkg/web/controller/pipe_stream_ws_test.go
+@@ -0,0 +1,285 @@
++// Copyright 2025 The OpenSandbox Authors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++//go:build !windows
++// +build !windows
++
++package controller
++
++import (
++	"bytes"
++	"encoding/binary"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/gorilla/websocket"
++	"github.com/stretchr/testify/require"
++
++	"github.com/alibaba/opensandbox/execd/pkg/web/model"
++)
++
++func streamSession(t *testing.T, srv *httptest.Server, command string) string {
++	t.Helper()
++	body, _ := json.Marshal(model.CreatePTYSessionRequest{Command: command, Resumable: true})
++	resp, err := http.Post(srv.URL+"/pty", "application/json", bytes.NewReader(body))
++	require.NoError(t, err)
++	defer resp.Body.Close()
++	var r model.CreatePTYSessionResponse
++	require.NoError(t, json.NewDecoder(resp.Body).Decode(&r))
++	require.True(t, r.Resumable)
++	return r.SessionID
++}
++
++// streamTestClient is a client that counts what it has.
++type streamTestClient struct {
++	t              *testing.T
++	conn           *websocket.Conn
++	first          model.StreamConnectedFrame
++	stdout, stderr bytes.Buffer
++	exit           *int
++	stdin          int64
++}
++
++func streamDial(t *testing.T, srv *httptest.Server, id string, stdout, stderr int) *streamTestClient {
++	t.Helper()
++	c := &streamTestClient{t: t, conn: wsDialPTY(t, srv.URL, "/pty/"+id+"/stream", fmt.Sprintf("stdout=%d&stderr=%d", stdout, stderr))}
++	_ = c.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
++	require.NoError(t, c.conn.ReadJSON(&c.first))
++	require.Equal(t, "connected", c.first.Type)
++	return c
++}
++
++func (c *streamTestClient) step() error {
++	_ = c.conn.SetReadDeadline(time.Now().Add(15 * time.Second))
++	kind, b, err := c.conn.ReadMessage()
++	if err != nil {
++		return err
++	}
++	if kind == websocket.BinaryMessage {
++		if b[0] == model.BinStdout {
++			c.stdout.Write(b[1:])
++		} else {
++			c.stderr.Write(b[1:])
++		}
++		return nil
++	}
++	var f struct {
++		Type     string `json:"type"`
++		Stdin    int64  `json:"stdin"`
++		ExitCode *int   `json:"exit_code"`
++		Error    string `json:"error"`
++	}
++	require.NoError(c.t, json.Unmarshal(b, &f))
++	switch f.Type {
++	case "exit":
++		c.exit = f.ExitCode
++	case "stdin_ack":
++		c.stdin = f.Stdin
++	case "error":
++		return fmt.Errorf("error frame: %s", f.Error)
++	}
++	return nil
++}
++
++func (c *streamTestClient) until(ok func() bool) {
++	c.t.Helper()
++	for !ok() {
++		require.NoError(c.t, c.step())
++	}
++}
++
++func (c *streamTestClient) untilExit() int {
++	c.t.Helper()
++	c.until(func() bool { return c.exit != nil })
++	return *c.exit
++}
++
++func (c *streamTestClient) send(v any) { require.NoError(c.t, c.conn.WriteJSON(v)) }
++
++func (c *streamTestClient) write(offset int64, s string) {
++	b := append([]byte{model.BinStdin}, binary.BigEndian.AppendUint64(nil, uint64(offset))...)
++	require.NoError(c.t, c.conn.WriteMessage(websocket.BinaryMessage, append(b, s...)))
++}
++
++func TestStreamResumeGivesOnlyTheMissingPart(t *testing.T) {
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++	id := streamSession(t, srv, "printf one-; read x; printf two-; read x; printf three; exit 3")
++	a := streamDial(t, srv, id, 0, 0)
++	a.write(0, "\n")
++	a.until(func() bool { return a.stdout.String() == "one-two-" })
++	_ = a.conn.Close()
++
++	b := streamDial(t, srv, id, 4, 0)
++	require.Equal(t, int64(1), b.first.Stdin)
++	require.Equal(t, int64(4), b.first.Stdout)
++	b.write(1, "\n")
++	require.Equal(t, 3, b.untilExit())
++	require.Equal(t, "two-three", b.stdout.String())
++}
++
++func TestStreamStdoutAndStderrStaySeparate(t *testing.T) {
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++	id := streamSession(t, srv, "for i in 1 2 3 4 5; do echo o$i; echo e$i >&2; done")
++	streamDial(t, srv, id, 0, 0) // starts the process and has no part in the check
++	b := streamDial(t, srv, id, 0, 3)
++	require.Equal(t, 0, b.untilExit())
++	require.Equal(t, "o1\no2\no3\no4\no5\n", b.stdout.String())
++	require.Equal(t, "e2\ne3\ne4\ne5\n", b.stderr.String())
++}
++
++func TestStreamStdinTwiceIsWrittenOnce(t *testing.T) {
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++	id := streamSession(t, srv, "cat")
++	a := streamDial(t, srv, id, 0, 0)
++	a.write(0, "hello ")
++	a.until(func() bool { return a.stdin == 6 })
++	b := streamDial(t, srv, id, 0, 0)
++	b.write(0, "hello wor") // the first part is there already
++	b.write(9, "ld")
++	b.write(9, "ld")
++	b.send(model.StreamClientFrame{Type: "stdin_close", Stdin: 11})
++	b.send(model.StreamClientFrame{Type: "stdin_close", Stdin: 11})
++	require.Equal(t, 0, b.untilExit())
++	require.Equal(t, "hello world", b.stdout.String())
++	c := streamDial(t, srv, id, 11, 0)
++	require.True(t, c.first.StdinClosed)
++}
++
++func TestStreamStdinGapIsAnError(t *testing.T) {
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++	a := streamDial(t, srv, streamSession(t, srv, "cat"), 0, 0)
++	a.write(4, "x")
++	require.ErrorContains(t, a.step(), "missing")
++}
++
++func TestStreamAfterExitDoesNotStartAgain(t *testing.T) {
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++	file := filepath.Join(t.TempDir(), "starts")
++	id := streamSession(t, srv, "echo start >> "+file+"; exit 7")
++	for range 3 {
++		a := streamDial(t, srv, id, 0, 0)
++		require.Equal(t, 7, a.untilExit())
++		a.send(model.StreamClientFrame{Type: "exit_ack"})
++		require.Error(t, a.step())
++	}
++	b, err := os.ReadFile(file)
++	require.NoError(t, err)
++	require.Equal(t, "start\n", string(b))
++}
++
++func TestStreamExitComesAgainUntilAck(t *testing.T) {
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++	id := streamSession(t, srv, "printf result")
++	for range 2 {
++		a := streamDial(t, srv, id, 0, 0)
++		require.Equal(t, 0, a.untilExit())
++		require.Equal(t, "result", a.stdout.String())
++		_ = a.conn.Close()
++	}
++	a := streamDial(t, srv, id, 0, 0)
++	a.untilExit()
++	a.send(model.StreamClientFrame{Type: "exit_ack"})
++	require.Error(t, a.step())
++	b := streamDial(t, srv, id, 0, 0)
++	require.Equal(t, int64(6), b.first.Stdout, "the output is free after the confirmation")
++	b.untilExit()
++}
++
++func TestStreamFullBufferHoldsTheProgram(t *testing.T) {
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++	const lines = 1500000
++	id := streamSession(t, srv, fmt.Sprintf("seq 1 %d; echo end >&2", lines)) // about 11 MB
++	a := streamDial(t, srv, id, 0, 0)
++	_ = a.conn.Close()
++	time.Sleep(3 * time.Second) // longer than streamQuietTime
++	b := streamDial(t, srv, id, 0, 0)
++	confirmed := 0
++	b.until(func() bool {
++		if n := b.stdout.Len(); n-confirmed > 256<<10 {
++			confirmed = n
++			b.send(model.StreamClientFrame{Type: "ack", Stdout: int64(n)})
++		}
++		return b.exit != nil
++	})
++	var want strings.Builder
++	for i := 1; i <= lines; i++ {
++		fmt.Fprintln(&want, i)
++	}
++	require.Equal(t, want.Len(), b.stdout.Len())
++	require.True(t, want.String() == b.stdout.String())
++	require.Equal(t, "end\n", b.stderr.String())
++}
++
++func TestStreamNewClientReplacesOld(t *testing.T) {
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++	id := streamSession(t, srv, "cat")
++	a := streamDial(t, srv, id, 0, 0)
++	b := streamDial(t, srv, id, 0, 0)
++	var ce *websocket.CloseError
++	require.ErrorAs(t, a.step(), &ce)
++	require.Equal(t, model.WSCloseTakenOver, ce.Code)
++	b.write(0, "x")
++	b.until(func() bool { return b.stdout.String() == "x" })
++}
++
++func TestStreamSignal(t *testing.T) {
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++	id := streamSession(t, srv, "trap 'echo bye; exit 9' TERM; echo ready; while :; do sleep 0.1; done")
++	a := streamDial(t, srv, id, 0, 0)
++	a.until(func() bool { return a.stdout.String() == "ready\n" })
++	b := streamDial(t, srv, id, 6, 0)
++	b.send(model.StreamClientFrame{Type: "signal", Signal: "SIGTERM"})
++	require.Equal(t, 9, b.untilExit())
++	require.Equal(t, "bye\n", b.stdout.String())
++}
++
++// A child in the background keeps the output open. The run ends all the same.
++func TestStreamBackgroundChildDoesNotHoldTheExit(t *testing.T) {
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++	id := streamSession(t, srv, "echo a; sleep 60 & exit 0")
++	a := streamDial(t, srv, id, 0, 0)
++	start := time.Now()
++	require.Equal(t, 0, a.untilExit())
++	require.Less(t, time.Since(start), 10*time.Second)
++	require.Equal(t, "a\n", a.stdout.String())
++	req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/pty/"+id, nil)
++	resp, err := http.DefaultClient.Do(req)
++	require.NoError(t, err)
++	_ = resp.Body.Close()
++}
++
++func TestStreamSessionHasNoPTYWebSocket(t *testing.T) {
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++	id := streamSession(t, srv, "true")
++	require.Equal(t, http.StatusNotFound, wsDialExpectHTTP(t, srv.URL, "/pty/"+id+"/ws", "pty=0"))
++	require.Equal(t, http.StatusNotFound, wsDialExpectHTTP(t, srv.URL, "/pty/"+ptyCreateSession(t, srv)+"/stream", ""))
++}
+diff --git a/components/execd/pkg/web/controller/pty_controller.go b/components/execd/pkg/web/controller/pty_controller.go
+index 84f0fec..fb494a3 100644
+--- a/components/execd/pkg/web/controller/pty_controller.go
++++ b/components/execd/pkg/web/controller/pty_controller.go
+@@ -65,7 +65,12 @@ func (c *PTYController) CreatePTYSession() {
+ 	if rid := requestIDFromRequest(c.basicController); rid != "" && command != "" {
+ 		command = runtime.WrapCommandWithRequestID(req.Command, rid)
+ 	}
+-	_, err := codeRunner.CreatePTYSession(id, req.Cwd, command)
++	var err error
++	if req.Resumable {
++		err = codeRunner.CreatePipeStream(id, req.Cwd, command)
++	} else {
++		_, err = codeRunner.CreatePTYSession(id, req.Cwd, command)
++	}
+ 	if err != nil {
+ 		c.RespondError(
+ 			http.StatusInternalServerError,
+@@ -74,7 +79,7 @@ func (c *PTYController) CreatePTYSession() {
+ 		)
+ 		return
+ 	}
+-	c.ctx.JSON(http.StatusCreated, model.CreatePTYSessionResponse{SessionID: id})
++	c.ctx.JSON(http.StatusCreated, model.CreatePTYSessionResponse{SessionID: id, Resumable: req.Resumable})
+ }
+ 
+ func (c *PTYController) GetPTYSessionStatus() {
+diff --git a/components/execd/pkg/web/controller/pty_ws.go b/components/execd/pkg/web/controller/pty_ws.go
+index c08c2d3..d53ddd8 100644
+--- a/components/execd/pkg/web/controller/pty_ws.go
++++ b/components/execd/pkg/web/controller/pty_ws.go
+@@ -65,7 +65,7 @@ func PTYSessionWebSocket(ctx *gin.Context) {
+ 
+ 	// 1. Look up session — must happen before upgrade so we can return HTTP errors.
+ 	session := codeRunner.GetPTYSession(id)
+-	if session == nil {
++	if session == nil || codeRunner.GetPipeStream(id) != nil { // a stream session has its own path
+ 		ctx.JSON(http.StatusNotFound, model.ErrorResponse{
+ 			Code:    model.ErrorCodeContextNotFound,
+ 			Message: "pty session " + id + " not found",
+diff --git a/components/execd/pkg/web/controller/pty_ws_test.go b/components/execd/pkg/web/controller/pty_ws_test.go
+index 902bf99..1d791da 100644
+--- a/components/execd/pkg/web/controller/pty_ws_test.go
++++ b/components/execd/pkg/web/controller/pty_ws_test.go
+@@ -59,6 +59,7 @@ func buildPTYRouter() *gin.Engine {
+ 			NewPTYController(ctx).DeletePTYSession()
+ 		})
+ 		pty.GET("/:sessionId/ws", PTYSessionWebSocket)
++		pty.GET("/:sessionId/stream", PipeStreamWebSocket)
+ 	}
+ 	return r
+ }
+diff --git a/components/execd/pkg/web/model/pty.go b/components/execd/pkg/web/model/pty.go
+index 7eccb0b..8877a6f 100644
+--- a/components/execd/pkg/web/model/pty.go
++++ b/components/execd/pkg/web/model/pty.go
+@@ -17,10 +17,13 @@ package model
+ type CreatePTYSessionRequest struct {
+ 	Cwd     string `json:"cwd,omitempty"`
+ 	Command string `json:"command,omitempty"`
++	// Resumable asks for a stream session: GET /pty/:sessionId/stream.
++	Resumable bool `json:"resumable,omitempty"`
+ }
+ 
+ type CreatePTYSessionResponse struct {
+ 	SessionID string `json:"session_id"`
++	Resumable bool   `json:"resumable,omitempty"`
+ }
+ 
+ type PTYSessionStatusResponse struct {
+diff --git a/components/execd/pkg/web/model/pty_ws.go b/components/execd/pkg/web/model/pty_ws.go
+index 622287f..0bd813e 100644
+--- a/components/execd/pkg/web/model/pty_ws.go
++++ b/components/execd/pkg/web/model/pty_ws.go
+@@ -67,3 +67,24 @@ const (
+ // range (4000–4999, RFC 6455 §7.4.2) so clients can distinguish an intentional
+ // handoff from a network drop and avoid auto-reconnecting into the new holder.
+ const WSCloseTakenOver = 4001
++
++// StreamConnectedFrame is the first frame of a stream session (type
++// "connected"). It is also the frame "stdin_ack", with only Stdin.
++type StreamConnectedFrame struct {
++	Type        string `json:"type"`
++	SessionID   string `json:"session_id,omitempty"`
++	Stdin       int64  `json:"stdin"`
++	StdinClosed bool   `json:"stdin_closed,omitempty"`
++	Stdout      int64  `json:"stdout"`
++	Stderr      int64  `json:"stderr"`
++}
++
++// StreamClientFrame is a text frame of the client of a stream session: "ack",
++// "stdin_close", "signal", "exit_ack" or "ping".
++type StreamClientFrame struct {
++	Type   string `json:"type"`
++	Signal string `json:"signal,omitempty"`
++	Stdin  int64  `json:"stdin,omitempty"`
++	Stdout int64  `json:"stdout,omitempty"`
++	Stderr int64  `json:"stderr,omitempty"`
++}
+diff --git a/components/execd/pkg/web/router.go b/components/execd/pkg/web/router.go
+index a5a7a6c..d712037 100644
+--- a/components/execd/pkg/web/router.go
++++ b/components/execd/pkg/web/router.go
+@@ -138,6 +138,7 @@ func registerExecutionRoutes(r *gin.Engine) {
+ 		pty.GET("/:sessionId", withPTY(func(c *controller.PTYController) { c.GetPTYSessionStatus() }))
+ 		pty.DELETE("/:sessionId", withPTY(func(c *controller.PTYController) { c.DeletePTYSession() }))
+ 		pty.GET("/:sessionId/ws", controller.PTYSessionWebSocket)
++		pty.GET("/:sessionId/stream", controller.PipeStreamWebSocket)
+ 	}
+ 
+ 	isolated := r.Group("/v1/isolated")
+-- 
+2.50.1 (Apple Git-155)
+

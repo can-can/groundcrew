@@ -1,0 +1,124 @@
+# The adapter for Multica (docs/multica.md). To add it:
+#
+#   sh scripts/onboard.sh platform add multica
+#
+# The person connects Multica on the page Setup of the portal. Files can give the
+# settings too (for the page, they are the settings of the files). The settings that
+# the page saves have priority over them. In secrets/:
+#   multica_token     a personal access token of Multica for the daemon. The runtime
+#                     shows in the workspaces of the user of this token.
+#   bot_multica_pat   a personal access token of Multica for the adapter: it reads the
+#                     status of issues (clean-up of sandboxes) and the names for the
+#                     portal, and it wakes an agent after a usage limit or a macOS job.
+#
+# Settings in .env:
+#   GC_MULTICA_BACKEND       host:port of the Multica backend, as a container of this
+#                            compose project reaches it. With no value, the two files
+#                            above are not used.
+#   GC_MULTICA_APP_URL       the web address of Multica, for the links in the portal
+#   GC_MULTICA_DEVICE_NAME   the name of the runtime in Multica (default groundcrew)
+#   GC_MULTICA_RELAY_PORT    the port on the bridge gateway where sandboxes reach the
+#                            Multica backend (default 18080)
+services:
+  multica-adapter:
+    image: groundcrew-multica-adapter:dev
+    build:
+      context: .
+      dockerfile: adapters/multica/Dockerfile
+    environment:
+      BROKER_URL: http://broker:8090
+      GC_TOKEN_FILE: /run/secrets/adapter_token
+      GC_MULTICA_BACKEND: ${GC_MULTICA_BACKEND:-}
+      GC_MULTICA_APP_URL: ${GC_MULTICA_APP_URL:-}
+      GC_MULTICA_RELAY_URL: http://${GC_GATEWAY}:${GC_MULTICA_RELAY_PORT:-18080}
+    volumes:
+      # scripts/setup.sh makes an empty file for each one that is not there.
+      - ./secrets/adapter_multica_token:/run/secrets/adapter_token:ro
+      - ./secrets/multica_token:/run/secrets/multica_token:ro
+      - ./secrets/bot_multica_pat:/run/secrets/bot_multica_pat:ro
+      # The settings and the tokens that the page saves.
+      - multica_data:/data
+      # Programs for the sandboxes of Multica (mounted read-only at /opt/gc-tools).
+      - multica_tools:/tools
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    stop_grace_period: 10s
+    restart: unless-stopped
+
+  # Sandboxes cannot resolve names, so they reach the Multica backend through this
+  # relay on the bridge gateway. The adapter passes the traffic on to the backend of
+  # its settings.
+  multica-relay:
+    image: groundcrew-relay:dev # sh scripts/build-relay.sh
+    command: ["--route", ":18080=multica-adapter:8094"]
+    ports:
+      - "${GC_GATEWAY}:${GC_MULTICA_RELAY_PORT:-18080}:18080"
+    depends_on:
+      multica-adapter:
+        condition: service_started
+    restart: unless-stopped
+
+  # The Multica daemon. Multica shows it as one runtime. It waits until the adapter
+  # has Multica settings. Then it comes online by itself. A new container ends its
+  # tasks, so "onboard.sh update" waits for a moment with no task (update.sh).
+  multica-agent:
+    image: groundcrew-multica-agent:dev # sh adapters/multica/build.sh
+    depends_on:
+      multica-adapter:
+        condition: service_started
+      work-init:
+        condition: service_completed_successfully
+    environment:
+      MULTICA_DAEMON_AUTO_UPDATE: "false"
+      MULTICA_DAEMON_AUTO_RELOAD: "false"
+      MULTICA_DAEMON_DEVICE_NAME: ${GC_MULTICA_DEVICE_NAME:-groundcrew}
+      # The shims run each program in the sandbox of the task key. They come
+      # from the adapter (multica-supervisor puts them there).
+      MULTICA_CLAUDE_PATH: /home/node/.groundcrew/bin/claude-shim
+      MULTICA_CODEX_PATH: /home/node/.groundcrew/bin/codex-shim
+      CODEX_HOME: /opt/multica-codex
+      MULTICA_ANTIGRAVITY_PATH: /home/node/.groundcrew/bin/agy-shim
+      MULTICA_GROK_PATH: /home/node/.groundcrew/bin/grok-shim
+      # No warm session pool: a pooled program gets its task values from a
+      # file in this container, which the sandbox cannot read.
+      MULTICA_WARM_POOL: "0"
+      # Task folders are on the work volume (sandboxes mount parts of it).
+      MULTICA_WORKSPACES_ROOT: /work/ws
+      GC_ADAPTER_URL: http://multica-adapter:8095
+      # The shims start runs with the token of the adapter.
+      BROKER_URL: http://broker:8090
+      GC_TOKEN_FILE: /run/secrets/adapter_token
+      # A fixed ID for the daemon. No volume here has this file: mount it in a
+      # compose file of your own. An empty file changes nothing.
+      DAEMON_ID_FILE: /run/secrets/multica_daemon_id
+      DO_NOT_TRACK: "1"
+    volumes:
+      # The configuration and the ID of the daemon.
+      - multica_agent_home:/home/node
+      # Only ws/ (task folders) and claude/ (config folders) of the work
+      # volume. The daemon has no access to the key homes or the login store.
+      - type: volume
+        source: work
+        target: /work/ws
+        volume:
+          subpath: ws
+      - type: volume
+        source: work
+        target: /work/claude
+        volume:
+          subpath: claude
+      - ./secrets/adapter_multica_token:/run/secrets/adapter_token:ro
+    restart: unless-stopped
+
+  broker:
+    environment:
+      # The address of multica-relay for the sandboxes of Multica (manifest.json).
+      GC_MULTICA_RELAY_URL: http://${GC_GATEWAY}:${GC_MULTICA_RELAY_PORT:-18080}
+
+volumes:
+  multica_data:
+  multica_agent_home:
+  multica_tools:
+    name: groundcrew-tools-multica

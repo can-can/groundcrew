@@ -1,0 +1,289 @@
+#!/bin/sh
+#
+# fake-docker: stands in for "docker" in the test scripts of this folder. It
+# reads its answers from files in the folder $FAKE_DOCKER and writes each call
+# to $FAKE_DOCKER/log. It starts no container. With FAKE_SETUP=real it runs
+# the real scripts/setup.sh for the setup step, so use that only in the test
+# container.
+set -u
+f="$FAKE_DOCKER"
+echo "$*" >> "$f/log"
+case "$1" in
+  compose)
+    echo "COMPOSE_FILE=${COMPOSE_FILE-unset} for: $*" >> "$f/log"
+    echo "COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME-} COMPOSE_PROFILES=${COMPOSE_PROFILES-} COMPOSE_ENV_FILES=${COMPOSE_ENV_FILES-}" >> "$f/log" ;;
+esac
+
+# answer prints the file $1. Without the file the call fails.
+answer() { [ -f "$f/$1" ] || exit 1; cat "$f/$1"; }
+engine() {
+  [ ! -f "$f/no_engine" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+}
+image_file() { echo "image_$(echo "$1" | tr ':/' '__')"; }
+
+# With the file real_images, an image is a file: "tag", "commit" and "rmi" change the
+# files, and "up" gives the broker the image and the revision of now. The programs of
+# the sandbox image are in the folder programs. fake-pull gets images (release_test.sh).
+if [ -f "$f/real_images" ]; then
+  case "$*" in
+    "version --format {{.Server.Arch}}") echo amd64; exit ;;
+    "image inspect -f "*"groundcrew.programs"*) cat "$f/programs_label" 2>/dev/null; exit ;;
+    "tag sha256:"*) grep -qxF -- "$2" "$f"/image_* && echo "$2" > "$f/$(image_file "$3")"; exit ;;
+    "tag "*) [ -f "$f/$(image_file "$2")" ] && cp "$f/$(image_file "$2")" "$f/$(image_file "$3")"; exit ;;
+    "rmi "*) rm "$f/$(image_file "$2")"; exit ;;
+    "pull -q "*) echo "$3" > "$f/$(image_file "$3")"; exit ;;
+    "create "*groundcrew-sandbox:dev*) echo old1; exit ;;
+    "create groundcrew-multica-adapter:dev") echo ad1; exit ;;
+    "create "*) mkdir -p "$f/new"; echo new1; exit ;;
+    "cp old1:/usr/local/bin/"*) cp "$f/programs/${2##*/}" "$3"; exit ;;
+    "cp "*" new1:/usr/local/bin/") cp -R "$2" "$f/new/"; exit ;;
+    # The image of the service with tasks inside: agent_files gets the parts that come
+    # from the image of the adapter. agent_commit_fails: Docker cannot make it.
+    "cp ad1:"*" -") echo "tar of ${2#ad1:}"; exit ;;
+    "cp - old1:"*) echo "$(cat) to ${3#old1:}" >> "$f/agent_files"; exit ;;
+    "commit "*"groundcrew.agent-inputs="*)
+      [ ! -f "$f/agent_commit_fails" ] || { echo "no space left on device" >&2; exit 1; }
+      label="$*"
+      label="${label#*groundcrew.agent-inputs=}"
+      echo "${label%% *}" > "$f/agent_label"
+      for name in "$@"; do :; done
+      echo "sha256:a9e0$(cksum < "$f/agent_label" | cut -d ' ' -f 1)" > "$f/$(image_file "$name")"
+      exit ;;
+    "commit "*)
+      # commit_waits: a text that must come in a report to the broker first (5 seconds).
+      n=0
+      while [ -f "$f/commit_waits" ] && [ "$n" -lt 50 ] && ! grep -qF -f "$f/commit_waits" "$f/hosts"; do
+        n=$((n + 1))
+        /bin/sleep 0.1
+      done
+      echo "${3#*groundcrew.programs=}" | tr -d '"' > "$f/programs_label"
+      n=$(($(cat "$f/commits" 2>/dev/null || echo 0) + 1))
+      echo "$n" > "$f/commits"
+      rm -rf "$f/programs"
+      mv "$f/new" "$f/programs"
+      printf 'sha256:5a5a%012d\n' "$n" > "$f/$(image_file "$5")"
+      exit ;;
+    "rm -f new1" | "rm -f old1" | "rm -f ad1 old1") exit ;;
+    # ports_used: the ports that Docker cannot open.
+    "run --rm -p "*" true")
+      port="${4##*:}"
+      ! grep -qxF "$port" "$f/ports_used" 2>/dev/null || { echo "port is already allocated" >&2; exit 125; }
+      exit ;;
+    # One sandbox with its egress container, for "uninstall".
+    "ps -a -q --filter label=gc.instance=main") cat "$f/sandboxes" 2>/dev/null; exit ;;
+    "inspect -f "*"opensandbox.io/id"*) echo id-1; exit ;;
+    "ps -a -q --filter label=opensandbox.io/egress-sidecar-for=id-1") echo e1; exit ;;
+    "rm -f "* | "volume rm "* | "compose down"*) exit ;;
+    "compose up -d"* | "compose --project-directory . -f .groundcrew/running/"*" up -d"*)
+      echo "at up: $(sed -n 's/^GC_SANDBOX_REV=//p' .env)" >> "$f/log"
+      sed -n 's/^GC_SANDBOX_REV=//p' .env > "$f/container_rev"
+      cp "$f/image_groundcrew-broker_dev" "$f/container_image" ;;
+  esac
+fi
+
+case "$*" in
+  version)
+    engine
+    # status_takes: the seconds that pass on the fake clock at each status.
+    [ ! -f "$f/status_takes" ] || echo $(($(date +%s) + $(cat "$f/status_takes"))) > "$f/now" ;;
+  "compose version")
+    engine
+    [ ! -f "$f/no_compose" ] || { echo "docker: 'compose' is not a docker command" >&2; exit 1; } ;;
+  "info --format "*) answer engine_name ;;
+  # The label of the execd, the relay, the artifacts and the agent image. The
+  # files execd_label, relay_label, artifacts_label and agent_label have the values.
+  "image inspect -f "*"groundcrew."*"-inputs"*)
+    [ -f "$f/$(image_file "$5")" ] || exit 1
+    label="${4#*groundcrew.}"
+    cat "$f/${label%%-inputs*}_label" 2>/dev/null || true ;;
+  "image inspect -f "*) answer "$(image_file "$5")" ;;
+  # The setup helper. helper_state: "true LABEL" while its container runs. jobs: one line
+  # for each answer to helper-wait ("-": no work); after the last one, there is no broker
+  # container. on_wait: a script for each question. note_fails: so many notes do not
+  # reach the broker.
+  "inspect -f {{.State.Running}} {{index .Config.Labels \"groundcrew.helper\"}} groundcrew-helper") answer helper_state ;;
+  "inspect -f {{.State.Running}} groundcrew-helper") cut -d ' ' -f 1 "$f/helper_state" ;;
+  "inspect -f {{.Config.Image}} "*) answer setup_image ;;
+  "rm -f groundcrew-helper") rm -f "$f/helper_state" ;;
+  "run -d --name groundcrew-helper "*)
+    [ ! -f "$f/helper_fails" ] || { echo "docker: no space left on device" >&2; exit 125; }
+    label="$*"
+    label="${label#*groundcrew.helper=}"
+    echo "true ${label%% *}" > "$f/helper_state" ;;
+  "exec -i c1 /usr/local/bin/sandbox-broker helper-wait")
+    [ ! -f "$f/on_wait" ] || . "$f/on_wait"
+    [ -s "$f/jobs" ] || { rm -f "$f/config_files"; exit 1; }
+    job="$(sed -n 1p "$f/jobs")"
+    sed -i 1d "$f/jobs"
+    [ "$job" = - ] || printf '%b\n' "$job" ;;
+  "exec -i c1 /usr/local/bin/sandbox-broker helper-note")
+    left="$(cat "$f/note_fails" 2>/dev/null || echo 0)"
+    [ "$left" = 0 ] || { echo $((left - 1)) > "$f/note_fails"; exit 1; }
+    cat >> "$f/notes" ;;
+  # The base images of a build. pull_base_fails: the registry does not answer.
+  "pull -q "*@sha256:*) [ ! -f "$f/pull_base_fails" ] || { echo "Error response from daemon: $(printf '%0400d' 0) Head \"https://registry.example/v2/manifests/x\": dial tcp 192.0.2.1:443: connect: connection refused" >&2; exit 1; } ;;
+  "rmi "*@sha256:* | "rmi sha256:"*) : ;;
+  "compose ps -q broker") [ ! -f "$f/container" ] || cat "$f/container" ;;
+  # multica-agent is the container a1. The file services has the services of
+  # the compose files.
+  "compose ps -q multica-agent") [ ! -f "$f/agent_container" ] || cat "$f/agent_container" ;;
+  # The ports of the broker, as the real compose writes them. macs_port and
+  # macs_bind change the port for the Macs. broker_port: the open port of the
+  # container. port_used: a different program has the port.
+  "compose config broker")
+    printf 'services:\n  broker:\n    ports:\n'
+    printf '      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 8092\n        published: "3200"\n        protocol: tcp\n'
+    printf '      - mode: ingress\n        host_ip: %s\n        target: 8093\n        published: "%s"\n        protocol: tcp\n' \
+      "$(cat "$f/macs_bind" 2>/dev/null || echo 0.0.0.0)" "$(cat "$f/macs_port" 2>/dev/null || echo 8093)" ;;
+  "port c1 8093/tcp") answer broker_port ;;
+  "run --rm -p "*":8093 alpine@sha256:"*" true")
+    [ ! -f "$f/port_used" ] || {
+      echo "docker: Error response from daemon: Bind for 0.0.0.0:8093 failed: port is already allocated" >&2
+      echo "Run 'docker run --help' for more information" >&2
+      exit 125
+    } ;;
+  "compose config --services") cat "$f/services" 2>/dev/null || echo broker ;;
+  "compose config --hash "*)
+    [ -f "$f/hash_$4" ] || exit 1
+    echo "$4 $(cat "$f/hash_$4")" ;;
+  "inspect -f "*"com.docker.compose.config-hash"*)
+    if [ "$4" = a1 ]; then cat "$f/agent_container_hash" 2>/dev/null || true
+    else cat "$f/container_hash" 2>/dev/null || true; fi ;;
+  "inspect -f "*"org.opencontainers.image.revision"*) cat "$f/broker_version" 2>/dev/null || true ;;
+  "inspect -f "*".RestartCount"*) cat "$f/restarts" 2>/dev/null || echo 0 ;;
+  "inspect -f "*".Image}} a1") answer agent_container_image ;;
+  # The broker container has the label config_files. "ps -q" lists it only
+  # when it runs (the file container), "ps -a -q" also when it is stopped.
+  "ps -q --filter label=com.docker.compose.service=broker --filter label=com.docker.compose.oneoff=False --filter label=com.docker.compose.project.working_dir="*)
+    [ ! -f "$f/config_files" ] || [ ! -f "$f/container" ] || echo c1 ;;
+  "ps -a -q --filter label=com.docker.compose.service=broker --filter label=com.docker.compose.oneoff=False --filter label=com.docker.compose.project.working_dir="*)
+    [ ! -f "$f/config_files" ] || echo c1 ;;
+  "inspect -f "*"com.docker.compose.project.config_files"*) answer config_files ;;
+  "inspect -f "*".Health"*) answer health ;;
+  "inspect -f "*".Image}}"*) answer container_image ;;
+  "inspect -f "*".Config.Cmd"*) echo serve; echo "--image-rev=$(cat "$f/container_rev" 2>/dev/null)" ;;
+  # The program groundcrew: "args" gets each argument in "<>".
+  "compose exec -T broker /usr/local/bin/groundcrew report-client "*)
+    exit "$(cat "$f/report_exit" 2>/dev/null || echo 0)" ;;
+  "compose exec -T broker /usr/local/bin/groundcrew"*)
+    shift 5
+    printf '<%s>\n' "$@" > "$f/args"
+    cat > /dev/null
+    # groundcrew_SUBCOMMAND_out and so on are for one subcommand only.
+    file() { if [ -f "$f/groundcrew_${sub}_$1" ]; then echo "$f/groundcrew_${sub}_$1"; else echo "$f/groundcrew_$1"; fi; }
+    sub="${1:-}"
+    cat "$(file out)" 2>/dev/null
+    [ ! -f "$(file err)" ] || cat "$(file err)" >&2
+    # groundcrew_wait: the program runs until the file groundcrew_go is there.
+    if [ -f "$f/groundcrew_wait" ]; then
+      n=0
+      while [ ! -f "$f/groundcrew_go" ] && [ "$n" -lt 20 ]; do sleep 1; n=$((n + 1)); done
+      [ -f "$f/groundcrew_go" ] || echo "no go" >&2
+    fi
+    # ctrl_c: SIGINT to the process group, as Ctrl-C on a terminal. Use it only
+    # for a command that has its own group (setsid).
+    [ ! -f "$f/ctrl_c" ] || kill -INT 0
+    exit "$(cat "$(file exit)" 2>/dev/null || echo 0)" ;;
+  "compose exec -T broker /usr/local/bin/sandbox-broker onboarding --host-json -")
+    cat > "$f/host.json"; cat "$f/host.json" >> "$f/hosts"; answer answer ;;
+  "compose exec -T broker /usr/local/bin/sandbox-broker portal-link") answer link ;;
+  "compose exec -T broker /usr/local/bin/sandbox-broker mac-join mini-1") answer mac_join ;;
+  "compose exec -T broker /usr/local/bin/sandbox-broker status") answer state ;;
+  "run --rm -i --entrypoint /usr/local/bin/sandbox-broker groundcrew-broker:dev count-runs")
+    cat > "$f/count.stdin"; answer runs ;;
+  "run --rm --network none -v "*"/secrets:/s alpine@sha256:"*" rm -f "*) [ ! -f "$f/rm_token_fails" ] || exit 1 ;;
+  "run --rm --network none -v groundcrew-key-homes:/h "*) : ;;
+  "run --rm --network none "*) [ -f "$f/secrets_there" ] || exit 1 ;;
+  "run --rm --network bridge -v "*":/gc -w /gc alpine@sha256:"*" sh scripts/setup.sh")
+    case "${FAKE_SETUP-}" in
+      real) cd "${6%:/gc}" && sh scripts/setup.sh ;;
+      release)
+        cd "${6%:/gc}" && mkdir -p secrets || exit 1
+        for name in broker_token broker_admin_key opensandbox.env; do echo key > "secrets/$name"; done
+        cp opensandbox/sandbox.toml opensandbox/sandbox.toml.local
+        grep -q '^GC_GATEWAY=' .env 2>/dev/null || echo GC_GATEWAY=10.0.0.1 >> .env ;;
+    esac ;;
+  "run "*) : ;;
+  "build "*) cat > /dev/null ;;
+  "compose --profile build build sandbox-image") [ ! -f "$f/build_fails" ] || exit 1 ;;
+  "compose build")
+    echo "BROKER_VERSION=${BROKER_VERSION-} BUILDX_NO_DEFAULT_ATTESTATIONS=${BUILDX_NO_DEFAULT_ATTESTATIONS-}" >> "$f/log" ;;
+  "compose build "*-adapter)
+    [ ! -f "$f/adapter_build_fails" ] || { echo "failed to solve: no space left on device" >&2; exit 1; } ;;
+  "compose rm -s -f "*) : ;;
+  # The update from a version with Multica inside the broker. inside_agent: its
+  # container of the daemon. check_old, check_new: the answer of Multica through the
+  # broker and through the adapter.
+  "ps -a -q --filter label=com.docker.compose.service=multica-agent "*) cat "$f/inside_agent" 2>/dev/null || true ;;
+  "compose run --rm --no-deps -T multica-import") [ ! -f "$f/import_fails" ] || exit 1 ;;
+  "compose up -d --no-deps multica-adapter") : ;;
+  "compose exec -T multica-adapter /usr/local/bin/multica-adapter check http://broker:8094") answer check_old ;;
+  "compose exec -T multica-adapter /usr/local/bin/multica-adapter check") answer check_new ;;
+  # state_NAME: the connection of the adapter NAME.
+  "compose exec -T broker /usr/local/bin/sandbox-broker platform-state "*) answer "state_$7" ;;
+  "compose exec -T broker /usr/local/bin/sandbox-broker platform-off "*) [ ! -f "$f/off_fails" ] || exit 1 ;;
+  # A start. A file new_NAME (for the return to the old version: old_NAME)
+  # becomes the file NAME: so a case tells what is different after the start.
+  "compose up -d"* | "compose --project-directory . -f .groundcrew/running/"*" up -d"*)
+    # The session of the process: Ctrl-C reaches only the one of the terminal.
+    cut -d ' ' -f 6 "/proc/$$/stat" 2>/dev/null >> "$f/up_session"
+    which=new
+    [ "$2" = up ] || which=old
+    # up_fails: each start fails. up_old_fails: so many starts of the old version.
+    [ ! -f "$f/up_fails" ] || exit 1
+    if [ "$which" = old ] && [ "$(cat "$f/up_old_fails" 2>/dev/null || echo 0)" -gt 0 ]; then
+      echo $(($(cat "$f/up_old_fails") - 1)) > "$f/up_old_fails"
+      exit 1
+    fi
+    for file in "$f/${which}_"*; do
+      [ ! -f "$file" ] || cp "$file" "$f/${file##*/"$which"_}"
+    done
+    [ -f "$f/container" ] || echo c1 > "$f/container"
+    [ -f "$f/health" ] || echo healthy > "$f/health" ;;
+  "compose --project-directory . -f .groundcrew/running/"*" exec -T broker /usr/local/bin/sandbox-broker update-state --json -") cat >> "$f/note" ;;
+  "compose --project-directory . -f .groundcrew/running/"*" ps -q multica-agent")
+    cat "$f/agent_container" 2>/dev/null || true ;;
+  "compose --project-directory . -f .groundcrew/running/"*" config --hash multica-agent")
+    [ -f "$f/hash_multica-agent" ] || exit 1
+    echo "multica-agent $(cat "$f/hash_multica-agent")" ;;
+  "compose --project-directory . -f .groundcrew/running/"*" config --services")
+    cat "$f/services" 2>/dev/null || echo broker ;;
+  # The check of the daemon runs with a fake curl: health has the exit code of
+  # curl in the first line and the body in the second.
+  "exec a1 sh -c "*)
+    [ -f "$f/health_answer" ] || exit 1
+    mkdir -p "$f/bin"
+    printf '#!/bin/sh\nsed -n 2p "%s"\nexit "$(sed -n 1p "%s")"\n' "$f/health_answer" "$f/health_answer" > "$f/bin/curl"
+    chmod +x "$f/bin/curl"
+    PATH="$f/bin:$PATH" sh -c "$5" ;;
+  "stop -t 40 a1") rm -f "$f/agent_container" ;;
+  "start a1") echo a1 > "$f/agent_container" ;;
+  "compose pull -q --policy missing --ignore-buildable") [ ! -f "$f/pull_fails" ] || exit 1 ;;
+  # The broker does not start when a folder of a new version is not in the volume yet.
+  "compose run --rm --no-deps -T work-init") [ ! -f "$f/folders_fail" ] || exit 1; touch "$f/folders" ;;
+  "compose run --rm --no-deps -T broker check-state")
+    [ -f "$f/folders" ] || { echo "Error response from daemon: cannot access path: no such file or directory" >&2; exit 1; }
+    [ ! -f "$f/check_fails" ] || { echo "check-state: runs.json: bad" >&2; exit 1; }
+    echo "The state files are good for this version. Runs in the list: $(cat "$f/listed" 2>/dev/null || echo 9)" ;;
+  # numbers: "active ending restored back lost". note: the notes for the page.
+  "compose exec -T broker /usr/local/bin/sandbox-broker update-state") answer numbers ;;
+  "compose exec -T broker /usr/local/bin/sandbox-broker update-state --json -") cat >> "$f/note" ;;
+  # server: the OpenSandbox server runs. server_started: its last start.
+  "compose ps -q opensandbox-server" | "compose --project-directory . -f .groundcrew/running/"*" ps -q opensandbox-server")
+    [ ! -f "$f/server" ] || echo s1 ;;
+  "inspect -f {{.State.StartedAt}} s1") cat "$f/server_started" ;;
+  # previous_execd: the ID of the execd image with the tag "previous".
+  "tag "*)
+    [ ! -f "$f/tag_fails" ] || exit 1
+    # Only the images that can be new count.
+    case "$2" in
+      groundcrew-artifacts:dev | groundcrew-*-adapter:dev) [ -f "$f/image_$(printf %s "$2" | tr : _)" ] || exit 1 ;;
+    esac
+    [ "$2" != opensandbox-execd:previous ] || [ ! -f "$f/previous_execd" ] ||
+      cp "$f/previous_execd" "$f/image_opensandbox-execd_stdin-close" ;;
+  # agent_wait: the container groundcrew-agent-update runs.
+  "ps -q --filter name=^/groundcrew-agent-update\$") cat "$f/agent_wait" 2>/dev/null || true ;;
+  "rm -f groundcrew-agent-update") rm -f "$f/agent_wait" ;;
+  "compose logs "*) echo "broker log line" ;;
+  *) echo "fake-docker: unknown call: $*" >&2; exit 64 ;;
+esac

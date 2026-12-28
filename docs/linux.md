@@ -1,0 +1,121 @@
+# Linux machines
+
+This module is optional. A sandbox has no Docker, because the Docker socket gives
+full control of the Docker host. So an agent cannot build an image or run a test
+that starts containers. With this module, the agent sends such work as a **Linux
+job** with the program `linux-run`, and a **Linux machine** of yours runs it.
+
+> **Verified on one machine:** see [What is verified](#what-is-verified).
+
+It is the same system as the macOS module (`docs/macos.md`): the same queue, the
+same host agent, the same protocol and the same page of the portal. This page has
+only what is different.
+
+| | Mac | Linux machine |
+|---|---|---|
+| The agent uses | `macos-run` | `linux-run` (the same program with a second name) |
+| A job runs in | the build VM of the Mac | the machine itself, as the user who joined it |
+| Test plans, Simulators, films | yes | no: the job is one command |
+| Agents | the agents of the Macs and of `.env` | the agents of the Linux machines |
+| The check of a new one | VM image, first job, sample test | one job: `docker version` |
+
+## Which machine
+
+**Use a computer or a virtual machine that has no other work.** The jobs of all
+agents run on it as one user, and this user controls Docker. Who controls Docker
+controls the machine. Do not use the Docker host of Groundcrew itself.
+
+The machine needs:
+
+- Linux with systemd, on x86_64 or arm64;
+- `bash`, `git`, `curl`, `tar`, and Docker with `docker compose`;
+- a user (not root) in the group `docker`;
+- a network connection to the Docker host, port 8093, to GitHub, and to the
+  registries of the images;
+- 30 GB of free disk space or more.
+
+A job can reach each network that the machine can reach. Does your LAN have
+services with no password? Then stop the machine from reaching the LAN with a
+firewall, and permit only the Docker host at port 8093 and the DNS server.
+
+## Add a Linux machine
+
+1. In the portal, open the page Machines and select "Add a Linux machine".
+2. Give a name, select the agents that can send Linux jobs, and select "Add the
+   Linux machine".
+3. Run the command of the page on the machine, as the user who will run the jobs
+   (not as root).
+
+The command gets `linux/join.sh` and the host agent `gc-host` from your broker. It
+checks the machine first; a check that fails does not use the code. Then it
+installs the host agent as a service of the user (`gc-host.service`). It uses
+`sudo` for one step only, and only if it must: `loginctl enable-linger`, so that
+the service runs also when the user is not signed in.
+
+Groundcrew then runs the job `docker version` on the machine. When it passes, the
+machine is ready. The selected agents get the skill `linux-run` at their next run.
+
+On the machine:
+
+    bash ~/.config/gc-host/join.sh --status       # the state of the service
+    journalctl --user -u gc-host.service          # its log
+    bash ~/.config/gc-host/join.sh --uninstall    # stop and remove the host agent
+
+To install a new version of the host agent, select "New code" in the portal and
+run the new command on the machine. The jobs continue.
+
+## What a job does
+
+1. It gets the repository at the base commit and applies the changes of the agent,
+   as a macOS job does. The folder is `~/gc-jobs/work/<repository>/<task>`; the next
+   job of the task uses it again.
+2. It runs the command with `bash` in this folder. `$GH_TOKEN` has the GitHub token
+   of the run, and `git` uses it for `https://github.com`.
+3. It removes the containers and the networks that the command left. It does this
+   only when no other job runs on the machine, because a new container can be of
+   that job. Images and volumes with a name stay.
+4. Files that a container wrote as root into the work folder get the user of the
+   job as their owner.
+5. The log and the artifacts go back to the work folder of the agent.
+
+With less than 15 GiB of free disk space, and when no other job runs, the next job
+first removes the images that no container uses and the build cache.
+
+A machine takes one job at a time. To change this, select "Change" on the page
+Machines (at most 4). A job goes only to a computer with its system: a Mac that is
+free does not take a Linux job, and a Linux job does not hold up a macOS job.
+
+These parts are the same as for a Mac: a job continues when the connection breaks,
+when the broker starts again and when the host agent starts again; a job that ended
+because of a fault of the machine runs a second time; the agent wakes up when all
+its jobs are done, the macOS jobs and the Linux jobs together.
+
+## Problems
+
+| Problem | Do this |
+|---|---|
+| "this user cannot use Docker" | `sudo usermod -aG docker <user>`, sign out, sign in, and run the join command again. |
+| "the systemd of the user does not answer" | Sign in as this user with SSH or on the screen, not with `su`. |
+| The page says "Not connected" | Is the machine on? Can it reach the Docker host at port 8093? Read the log of the service. |
+| A job fails with "permission denied" for Docker after you changed the groups | Start the service again: `systemctl --user restart gc-host.service`. If it does not help, restart the machine: the systemd of the user keeps the old groups. |
+
+## Known limits
+
+- **A return to a version from before the Linux machines.** That version does not
+  know the system of a machine and uses a Linux machine as a Mac: its macOS jobs
+  can then fail. Remove the Linux machines in the portal before you go back.
+- The jobs of all agents share one user and one Docker. An agent that can send
+  Linux jobs can read the code of the other projects on the machine and stop their
+  containers.
+- A job that starts a service with systemd or changes the machine leaves this
+  change there.
+
+## What is verified
+
+With tests in containers: the queue for each system, the permissions, the join, the
+check, the clean-up of Docker, and the join script with fake programs
+(`scripts/test/join_linux_test.sh`).
+
+In a virtual machine with Ubuntu (26 December 2026): the join, the check, and the job of
+an agent that worked on an issue of Multica. The end of the job woke the agent, and the
+agent read the log.

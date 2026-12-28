@@ -1,0 +1,12 @@
+# Build contexts never need secrets, the env file or repo metadata.
+.env
+secrets/
+.git/
+.superpowers/
+docs/
+.groundcrew/
+release/
+# The images build the portal new.
+sandbox/internal/broker/page/dist/
+portal/node_modules/
+sandbox/pagecheck/shots/

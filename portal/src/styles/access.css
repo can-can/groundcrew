@@ -1,0 +1,137 @@
+/* The page Sign-ins and keys. */
+.programs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+}
+.program {
+  display: grid;
+  align-content: start;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+
+  &:nth-child(odd) {
+    border-right: 1px solid var(--line);
+  }
+  &:nth-last-child(-n + 2):nth-child(odd),
+  &:nth-last-child(-n + 2):nth-child(odd) ~ & {
+    border-bottom: 0;
+  }
+  &:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    border: 0;
+  }
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    border: 0;
+    padding-bottom: 6px;
+    align-items: start;
+  }
+  .name {
+    display: flex;
+    gap: 9px;
+    align-items: center;
+    font-size: 16px;
+  }
+  .fuel {
+    border: 0;
+    padding-top: 4px;
+  }
+}
+/* A line from today, with a mark for the end of each key. */
+.ends-line {
+  position: relative;
+  height: 132px;
+  margin: 0 60px 0 26px;
+
+  &::before {
+    content: "";
+    position: absolute;
+    top: 64px;
+    right: -44px;
+    left: 0;
+    height: 3px;
+    border-radius: 2px;
+    background: linear-gradient(90deg, var(--line) 80%, #0000);
+  }
+  > div {
+    position: absolute;
+    top: 0;
+    height: 132px;
+    width: 0;
+  }
+  i {
+    position: absolute;
+    top: 58px;
+    left: -7px;
+    width: 15px;
+    height: 15px;
+    border: 3px solid var(--panel);
+    border-radius: 50%;
+    background: var(--run);
+    box-shadow: 0 0 0 1px var(--run);
+  }
+  .soon i {
+    background: #e5a300;
+    box-shadow: 0 0 0 1px #e5a300;
+  }
+  span {
+    position: absolute;
+    top: 82px;
+    left: -7px;
+    color: var(--mute);
+    font-size: 14px;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+  .late span {
+    right: -7px;
+    left: auto;
+    text-align: right;
+  }
+  .high span {
+    top: auto;
+    bottom: 82px;
+  }
+  b {
+    color: var(--ink);
+    font-weight: 600;
+  }
+}
+.keyline {
+  .warn {
+    color: var(--wait);
+    font-weight: 600;
+  }
+  .btn {
+    flex: none;
+    min-width: 82px;
+    justify-content: center;
+  }
+}
+@media (max-width: 1080px) {
+  .programs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .program,
+  .program:nth-child(odd) {
+    grid-column: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .program:last-child {
+    border-bottom: 0;
+  }
+}
+@media (max-width: 620px) {
+  .keyline {
+    flex-wrap: wrap;
+
+    .grow {
+      flex: 0 0 100%;
+    }
+    .btn {
+      margin-left: auto;
+    }
+  }
+}

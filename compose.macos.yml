@@ -1,0 +1,60 @@
+# The old way to add Macs: with their settings in .env. The new way is the
+# portal, which needs no file of compose but compose.yml (docs/macos.md). An
+# installation that has this file continues to work with no change.
+#
+# Agents in a sandbox send macOS build and test jobs, and the broker runs them
+# in Tart VMs on your Macs. Each Mac runs the host agent gc-host, which connects
+# OUT to the broker. Use this file together with compose.yml:
+#
+#   docker compose -f compose.yml -f compose.macos.yml up -d
+#
+# Before the first start: scripts/add-mac.sh <name> (it makes the certificate,
+# the token table and GC_MACOS_HOSTS in .env).
+#
+# compose.yml has the port for the Macs. The certificate, its key and the token
+# table are secrets/hosts_* (scripts/add-mac.sh).
+#
+# Settings in .env (GC_MACOS_BIND and GC_MACOS_PORT are also for compose.yml):
+#   GC_MACOS_HOSTS            the names of the Macs (scripts/add-mac.sh sets it)
+#   GC_MACOS_JOB_AGENTS       the names of the agents that can send macOS jobs,
+#                             with commas between them. Empty: no agent can.
+#   GC_MACOS_BIND             the address of this computer where the port for
+#                             the Macs is open. Default 0.0.0.0 (all networks
+#                             of this computer). 127.0.0.1 if the only Mac is
+#                             this computer.
+#   GC_MACOS_PORT             the port for the Macs (default 8093)
+#   GC_MACOS_VM_CPU           CPUs of a build VM (default 4)
+#   GC_MACOS_VM_MEMORY_MB     memory of a build VM in MB (default 8192)
+#   GC_MACOS_HOST_MEMORY_MB   memory for one Mac that is not the default:
+#                             name=MB,name=MB
+#   GC_MACOS_VM_DISK_GB       disk of a new build VM in GB (default: the size
+#                             of the base image). Tart only makes a disk
+#                             bigger. A VM that exists keeps its size.
+#   GC_MACOS_HOST_DISK_GB     disk for one Mac that is not the default:
+#                             name=GB,name=GB
+#   GC_MACOS_HOST_JOBS        jobs at the same time in one build VM of a Mac:
+#                             name=N,name=N with N from 1 to 4. Default: 1.
+#                             Only the jobs of one agent, for different
+#                             issues, run together (docs/macos.md).
+#   GC_MACOS_HOST_PLANS       test plans (macos-run test) at the same time in
+#                             one build VM of a Mac: name=N,name=N with N from
+#                             1 to 4. Default: 1 (docs/macos.md).
+#   GC_MACOS_TEST_LANES       devices of one test plan at the same time:
+#                             name=N,name=N with N 1 or 2. Default: 1.
+services:
+  broker:
+    # The macOS flags of the broker read these values. Compose adds them to
+    # the environment of compose.yml; the broker command stays as it is.
+    environment:
+      # The Macs, by name. The first name keeps the state folder
+      # /work/home/.tart; each other Mac uses a folder with its name in it.
+      GC_MACOS_HOSTS: ${GC_MACOS_HOSTS:?run scripts/add-mac.sh first (docs/macos.md)}
+      GC_MACOS_JOB_AGENTS: ${GC_MACOS_JOB_AGENTS:-}
+      GC_MACOS_VM_CPU: ${GC_MACOS_VM_CPU:-4}
+      GC_MACOS_VM_MEMORY_MB: ${GC_MACOS_VM_MEMORY_MB:-8192}
+      GC_MACOS_HOST_MEMORY_MB: ${GC_MACOS_HOST_MEMORY_MB:-}
+      GC_MACOS_VM_DISK_GB: ${GC_MACOS_VM_DISK_GB:-0}
+      GC_MACOS_HOST_DISK_GB: ${GC_MACOS_HOST_DISK_GB:-}
+      GC_MACOS_HOST_JOBS: ${GC_MACOS_HOST_JOBS:-}
+      GC_MACOS_HOST_PLANS: ${GC_MACOS_HOST_PLANS:-}
+      GC_MACOS_TEST_LANES: ${GC_MACOS_TEST_LANES:-}

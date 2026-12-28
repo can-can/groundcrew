@@ -1,0 +1,59 @@
+# OpenSandbox lifecycle server config (Docker runtime) for issue sandboxes.
+# The API key comes from OPENSANDBOX_SERVER_API_KEY (secrets/opensandbox.env).
+# No [otel] section and no egress.otlp_endpoint: no telemetry export.
+#
+# scripts/setup.sh writes sandbox.toml.local from this file, with the gateway
+# of the default bridge of your Docker engine in host_ip and publish_host.
+# The values here are an example (an OrbStack engine):
+#   Docker default bridge subnet : 192.168.215.0/24
+#   Bridge gateway sandboxes see : 192.168.215.1   (NOT 172.17.0.1)
+# Sandbox ports are published only on that gateway address. The server reaches
+# them there, and so do other compose containers (routed through the VM).
+
+[server]
+host = "0.0.0.0"
+port = 8080
+max_sandbox_timeout_seconds = 86400
+
+[proxy]
+# The server sits on the compose network; sandboxes sit on the default bridge.
+# Use the published host ports, not sandbox bridge IPs.
+resolve_internal = false
+
+[log]
+level = "INFO"
+
+[runtime]
+type = "docker"
+# Local image built from the fork (adds the stdin_close PTY frame).
+execd_image = "opensandbox-execd:stdin-close"
+# The default is true since OpenSandbox 1.3.0. The broker is tested with execd
+# next to the entrypoint, not with execd as PID 1.
+execd_run_as_init = false
+
+[docker]
+network_mode = "bridge"
+# Must equal the default bridge gateway (see header).
+host_ip = "192.168.215.1"
+publish_host = "192.168.215.1"
+port_range_min = 40000
+port_range_max = 60000
+drop_capabilities = ["AUDIT_WRITE", "MKNOD", "NET_ADMIN", "NET_RAW", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_TIME", "SYS_TTY_CONFIG"]
+no_new_privileges = true
+pids_limit = 4096
+
+[ingress]
+mode = "direct"
+
+[egress]
+# opensandbox/egress:release-1.3.1
+image = "opensandbox/egress@sha256:848590c0e39639f6054337834b200bbc610e3cb3a0769bad5faf978b2956c9dd"
+mode = "dns+nft"
+readiness_timeout_seconds = 60.0
+
+[store]
+type = "sqlite"
+path = "/root/.opensandbox/opensandbox.db"
+
+[renew_intent]
+enabled = false

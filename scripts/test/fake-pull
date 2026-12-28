@@ -1,0 +1,35 @@
+#!/bin/sh
+#
+# fake-pull: stands in for "curl" in release_test.sh. It gets an image as the Docker
+# API does: it prints the lines of the progress, and it writes the file of the image
+# for fake-docker. get_fails_NAME: so many calls for the image NAME stop in the
+# middle. get_error_NAME: the answer of the registry for it.
+set -u
+f="$FAKE_DOCKER"
+for url in "$@"; do :; done
+case "$url" in
+  "http://docker/images/create?fromImage="*"&tag="*) ;;
+  *) echo "fake-pull: unknown call: $*" >&2; exit 64 ;;
+esac
+image="${url#*fromImage=}"
+image="${image%&tag=*}@${url#*&tag=}"
+echo "get $image" >> "$f/log"
+name="${image%@*}"
+name="${name##*/}"
+if [ -f "$f/get_error_$name" ]; then
+  printf '{"message":"%s"}\n' "$(cat "$f/get_error_$name")"
+  exit 0
+fi
+layer="$(printf '%s' "$image" | sha256sum | cut -c 1-12)"
+line() { printf '{"status":"%s","progressDetail":{%s},"id":"%s"}\n' "$1" "$2" "$layer"; }
+line "Pulling fs layer" ""
+line Downloading '"current":400,"total":1000'
+fails="$(cat "$f/get_fails_$name" 2>/dev/null || echo 0)"
+if [ "$fails" -gt 0 ]; then
+  echo $((fails - 1)) > "$f/get_fails_$name"
+  echo '{"errorDetail":{"message":"Get \"https://registry.example/v2/\": dial tcp: lookup registry.example: no such host"},"error":"Get \"https://registry.example/v2/\": dial tcp: lookup registry.example: no such host"}'
+  exit 0
+fi
+line "Download complete" ""
+line "Pull complete" ""
+echo "${image#*@}" > "$f/image_$(echo "$image" | tr ':/' '__')"

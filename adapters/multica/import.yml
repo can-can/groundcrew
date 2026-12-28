@@ -1,0 +1,16 @@
+# One-shot, only for from-inside.sh: copies the Multica settings of a broker that had
+# Multica inside to the volume of the adapter. It only reads the volumes of the broker,
+# and it has no network.
+services:
+  multica-import:
+    image: groundcrew-multica-adapter:dev
+    command: ["import", "--settings", "/from/home/.settings", "--secrets", "/from/logins/secrets"]
+    network_mode: none
+    volumes:
+      - multica_data:/data
+      - key_homes:/from/home:ro
+      - login_store:/from/logins:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"

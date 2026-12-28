@@ -1,0 +1,202 @@
+{
+ "queue": [
+  {
+   "job": {
+    "id": "0000000000000001",
+    "state": "queued",
+    "host": "mac-1",
+    "repo": "acme/app",
+    "cmd": "make test",
+    "dir": "/work/ws/a/b/workdir/.macos-jobs/0000000000000001",
+    "queued": "2026-12-26T08:00:00Z",
+    "started": "2026-12-26T08:00:00Z",
+    "timeout_s": 600,
+    "wake": true,
+    "attempt": 1
+   },
+   "spec": {
+    "repo": "acme/app",
+    "base": "0123456789012345678901234567890123456789",
+    "cmd": "make test",
+    "timeout_s": 600
+   },
+   "key": {
+    "workspace_id": "ws-1",
+    "agent_id": "agent-1",
+    "kind": "issue",
+    "parent_id": "issue-1"
+   },
+   "workdir": "/work/ws/a/b/workdir",
+   "uid": 1000,
+   "gid": 1000,
+   "agent_name": "Agent One",
+   "slot": 1,
+   "attempt": 1
+  },
+  {
+   "job": {
+    "id": "0000000000000002",
+    "state": "queued",
+    "host": "mac-1",
+    "repo": "acme/app",
+    "cmd": "make test",
+    "dir": "/work/ws/a/b/workdir/.macos-jobs/0000000000000002",
+    "queued": "2026-12-26T08:00:00Z",
+    "started": "2026-12-26T08:00:00Z",
+    "timeout_s": 600,
+    "wake": true,
+    "attempt": 1
+   },
+   "spec": {
+    "repo": "acme/app",
+    "base": "0123456789012345678901234567890123456789",
+    "cmd": "make test",
+    "timeout_s": 600
+   },
+   "key": {
+    "workspace_id": "local",
+    "agent_id": "claude",
+    "kind": "task",
+    "parent_id": "a1b2c3"
+   },
+   "workdir": "/work/ws/a/b/workdir",
+   "uid": 1000,
+   "gid": 1000,
+   "agent_name": "Agent One",
+   "slot": 1,
+   "attempt": 1
+  }
+ ],
+ "running": [
+  {
+   "job": {
+    "id": "0000000000000003",
+    "state": "running",
+    "host": "mac-1",
+    "repo": "acme/app",
+    "cmd": "make test",
+    "dir": "/work/ws/a/b/workdir/.macos-jobs/0000000000000003",
+    "queued": "2026-12-26T08:00:00Z",
+    "started": "2026-12-26T08:00:00Z",
+    "timeout_s": 600,
+    "wake": true,
+    "attempt": 1
+   },
+   "spec": {
+    "repo": "acme/app",
+    "base": "0123456789012345678901234567890123456789",
+    "cmd": "make test",
+    "timeout_s": 600
+   },
+   "key": {
+    "workspace_id": "ws-1",
+    "agent_id": "agent-2",
+    "kind": "chat",
+    "parent_id": "chat-1"
+   },
+   "workdir": "/work/ws/a/b/workdir",
+   "uid": 1000,
+   "gid": 1000,
+   "agent_name": "Agent One",
+   "slot": 1,
+   "attempt": 1
+  },
+  {
+   "job": {
+    "id": "0000000000000004",
+    "state": "running",
+    "host": "mac-1",
+    "repo": "acme/app",
+    "cmd": "make test",
+    "dir": "/work/ws/a/b/workdir/.macos-jobs/0000000000000004",
+    "queued": "2026-12-26T08:00:00Z",
+    "started": "2026-12-26T08:00:00Z",
+    "timeout_s": 600,
+    "wake": true,
+    "attempt": 1
+   },
+   "spec": {
+    "repo": "acme/app",
+    "base": "0123456789012345678901234567890123456789",
+    "cmd": "make test",
+    "timeout_s": 600
+   },
+   "key": {
+    "workspace_id": "macos",
+    "agent_id": "macos",
+    "kind": "mac_check",
+    "parent_id": "mac-1"
+   },
+   "workdir": "/work/ws/a/b/workdir",
+   "uid": 1000,
+   "gid": 1000,
+   "agent_name": "Agent One",
+   "slot": 1,
+   "attempt": 1
+  }
+ ],
+ "wakes": [
+  {
+   "key": {
+    "workspace_id": "ws-1",
+    "agent_id": "agent-1",
+    "kind": "issue",
+    "parent_id": "issue-1"
+   },
+   "jobs": [
+    {
+     "id": "0000000000000005",
+     "state": "passed",
+     "host": "mac-1",
+     "repo": "acme/app",
+     "cmd": "make test",
+     "dir": "/work/ws/a/b/workdir/.macos-jobs/0000000000000005",
+     "queued": "2026-12-26T08:00:00Z",
+     "started": "2026-12-26T08:00:00Z",
+     "timeout_s": 600,
+     "wake": true,
+     "attempt": 1
+    }
+   ]
+  },
+  {
+   "key": {
+    "workspace_id": "ws-1",
+    "agent_id": "agent-2",
+    "kind": "autopilot",
+    "parent_id": "auto-1"
+   },
+   "jobs": [
+    {
+     "id": "0000000000000006",
+     "state": "failed",
+     "host": "mac-1",
+     "repo": "acme/app",
+     "cmd": "make test",
+     "dir": "/work/ws/a/b/workdir/.macos-jobs/0000000000000006",
+     "queued": "2026-12-26T08:00:00Z",
+     "started": "2026-12-26T08:00:00Z",
+     "timeout_s": 600,
+     "wake": true,
+     "attempt": 1
+    }
+   ]
+  }
+ ],
+ "last_start": {
+  "2599c9ccc9591b1c": "2026-12-26T08:00:00Z",
+  "d7e31186103d7335": "2026-12-26T08:00:00Z"
+ },
+ "tries": [
+  {
+   "owner": "2599c9ccc9591b1c",
+   "repo": "acme/app",
+   "plan": "ci/plan.json",
+   "entry": "ui",
+   "device": "iPhone",
+   "fails": 2,
+   "job": "0000000000000005",
+   "at": "2026-12-26T08:00:00Z"
+  }
+ ]
+}

@@ -1,0 +1,46 @@
+# The project of the sample app. "xcodegen generate" makes Check.xcodeproj
+# from this file. The project is not in git.
+name: Check
+options:
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    GENERATE_INFOPLIST_FILE: YES
+    CODE_SIGN_STYLE: Manual
+# XcodeGen gives each target its own values of CODE_SIGN_IDENTITY and
+# TARGETED_DEVICE_FAMILY, and they win over the settings of the project. So the
+# two are in the targets. "-" is no certificate: the app runs only in a Simulator.
+targets:
+  Check:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.groundcrewcheck
+        CODE_SIGN_IDENTITY: "-"
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+  CheckUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Check
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.groundcrewcheck.uitests
+        CODE_SIGN_IDENTITY: "-"
+        TARGETED_DEVICE_FAMILY: "1"
+        TEST_TARGET_NAME: Check
+schemes:
+  Check:
+    build:
+      targets:
+        Check: all
+        CheckUITests: [test]
+    test:
+      targets:
+        - CheckUITests

@@ -1,0 +1,4 @@
+#!/bin/bash
+# A fake "caffeinate" for the tests of build-image.sh.
+shift
+exec "$@"

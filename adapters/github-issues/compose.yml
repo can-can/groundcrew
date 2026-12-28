@@ -1,0 +1,24 @@
+# The adapter for GitHub Issues (docs/github-issues.md). To add it:
+#
+#   sh scripts/onboard.sh platform add github-issues
+services:
+  github-issues-adapter:
+    image: groundcrew-github-issues-adapter:dev
+    build:
+      context: .
+      dockerfile: adapters/github-issues/Dockerfile
+    environment:
+      BROKER_URL: http://broker:8090
+      GC_TOKEN_FILE: /run/secrets/adapter_token
+    volumes:
+      - ./secrets/adapter_github-issues_token:/run/secrets/adapter_token:ro
+      # The GitHub token, the state of the issues and the output of the runs.
+      - github_issues_data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    restart: unless-stopped
+
+volumes:
+  github_issues_data:

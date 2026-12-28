@@ -1,0 +1,8 @@
+{
+  "protocol": "gc-adapter.v1",
+  "platform": "github-issues",
+  "title": "GitHub Issues",
+  "kinds": {
+    "task": ["task_state", "async_wake", "human_reply", "transcript"]
+  }
+}

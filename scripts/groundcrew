@@ -1,0 +1,363 @@
+#!/bin/sh
+#
+# groundcrew: the command "groundcrew" on the Docker host. It runs the program
+# groundcrew in the broker container. "sh scripts/onboard.sh cli" installs a
+# launcher for it.
+#
+#   groundcrew run [flags] PROMPT
+#   groundcrew status [TASK]
+#   groundcrew follow TASK [LINE]
+#   groundcrew stop TASK
+#   groundcrew help
+#   groundcrew skill install | status | show
+#
+#   run     gives a task to Groundcrew. In the folder of a GitHub repository,
+#           the sandbox clones the last commit of this folder. A branch of
+#           the remote origin must have this commit. After Ctrl-C it tells
+#           that the task continues.
+#           --no-repo  run without a repository
+#   skill   installs the skill groundcrew for the coding agents of this user
+#           (Claude Code, Codex), compares it, or prints it
+#
+# The program in the container gets all other commands and flags. The commands for the
+# installation on this computer are in lib-host.sh and, with a repository, in onboard.sh.
+#
+# Exit codes: 1 Groundcrew does not run, 2 wrong usage or the last commit is
+# not on GitHub. The other codes come from the program.
+set -eu
+
+# The folder of the person. The git commands look at this folder.
+start_dir="$PWD"
+cd "$(dirname "$0")/.."
+
+script_name=groundcrew
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=lib.sh
+. scripts/lib.sh
+# shellcheck source=scripts/lib-host.sh
+. scripts/lib-host.sh
+
+# The person can be in the folder of a different Compose project. Its settings
+# must not select the containers of this command.
+unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_ENV_FILES
+compose_hint="Set COMPOSE_FILE in $PWD/.env"
+
+usage_error() { echo "$*" >&2; exit 2; }
+
+note() { echo "Note: $*" >&2; }
+
+# check_broker ends the command when the broker does not run.
+check_broker() {
+  if is_release; then
+    [ -n "$(broker_container)" ] || not_running
+    return
+  fi
+  use_compose_files
+  if [ -z "$(broker_container)" ]; then
+    echo "Groundcrew does not run. Start it: sh \"$PWD/scripts/onboard.sh\" install" >&2
+    exit 1
+  fi
+}
+
+# run_program runs the program in the broker container and ends with its exit
+# code. The program needs no input. So stdin stays for the caller. Docker does
+# not send Ctrl-C to the program: the task continues.
+run_program() {
+  check_broker
+  code=0
+  in_broker /usr/local/bin/groundcrew "$@" </dev/null || code=$?
+  exit "$code"
+}
+
+# show runs the program and sets $code to its exit code. What the program writes
+# comes through at once and with no change. show counts the lines of stdout in
+# $seen, and "$dir/copy" has a copy of stderr.
+show() {
+  # Ctrl-C must not stop these before they have all of the output.
+  (trap '' INT; exec tee "$dir/copy" <"$dir/stderr" >&2) &
+  tee_pid=$!
+  (trap '' INT; exec tee "$dir/lines" <"$dir/stdout") &
+  lines_pid=$!
+  (trap '' INT; exec wc -l <"$dir/lines" >"$dir/count") &
+  count_pid=$!
+  code=0
+  if [ "$interrupted" = 0 ]; then
+    in_broker /usr/local/bin/groundcrew "$@" </dev/null >"$dir/stdout" 2>"$dir/stderr" || code=$?
+  else
+    : >"$dir/stderr" # tee ends
+    : >"$dir/stdout"
+    code=130
+  fi
+  wait "$tee_pid" || true
+  wait "$lines_pid" || true
+  wait "$count_pid" || true
+  # The program tells which lines it did not write.
+  for n in $(cat "$dir/count") $(sed -n -e 's/^groundcrew: the output starts after line \([0-9]*\)\.$/\1/p' \
+    -e 's/^\[\.\.\. \([0-9]*\) lines are not shown \.\.\.\]$/\1/p' "$dir/copy"); do
+    seen=$((seen + n))
+  done
+}
+
+# state_soon prints the state line of the task $1. It waits at most two minutes
+# for the broker.
+state_soon() {
+  tries=0
+  while [ "$interrupted" = 0 ] && [ "$tries" -lt 60 ]; do
+    if state="$(in_broker /usr/local/bin/groundcrew status "$1" </dev/null 2>/dev/null)"; then
+      printf '%s\n' "$state" | head -n 1
+      return 0
+    fi
+    tries=$((tries + 1))
+    sleep 2
+  done
+  return 1
+}
+
+# follow_program is run_program for a command that shows a task until its end.
+# After Ctrl-C it tells the person that the task continues. The program prints
+# "task <id>" on stderr when the task started. An update replaces the broker
+# container, and the program ends with it (exit code 137). The task continues,
+# so the display continues too.
+follow_program() {
+  check_broker
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/groundcrew.XXXXXX" 2>/dev/null)" || run_program "$@"
+  if ! mkfifo "$dir/stderr" "$dir/stdout" "$dir/lines" 2>/dev/null; then
+    rm -rf "$dir"
+    run_program "$@"
+  fi
+  interrupted=0
+  trap 'interrupted=1' INT
+  seen=0
+  task=""
+  if [ "$1" = follow ]; then
+    task="${2:-}"
+    case "${3:-0}" in *[!0-9]*) ;; *) seen="${3:-0}" ;; esac
+  fi
+  show "$@"
+  [ -n "$task" ] || task="$(sed -n 's/^task \([A-Za-z0-9_-]\{1,64\}\)$/\1/p' "$dir/copy" | head -n 1)"
+  while [ "$interrupted$code" = 0137 ] && [ -n "$task" ]; do
+    if ! state="$(state_soon "$task")"; then
+      [ "$interrupted" = 1 ] || echo "Groundcrew does not answer. The task can still run. To see it again: groundcrew follow $task $seen" >&2
+      code=3
+      break
+    fi
+    case "$state" in "$task running "*) runs=1 ;; *) runs=0 ;; esac
+    [ "$runs" = 0 ] || note "Groundcrew started again. The task continues."
+    show follow "$task" "$seen"
+    # A program can end with the code 137 also.
+    [ "$runs" = 1 ] || break
+  done
+  rm -rf "$dir"
+  # A task can end with the code 130 also. Then this script got no Ctrl-C.
+  if [ "$interrupted" = 1 ] && [ -n "$task" ]; then
+    case "$code" in
+      130|3)
+        code=130
+        echo "The task continues. \"groundcrew status\" shows it, and \"groundcrew stop $task\" stops it." >&2 ;;
+    esac
+  fi
+  exit "$code"
+}
+
+# wrapper_help prints the part of the help that only this script knows.
+wrapper_help() {
+  cat >&2 <<'EOF'
+
+Only with the command on the Docker host:
+  groundcrew skill install | status | show
+                           the skill groundcrew for your coding agents
+  groundcrew run --no-repo
+                           run without the repository of your folder
+EOF
+  if is_release; then host_help; else repository_help; fi
+}
+
+person_git() { git -C "$start_dir" "$@" 2>/dev/null; }
+
+# github_name prints owner/name for the GitHub URL $1. It fails for each other
+# URL. It does not print the URL, which can have a password.
+github_name() {
+  case "$1" in
+    https://github.com/*) name="${1#https://github.com/}" ;;
+    https://*@github.com/*) name="${1#https://*@github.com/}" ;;
+    git@github.com:*) name="${1#git@github.com:}" ;;
+    ssh://git@github.com/*) name="${1#ssh://git@github.com/}" ;;
+    *) return 1 ;;
+  esac
+  name="${name%/}"
+  name="${name%.git}"
+  case "$name" in
+    *..*|*/*/*|*/|[!A-Za-z0-9]*|*[!A-Za-z0-9_./-]*) return 1 ;;
+    */*) printf '%s\n' "$name" ;;
+    *) return 1 ;;
+  esac
+}
+
+# find_repo sets $repo and $commit from the folder of the person. $repo is
+# empty when the task runs without a repository. $1 is 1 when the person gave a
+# ref: then the last commit of the folder is not used.
+find_repo() {
+  repo=""
+  commit=""
+  if [ "$(person_git rev-parse --is-inside-work-tree)" != true ]; then
+    note "this folder is not a git work tree. The task runs without a repository."
+    return 0
+  fi
+  if ! url="$(person_git remote get-url origin)"; then
+    note "this folder has no remote origin. The task runs without a repository."
+    return 0
+  fi
+  if ! repo="$(github_name "$url")"; then
+    repo=""
+    note "the remote origin is not on GitHub. The task runs without a repository."
+    return 0
+  fi
+  if [ "$1" = 0 ]; then
+    commit="$(person_git rev-parse --verify HEAD)" || commit=""
+    # The task clones origin. So a branch of a different remote does not count.
+    if [ -z "$commit" ] ||
+      [ -z "$(person_git for-each-ref --contains "$commit" refs/remotes/origin/)" ]; then
+      usage_error "The last commit of this folder is not on GitHub. Push it first: the sandbox gets the code from GitHub, not from this computer. (Use --no-repo to run without a repository.)"
+    fi
+  fi
+  [ -z "$(person_git status --porcelain)" ] ||
+    note "changes that are not committed are not in the sandbox."
+}
+
+# run_task reads the flags before the prompt, removes --no-repo and adds the
+# repository of the folder. The loop moves each argument to the end of the
+# list one time, so the sequence and the text of the arguments stay.
+run_task() {
+  look=1 # 1: look at the folder of the person for the repository
+  follows=1
+  has_repo=0
+  no_repo=0
+  has_ref=0
+  in_flags=1
+  is_value=0
+  left=$#
+  while [ "$left" -gt 0 ]; do
+    arg="$1"
+    shift
+    left=$((left - 1))
+    if [ "$is_value" = 1 ]; then
+      is_value=0
+    elif [ "$in_flags" = 1 ]; then
+      case "$arg" in
+        --no-repo|-no-repo) no_repo=1; continue ;;
+        --repo|-repo|--repo=*|-repo=*) has_repo=1 ;;
+        --ref|-ref|--ref=*|-ref=*) has_ref=1 ;;
+        # A continued task has its repository. The direct form has none.
+        --task|-task|--task=*|-task=*|--direct|-direct) look=0 ;;
+        -h|--help|-help) look=0 ;;
+        --no-follow|-no-follow|--no-follow=true|-no-follow=true) follows=0 ;;
+        --|-|[!-]*|"") in_flags=0 ;;
+      esac
+      case "$arg" in
+        --repo|-repo|--ref|-ref|--task|-task) is_value=1 ;;
+        --program|-program|--agent|-agent|--model|-model) is_value=1 ;;
+      esac
+    fi
+    set -- "$@" "$arg"
+  done
+  [ "$has_repo$no_repo" != 11 ] || usage_error "Use --repo or --no-repo, not the two."
+  if [ "$look$has_repo$no_repo" = 100 ]; then
+    find_repo "$has_ref"
+    if [ -n "$repo" ]; then
+      [ -z "$commit" ] || set -- --ref "$commit" "$@"
+      set -- --repo "$repo" "$@"
+    fi
+  fi
+  [ "$follows" = 0 ] || follow_program run "$@"
+  run_program run "$@"
+}
+
+install_skill() {
+  mkdir -p "$(dirname "$1")"
+  cp "$skill_file" "$1"
+  echo "The skill groundcrew is installed: $1"
+}
+
+skill_state() {
+  if [ ! -f "$1" ]; then
+    echo "not installed"
+  elif cmp -s "$skill_file" "$1"; then
+    echo "installed"
+  else
+    echo "old"
+  fi
+}
+
+skill() {
+  [ $# -eq 1 ] || set -- ""
+  case "$1" in
+    install)
+      install_skill "$claude_skill"
+      [ ! -d "$HOME/.codex" ] || install_skill "$codex_skill"
+      report_client
+      ;;
+    status)
+      echo "Claude Code: $(skill_state "$claude_skill")"
+      echo "Codex: $(skill_state "$codex_skill")"
+      ;;
+    show) cat "$skill_file" ;;
+    *) usage_error "usage: groundcrew skill install | status | show" ;;
+  esac
+}
+
+if [ -n "$container" ]; then
+  case "${1:-}" in
+    info | logs | platform | mac-join | wait)
+      check_broker
+      in_container "$@"
+      exit "$code" ;;
+  esac
+fi
+
+if is_release; then
+  case "${1:-}" in
+    install | update | open | info | logs | uninstall)
+      command="host_$1"
+      shift
+      "$command" "$@"
+      exit ;;
+    platform | mac-join | wait)
+      code=0
+      in_folder "$@" || code=$?
+      exit "$code" ;;
+    in-broker) # the command on the computer calls it in the one container
+      shift
+      check_broker
+      code=0
+      in_broker "$@" </dev/null || code=$?
+      exit "$code" ;;
+  esac
+else
+  case "${1:-}" in
+    install | update | platform | mac-join | wait | cli) exec sh scripts/onboard.sh "$@" ;;
+    open)
+      host_open
+      exit ;;
+    logs)
+      shift
+      repository_logs "$@"
+      exit ;;
+  esac
+fi
+
+case "${1:-}" in
+  run) shift; run_task "$@" ;;
+  follow)
+    case "${2:--}" in
+      -*) run_program "$@" ;;
+      *) follow_program "$@" ;;
+    esac ;;
+  skill) shift; skill "$@" ;;
+  ""|help|-h|--help)
+    code=0
+    (run_program "$@") || code=$?
+    wrapper_help
+    exit "$code"
+    ;;
+  *) run_program "$@" ;;
+esac

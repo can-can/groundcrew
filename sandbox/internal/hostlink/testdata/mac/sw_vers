@@ -1,0 +1,3 @@
+#!/bin/bash
+# A fake "sw_vers" for the tests of build-image.sh.
+echo "${FAKE_MACOS:-26.2}"

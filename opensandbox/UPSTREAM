@@ -1,0 +1,5 @@
+# The OpenSandbox source that our execd image is built from:
+# this commit of the upstream repository, plus the patches in patches/.
+# scripts/build-execd.sh builds the image from the two.
+URL=https://github.com/opensandbox-group/OpenSandbox
+COMMIT=0ffc3cf1b75b88027dd208582366944e7bb0dd2d

@@ -1,0 +1,70 @@
+{
+ "runs": [
+  {
+   "id": "run-1",
+   "key": {
+    "workspace_id": "ws-1",
+    "agent_id": "agent-1",
+    "kind": "issue",
+    "parent_id": "issue-1"
+   },
+   "sandbox": "sb-1",
+   "session": "s-1",
+   "program": "claude",
+   "started": "2026-12-26T08:00:00Z",
+   "agent_name": "Agent One",
+   "workdir": "/work/ws/a/b/workdir",
+   "linux": true,
+   "job_token_sha256": "189f40034be7a199f1fa9891668ee3ab6049f82d38c68be70f596eab2e1857b7",
+   "github_token_sha256": "cd0aa9856147b6c5b4ff2b7dfee5da20aa38253099ef1b4a64aced233c9afe29"
+  },
+  {
+   "id": "run-2",
+   "key": {
+    "workspace_id": "ws-1",
+    "agent_id": "agent-2",
+    "kind": "chat",
+    "parent_id": "chat-1"
+   },
+   "sandbox": "sb-2",
+   "session": "s-2",
+   "program": "agy",
+   "started": "2026-12-26T08:00:00Z",
+   "agent_name": "Agent Two",
+   "workdir": "/work/ws/a/c/workdir",
+   "no_macos": true,
+   "state": "away"
+  },
+  {
+   "id": "run-3",
+   "key": {
+    "workspace_id": "local",
+    "agent_id": "claude",
+    "kind": "task",
+    "parent_id": "a1b2c3"
+   },
+   "sandbox": "sb-3",
+   "session": "s-3",
+   "program": "codex",
+   "no_wait": true,
+   "started": "2026-12-26T08:00:00Z",
+   "workdir": "/work/ws/local/a1b2c3",
+   "no_macos": true,
+   "state": "gone",
+   "gone_at": "2026-12-26T08:00:00Z"
+  },
+  {
+   "id": "run-4",
+   "key": {
+    "workspace_id": "probe",
+    "agent_id": "probe",
+    "kind": "probe",
+    "parent_id": "agy"
+   },
+   "sandbox": "sb-4",
+   "session": "s-4",
+   "program": "agy",
+   "started": "2026-12-26T08:00:00Z"
+  }
+ ]
+}

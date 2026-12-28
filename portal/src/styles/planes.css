@@ -1,0 +1,42 @@
+/* The drawings of ui/planes.tsx, on the pages of the portal. */
+.planes {
+  .body {
+    fill: light-dark(#eef1ee, #d5dcd8);
+  }
+  .wing {
+    fill: light-dark(#d5dbd6, #aeb8b2);
+  }
+  .engine {
+    fill: light-dark(#8d9992, #6b7871);
+  }
+  .shade {
+    fill: #1c2a2329;
+  }
+  .glass {
+    fill: #173040;
+  }
+  .cast {
+    fill: var(--cast);
+  }
+  .dark {
+    fill: #1c2521;
+  }
+  .hi {
+    fill: var(--sun);
+  }
+  .rib {
+    fill: none;
+    stroke: #6b7871;
+    stroke-width: 1.8;
+  }
+  .stone {
+    fill: #dfe5e0;
+  }
+  .tail {
+    fill: var(--of);
+  }
+  .letter {
+    fill: #fff;
+    font: 800 16px var(--sans);
+  }
+}

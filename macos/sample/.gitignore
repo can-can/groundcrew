@@ -1,0 +1,4 @@
+# xcodegen makes the project; a build by hand can leave its output here.
+*.xcodeproj/
+build/
+DerivedData/

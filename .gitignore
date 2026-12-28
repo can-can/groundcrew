@@ -1,0 +1,13 @@
+.env
+.env.bak*
+secrets/
+*.local
+sandbox/bin/
+sandbox/pagecheck/shots/
+sandbox/internal/broker/page/dist/
+.groundcrew/
+# An installation from ready images, and what scripts/release.sh writes.
+images.env
+layers.txt
+release.env
+release/

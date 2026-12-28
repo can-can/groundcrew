@@ -1,0 +1,64 @@
+From 1eaf0e068b4ab757a2d8d69a6ebfa386b7800ef7 Mon Sep 17 00:00:00 2001
+From: Groundcrew <noreply@localhost>
+Date: Thu, 26 Nov 2026 23:54:38 -0800
+Subject: [PATCH 2/2] test(execd): cover stdin_close through POST /pty with a
+ command
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Groundcrew <noreply@localhost>
+---
+ .../execd/pkg/web/controller/pty_ws_test.go   | 41 +++++++++++++++++++
+ 1 file changed, 41 insertions(+)
+
+diff --git a/components/execd/pkg/web/controller/pty_ws_test.go b/components/execd/pkg/web/controller/pty_ws_test.go
+index 2a5395d38..902bf99b4 100644
+--- a/components/execd/pkg/web/controller/pty_ws_test.go
++++ b/components/execd/pkg/web/controller/pty_ws_test.go
+@@ -1056,3 +1056,44 @@ func TestWSViewerStdinCloseReadOnly(t *testing.T) {
+ 	f := ptyWaitFrame(t, viewer, "error", 5*time.Second)
+ 	require.Equal(t, model.WSErrCodeReadOnly, f.Code)
+ }
++
++// TestWSStdinCloseFrameWithCommand covers the broker path: POST /pty with a
++// command, attach with ?pty=0, write stdin, then send stdin_close.
++func TestWSStdinCloseFrameWithCommand(t *testing.T) {
++	requireBash(t)
++	srv := newPTYTestServer(t)
++	defer srv.Close()
++
++	resp, err := http.Post(srv.URL+"/pty", "application/json",
++		strings.NewReader(`{"command":"cat; echo done:$?"}`))
++	require.NoError(t, err)
++	defer resp.Body.Close()
++	require.Equal(t, http.StatusCreated, resp.StatusCode)
++	var r model.CreatePTYSessionResponse
++	require.NoError(t, json.NewDecoder(resp.Body).Decode(&r))
++
++	conn := wsDialPTY(t, srv.URL, "/pty/"+r.SessionID+"/ws", "pty=0")
++	f := ptyWaitFrame(t, conn, "connected", 10*time.Second)
++	require.Equal(t, "pipe", f.Mode)
++
++	ptyWriteStdin(t, conn, "hello\n")
++	require.NoError(t, conn.WriteJSON(model.ClientFrame{Type: "stdin_close"}))
++
++	var out strings.Builder
++	var exit *model.ServerFrame
++	deadline := time.Now().Add(10 * time.Second)
++	for exit == nil && time.Now().Before(deadline) {
++		fr, rerr := ptyReadFrame(conn, time.Until(deadline))
++		require.NoError(t, rerr)
++		switch fr.Type {
++		case "stdout", "replay":
++			out.WriteString(fr.Data)
++		case "exit":
++			exit = &fr
++		}
++	}
++	require.NotNil(t, exit, "no exit frame")
++	require.Equal(t, "hello\ndone:0\n", out.String())
++	require.NotNil(t, exit.ExitCode)
++	require.Equal(t, 0, *exit.ExitCode)
++}
+-- 
+2.50.1 (Apple Git-155)
+

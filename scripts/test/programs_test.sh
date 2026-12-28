@@ -1,0 +1,156 @@
+#!/bin/sh
+#
+# programs_test.sh: tests scripts/programs.sh with a fake curl. Run it in a
+# container, from the repository root:
+#
+#   docker run --rm --network none -v "$PWD":/gc:ro alpine:3 sh /gc/scripts/test/programs_test.sh
+set -u
+src="$(cd "$(dirname "$0")/../.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/bin" "$tmp/net"
+export FAKE="$tmp/net" PATH="$tmp/bin:$PATH"
+
+# The fake curl gives the files of $FAKE. The file NAME.cut: the first call gives
+# only so many bytes. With -C it continues, as the real curl.
+cat > "$tmp/bin/curl" <<'END'
+#!/bin/sh
+echo "$*" >> "$FAKE/log"
+to="" more=0
+while [ $# -gt 1 ]; do
+  case "$1" in -o) to="$2"; shift ;; -C) more=1; shift ;; esac
+  shift
+done
+name="${1##*/}"
+[ -f "$FAKE/$name" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+have=0
+[ "$more" = 0 ] || [ ! -f "$to" ] || have=$(wc -c < "$to")
+[ "$have" != 0 ] || : > "$to"
+if [ -f "$FAKE/$name.cut" ]; then
+  head -c "$(cat "$FAKE/$name.cut")" "$FAKE/$name" > "$to"
+  rm "$FAKE/$name.cut"
+  echo "curl: (56) Connection reset by peer" >&2
+  exit 56
+fi
+tail -c +$((have + 1)) "$FAKE/$name" >> "$to"
+END
+printf '#!/bin/sh\n' > "$tmp/bin/sleep"
+chmod +x "$tmp/bin/curl" "$tmp/bin/sleep"
+
+fails=0 cases=0
+fail() { echo "FAIL: $case_name: $*"; fails=$((fails + 1)); }
+eq() { [ "$1" = "$2" ] || fail "$3: got \"$1\", want \"$2\""; }
+
+# new_case makes a copy of the script with a small table: one, two (packed) and
+# three (a program with no pack).
+new_case() {
+  case_name="$1"
+  cases=$((cases + 1))
+  dir="$tmp/case$cases" out="$tmp/case$cases/out"
+  mkdir -p "$dir/scripts"
+  cp "$src/scripts/programs.sh" "$dir/scripts/" 2>/dev/null
+  rm -f "${FAKE:?}"/*
+  for n in one two; do
+    mkdir -p "$tmp/pack/package"
+    printf '#!/bin/sh\necho %s 1.0\n' "$n" > "$tmp/pack/package/$n"
+    tar -czf "$FAKE/$n.tgz" -C "$tmp/pack" "package/$n"
+  done
+  printf '#!/bin/sh\necho three 1.0\n' > "$FAKE/three"
+  {
+    echo "# name arch bytes checksum member address"
+    echo "one amd64 $(wc -c < "$FAKE/one.tgz") $(sha512sum "$FAKE/one.tgz" | cut -d ' ' -f 1) package/one https://a.example/one.tgz"
+    echo "two amd64 $(wc -c < "$FAKE/two.tgz") $(sha512sum "$FAKE/two.tgz" | cut -d ' ' -f 1) package/two https://a.example/two.tgz"
+    echo "three amd64 $(wc -c < "$FAKE/three") $(sha256sum "$FAKE/three" | cut -d ' ' -f 1) - https://a.example/three"
+    echo "one arm64 5 $(printf %0128d 0) package/one https://a.example/other.tgz"
+  } > "$dir/scripts/programs.txt"
+}
+run() { said="$(sh "$dir/scripts/programs.sh" "$@" 2>"$dir/err")"; code=$?; }
+works() { eq "$("$out/usr/local/bin/$1" 2>&1)" "$1 1.0" "the program $1"; }
+
+new_case "all programs"
+run "$out" amd64
+eq "$code" 0 "exit code"
+eq "$said" "one ok
+two ok
+three ok" "the output"
+works one; works two; works three
+eq "$(stat -c %a "$out/usr/local/bin/three")" 755 "the mode"
+[ ! -e "$out/.downloads" ] || fail "the downloads stay: $(ls "$out/.downloads")"
+
+new_case "a second run downloads nothing"
+run "$out" amd64
+: > "$FAKE/log"
+run "$out" amd64
+eq "$code" 0 "exit code"
+eq "$(cat "$FAKE/log")" "" "the calls"
+
+new_case "only some programs"
+run "$out" amd64 three
+eq "$said" "three ok" "the output"
+[ ! -e "$out/usr/local/bin/one" ] || fail "one is there"
+
+new_case "a wrong checksum"
+echo x >> "$FAKE/two.tgz"
+run "$out" amd64
+eq "$code" 1 "exit code"
+eq "$said" "one ok
+two failed: the checksum of the download is wrong
+three ok" "the output"
+[ ! -e "$out/usr/local/bin/two" ] || fail "a program with a wrong checksum is there"
+[ ! -e "$out/.downloads/two" ] || fail "the bad download stays"
+
+new_case "an address that is gone does not stop the others"
+rm "$FAKE/one.tgz"
+run "$out" amd64
+eq "$code" 1 "exit code"
+eq "$said" "one failed: curl: (22) The requested URL returned error: 404
+two ok
+three ok" "the output"
+eq "$(grep -c one.tgz "$FAKE/log")" 1 "the number of calls"
+
+new_case "a download that stops continues"
+echo 20 > "$FAKE/one.tgz.cut"
+run "$out" amd64 one
+eq "$said" "one ok" "the output"
+works one
+eq "$(grep -c one.tgz "$FAKE/log")" 2 "the number of calls"
+
+new_case "a download of an earlier run continues"
+mkdir -p "$out/.downloads"
+head -c 30 "$FAKE/one.tgz" > "$out/.downloads/one"
+run "$out" amd64 one
+eq "$said" "one ok" "the output"
+works one
+
+new_case "a complete download of an earlier run"
+mkdir -p "$out/.downloads"
+cp "$FAKE/one.tgz" "$out/.downloads/one"
+run "$out" amd64 one
+eq "$said" "one ok" "the output"
+eq "$(cat "$FAKE/log" 2>/dev/null)" "" "the calls"
+
+new_case "the sizes and the names"
+run --sizes amd64
+eq "$said" "$(($(wc -c < "$FAKE/one.tgz") + $(wc -c < "$FAKE/two.tgz") + $(wc -c < "$FAKE/three")))" "the sizes"
+run --list
+eq "$said" "one
+two
+three" "the names"
+
+new_case "a processor that is not in the table"
+run "$out" riscv64
+eq "$code" 2 "exit code"
+eq "$(cat "$dir/err")" "programs: no programs for the processor riscv64" "the text"
+
+# The real table: each program for the two processors, with a full checksum.
+case_name="the table of the repository"
+cases=$((cases + 1))
+for arch in amd64 arm64; do
+  for n in claude agy grok; do
+    awk -v n="$n" -v a="$arch" '$1 == n && $2 == a && $3 > 1000000 && ($4 ~ /^[0-9a-f]+$/) && (length($4) == 64 || length($4) == 128) && $6 ~ /^https:/ { ok = 1 } END { exit !ok }' \
+      "$src/scripts/programs.txt" || fail "no good line for $n $arch"
+  done
+done
+
+echo "$cases cases, $fails failures"
+[ "$fails" = 0 ]
