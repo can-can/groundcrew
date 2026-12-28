@@ -57,6 +57,8 @@ engines.
 ### Install from this repository
 
 ```sh
+git clone https://github.com/can-can/groundcrew.git
+cd groundcrew
 sh scripts/onboard.sh install
 ```
 
