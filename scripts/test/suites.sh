@@ -31,8 +31,10 @@ page_image="mcr.microsoft.com/playwright:v$playwright-noble"
 # machine can run the same script.
 label="gc-tests-${GC_JOB_ID:-$$}"
 
-in_go() { docker run --init --rm --name "$label-go" -v "$repo":/r -w /r/sandbox -v gc-gomod:/go/pkg/mod -v gc-gocache:/root/.cache/go-build "$go_image" "$@"; }
-in_mesh() { docker run --init --rm --name "$label-go" -v "$repo":/r -w /r/sandbox/meshhost -v gc-gomod:/go/pkg/mod -v gc-gocache127:/root/.cache/go-build "$mesh_image" "$@"; }
+# On Linux the files are not of root, the user in the container. Then git gives go no
+# information about the commit, and "go list" fails without this flag.
+in_go() { docker run --init --rm --name "$label-go" -e GOFLAGS=-buildvcs=false -v "$repo":/r -w /r/sandbox -v gc-gomod:/go/pkg/mod -v gc-gocache:/root/.cache/go-build "$go_image" "$@"; }
+in_mesh() { docker run --init --rm --name "$label-go" -e GOFLAGS=-buildvcs=false -v "$repo":/r -w /r/sandbox/meshhost -v gc-gomod:/go/pkg/mod -v gc-gocache127:/root/.cache/go-build "$mesh_image" "$@"; }
 
 # part NAME COMMAND...: runs one part of a suite, with its own log.
 part() {
