@@ -36,7 +36,7 @@ if [ -f "$f/real_images" ]; then
     "create groundcrew-multica-adapter:dev") echo ad1; exit ;;
     "create "*) mkdir -p "$f/new"; echo new1; exit ;;
     "cp old1:/usr/local/bin/"*) cp "$f/programs/${2##*/}" "$3"; exit ;;
-    "cp "*" new1:/usr/local/bin/") cp -R "$2" "$f/new/"; exit ;;
+    "cp "*" new1:/usr/local/") cp -R "${2%.}bin/." "$f/new/"; exit ;;
     # The image of the service with tasks inside: agent_files gets the parts that come
     # from the image of the adapter. agent_commit_fails: Docker cannot make it.
     "cp ad1:"*" -") echo "tar of ${2#ad1:}"; exit ;;

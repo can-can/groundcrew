@@ -231,9 +231,9 @@ get_images() {
 # ---- The sandbox image ----
 
 # program_sum prints the checksum of the program $1 in programs.txt.
-program_sum() { awk -v n="$1" -v a="$(engine_arch)" '$1 == n && $2 == a { print $4 }' scripts/programs.txt; }
+program_sum() { sh scripts/programs.sh --rows "$(engine_arch)" | awk -v n="$1" '$1 == n { print $4 }'; }
 
-program_title() { case "$1" in claude) echo "Claude Code" ;; agy) echo Antigravity ;; grok) echo Grok ;; *) echo "$1" ;; esac; }
+program_title() { case "$1" in claude) echo "Claude Code" ;; codex) echo Codex ;; agy) echo Antigravity ;; grok) echo Grok ;; *) echo "$1" ;; esac; }
 
 # read_sandbox sets $key for this version, and $number, $id and $late from the file
 # sandbox. For a different version, these are 0 and empty.
@@ -309,12 +309,19 @@ get_sandbox() {
   echo "The programs go into the sandbox."
   if [ -n "$same" ]; then
     c="$(docker create "$sandbox_image")"
-    for name in $same; do docker cp "$c:/usr/local/bin/$name" "$state_dir/programs/usr/local/bin/$name" >/dev/null; done
+    for name in $same; do
+      docker cp "$c:/usr/local/bin/$name" "$state_dir/programs/usr/local/bin/$name" >/dev/null
+      # The name of a program with a folder is a link to it.
+      [ ! -L "$state_dir/programs/usr/local/bin/$name" ] || {
+        mkdir -p "$state_dir/programs/usr/local/lib"
+        docker cp "$c:/usr/local/lib/$name" "$state_dir/programs/usr/local/lib/" >/dev/null
+      }
+    done
     docker rm -f "$c" >/dev/null
   fi
   # "docker cp" makes root the owner of the files.
   c="$(docker create "$GC_IMAGE_SANDBOX")"
-  docker cp "$state_dir/programs/usr/local/bin/." "$c:/usr/local/bin/" >/dev/null
+  docker cp "$state_dir/programs/usr/local/." "$c:/usr/local/" >/dev/null
   docker commit -c "LABEL groundcrew.programs=\"${labels# }\"" "$c" "$sandbox_image" >/dev/null
   docker rm -f "$c" >/dev/null
   rm -rf "$state_dir/programs/usr"

@@ -1,18 +1,27 @@
-# The agent programs of other companies in the sandbox. Their licenses do not let
-# us give copies to others, so each installation gets them from the official
-# address (scripts/programs.sh).
+# The agent programs in the sandbox. Each installation gets them from the official
+# address of the maker (scripts/programs.sh): the licenses of most of them do not let us
+# give copies to others.
+#
+# The address is fixed here, with VERSION in the place of the version. The list of newer
+# versions (docs/updates.md) has no address, so it cannot send an installation to a
+# different file.
 #
 # To take a new version, change its two lines. The checksum is a SHA-256 or a
 # SHA-512:
-#   claude  the field dist.integrity of the npm package for the processor, as hex
-#   agy     the release manifest of Google (SHA-512):
+#   claude, codex  the field dist.integrity of the npm package for the processor, as hex
+#   agy     the release manifest of Google (SHA-512). Its version has the build number:
 #           antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_<arch>.json
 #   grok    xAI gives none. Take it from the file, and write the date here: 2026-12-19
 #
-# name arch bytes checksum file-in-the-download (-: it is the program) address
-claude amd64 165696364 f9ed3414ca370ccfc92c40fbc54761b13ec318a8331ae0ae150e13b11c5bd0ea88d982542a3dade93e315259f95809b72c46fd10c5ce182800da18947e1303cd package/claude https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.354.tgz
-claude arm64 170237569 ecdba19ada6c2f2fc0e12020ecc5354ad3cc4a39eedb4031d6d077636d9ad6b8a7651f5b876c65e7c7aaa2d53c865b5b72b41fae1bc791e51ad2d7cf9744cbe0 package/claude https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.354.tgz
-agy amd64 130971707 30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0 antigravity https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz
-agy arm64 120072918 285b61051acd1d6ff45caf837e7ec8c967fd19ebaae3f9f497f1e1518d90c7eed0cff59a5d210d59f52488655868e405f4fef4cd3d9c9908cd7288edf75cd474 antigravity https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-arm/cli_linux_arm64.tar.gz
-grok amd64 217900104 96b7d436d7405eb8b4da5ad5fd9f97c900b8d63175682aa41db119a5ec1c29c0 - https://x.ai/cli/grok-1.0.116-linux-x86_64
-grok arm64 186134128 a6ca2d0d93579b4f035037e791e0c2079929a4c905ce61a6fe037ce82636f07c - https://x.ai/cli/grok-1.0.116-linux-aarch64
+# The file in the download is "-" when the download is the program. With "FOLDER//FILE",
+# the program needs all files of FOLDER.
+#
+# name arch version bytes checksum file-in-the-download address
+claude amd64 2.1.354 165696364 f9ed3414ca370ccfc92c40fbc54761b13ec318a8331ae0ae150e13b11c5bd0ea88d982542a3dade93e315259f95809b72c46fd10c5ce182800da18947e1303cd package/claude https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-VERSION.tgz
+claude arm64 2.1.354 170237569 ecdba19ada6c2f2fc0e12020ecc5354ad3cc4a39eedb4031d6d077636d9ad6b8a7651f5b876c65e7c7aaa2d53c865b5b72b41fae1bc791e51ad2d7cf9744cbe0 package/claude https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-VERSION.tgz
+codex amd64 0.179.0 161972582 e3edec707b872f22e4c2f7ae20489f4ef05e349abe3fae98d52fdefdbe83849d3b7a0a1bb34ca37cba83b7878b82b287a868e364e6463c2ec3e84c6519604ca8 package/vendor/x86_64-unknown-linux-musl//bin/codex https://registry.npmjs.org/@openai/codex/-/codex-VERSION-linux-x64.tgz
+codex arm64 0.179.0 164365594 942f2bbbbf41aac338e4c812e460fba1160ab9c469ecaacaad23e493d58c79c3993c9d8cf4741cfd10079fb92e8ef7af4b9503406d5df9e04013102f2fd8d3ce package/vendor/aarch64-unknown-linux-musl//bin/codex https://registry.npmjs.org/@openai/codex/-/codex-VERSION-linux-arm64.tgz
+agy amd64 1.6.1-5833254750781440 130971707 30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0 antigravity https://storage.googleapis.com/antigravity-public/antigravity-cli/VERSION/linux-x64/cli_linux_x64.tar.gz
+agy arm64 1.6.1-5833254750781440 120072918 285b61051acd1d6ff45caf837e7ec8c967fd19ebaae3f9f497f1e1518d90c7eed0cff59a5d210d59f52488655868e405f4fef4cd3d9c9908cd7288edf75cd474 antigravity https://storage.googleapis.com/antigravity-public/antigravity-cli/VERSION/linux-arm/cli_linux_arm64.tar.gz
+grok amd64 1.0.116 217900104 96b7d436d7405eb8b4da5ad5fd9f97c900b8d63175682aa41db119a5ec1c29c0 - https://x.ai/cli/grok-VERSION-linux-x86_64
+grok arm64 1.0.116 186134128 a6ca2d0d93579b4f035037e791e0c2079929a4c905ce61a6fe037ce82636f07c - https://x.ai/cli/grok-VERSION-linux-aarch64

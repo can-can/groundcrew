@@ -84,6 +84,7 @@ END
 case "$1" in
   --sizes) echo 300; exit ;;
   --list) echo claude; echo agy; echo grok; exit ;;
+  --rows) awk -v a="$2" '$2 == a { print $1, "1.0", $3, $4 }' "$(dirname "$0")/programs.txt"; exit ;;
 esac
 folder="$1"; shift 2
 echo "programs $*" >> "$FAKE_DOCKER/log"
