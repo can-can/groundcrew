@@ -115,14 +115,17 @@ func TestRunListNextBrokerKnowsTheRun(t *testing.T) {
 		t.Fatalf("attach: %+v %v %v", run, ok, err)
 	}
 	g, err := m.Jobs.GrantOf(f.jobTok)
-	if err != nil || g.Key != testKey || g.Workdir != f.workdir() || g.GHToken != "gh-tok" || g.AgentName != "My Agent" || g.NoMacOS {
+	if err != nil || g.Key != testKey || g.Workdir != f.workdir() || g.GHToken != "" || g.AgentName != "My Agent" || g.NoMacOS {
 		t.Fatalf("job token: %+v %v", g, err)
 	}
 	if _, err := m.Jobs.GrantOf(tokenHash(f.jobTok)); err == nil {
 		t.Fatal("the hash in the list is a token")
 	}
-	if g := m.GitHub.grants[tokenHash(f.ghTok)]; g.token != "gh-tok" {
-		t.Fatalf("GitHub token: %+v", g)
+	if v := m.GHTokenFor(g.Key, g.AgentName, "o/r"); v != "gh-tok" {
+		t.Fatalf("the token for a job: %q", v)
+	}
+	if c, err := m.GitHub.grants[tokenHash(f.ghTok)].from.Pick(context.Background(), "o/r"); err != nil || c.Token != "gh-tok" {
+		t.Fatalf("GitHub token: %+v %v", c, err)
 	}
 	// The sandbox trusts the CA of the new proxy.
 	last := f.fs.uploads[len(f.fs.uploads)-1]

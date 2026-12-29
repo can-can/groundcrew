@@ -154,7 +154,7 @@ func TestCodexRefreshURLOff(t *testing.T) {
 		t.Fatalf("env file:\n%s", env)
 	}
 	// Other programs do not get it.
-	other, err := m.envFileFor(wire.RunRequest{}, wire.ProgramGrok)
+	other, err := m.envFileFor(context.Background(), wire.RunRequest{}, wire.ProgramGrok)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -119,15 +119,13 @@ func (s *JobService) save() {
 // load makes the jobRun of a saved job. The tokens are read again.
 func (s *JobService) load(sj savedJob) (*jobRun, error) {
 	g := JobGrant{Key: sj.Key, Workdir: sj.Workdir, UID: sj.UID, GID: sj.GID, AgentName: sj.AgentName}
-	if s.GHToken != nil && sj.Spec.Repo != "" {
-		g.GHToken = s.GHToken(sj.Key, sj.AgentName)
-	}
 	jr := &jobRun{
 		job: sj.Job, spec: sj.Spec, grant: g, owner: sj.Key.ID(), doneCh: make(chan struct{}), slot: sj.Slot, attempt: max(sj.Attempt, 1),
 		buildKey: key.BuildVM(),
 		dir:      sj.Job.Dir,
 		workRoot: s.WorkRoot,
 		only:     sj.OnlyMac,
+		askToken: true,
 	}
 	if !jobIDRe.MatchString(sj.Job.ID) || jr.dir != filepath.Join(sj.Workdir, jobsDirName, sj.Job.ID) {
 		return nil, errors.New("the saved job has a bad ID or folder")

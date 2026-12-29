@@ -28,7 +28,7 @@ const (
 	// answer, or an answer with a different status.
 	ghCheckKeepNoNet = time.Minute
 	ghCheckTimeout   = 10 * time.Second
-	ghCheckMax       = 8 // results that are kept
+	ghCheckMax       = 64 // results that are kept
 	// ghNoAnswer is the detail of a good token when the last check got no
 	// answer about it.
 	ghNoAnswer = "The last check of the token did not get a result from GitHub."

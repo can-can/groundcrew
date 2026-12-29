@@ -1,6 +1,8 @@
 package broker
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,8 +11,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"maps"
 	"math/big"
@@ -18,7 +23,9 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -71,8 +78,19 @@ type GitHubProxy struct {
 }
 
 type ghGrant struct {
-	key   key.Key
-	token string
+	key  key.Key
+	from codeSource
+	// repo is the repository of the last request that named one. A request that
+	// names none (GraphQL often has only the ID of a pull request) is about it.
+	repo string
+}
+
+// codeSource gives the account for a request of one run.
+type codeSource interface {
+	Pick(ctx context.Context, repo string) (CodeChoice, error)
+	// Pushed and Refused tell the answer of GitHub to the first request of a push.
+	Pushed(repo string)
+	Refused(repo string)
 }
 
 // NewGitHubProxy makes a proxy with the CA (certificate and key) of the secret
@@ -163,20 +181,21 @@ func (p *GitHubProxy) useCA(text []byte) error {
 // CAPEM is the CA certificate that a sandbox must trust for gh and git.
 func (p *GitHubProxy) CAPEM() []byte { return p.caPEM }
 
-// Grant gives a proxy token for one run. Requests with it get token.
-func (p *GitHubProxy) Grant(k key.Key, token string) string {
+// Grant gives a proxy token for one run. Requests with it get the account of from.
+// repo is the repository of the run ("": not known).
+func (p *GitHubProxy) Grant(k key.Key, from codeSource, repo string) string {
 	tok := randomID() + randomID()
 	p.mu.Lock()
-	p.grants[tokenHash(tok)] = ghGrant{key: k, token: token}
+	p.grants[tokenHash(tok)] = ghGrant{key: k, from: from, repo: repo}
 	p.mu.Unlock()
 	return tok
 }
 
 // Regrant makes the proxy token with the tokenHash hash valid again after a
 // broker start.
-func (p *GitHubProxy) Regrant(hash string, k key.Key, token string) {
+func (p *GitHubProxy) Regrant(hash string, k key.Key, from codeSource) {
 	p.mu.Lock()
-	p.grants[hash] = ghGrant{key: k, token: token}
+	p.grants[hash] = ghGrant{key: k, from: from}
 	p.mu.Unlock()
 }
 
@@ -197,19 +216,43 @@ func (p *GitHubProxy) grant(hash string) (ghGrant, bool) {
 	return g, ok
 }
 
-// proxyPassword is the password of the Proxy-Authorization header (Basic).
-func proxyPassword(r *http.Request) string {
+// repoOf gives the repository of a request: repo when the request names one, else
+// hint, else the last one of the run.
+func (p *GitHubProxy) repoOf(hash, repo, hint string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	g, ok := p.grants[hash]
+	switch {
+	case repo == "" && hint != "":
+		repo = hint
+	case repo == "":
+		return g.repo
+	}
+	if ok {
+		g.repo = repo
+		p.grants[hash] = g
+	}
+	return repo
+}
+
+// proxyAuth gives the user and the password of the Proxy-Authorization header
+// (Basic). The password is the proxy token. The user can be the repository of the
+// folder where gh runs (owner/name); the wrapper of gh in the sandbox puts it there.
+func proxyAuth(r *http.Request) (hint, pass string) {
 	const pre = "Basic "
 	h := r.Header.Get("Proxy-Authorization")
 	if !strings.HasPrefix(h, pre) {
-		return ""
+		return "", ""
 	}
 	b, err := base64.StdEncoding.DecodeString(h[len(pre):])
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	_, pass, _ := strings.Cut(string(b), ":")
-	return pass
+	user, pass, _ := strings.Cut(string(b), ":")
+	if !ghRepoName.MatchString(user) {
+		user = ""
+	}
+	return user, pass
 }
 
 // ServeHTTP answers a CONNECT request of gh or git in a sandbox.
@@ -218,7 +261,8 @@ func (p *GitHubProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the GitHub proxy accepts CONNECT only", http.StatusMethodNotAllowed)
 		return
 	}
-	hash := tokenHash(proxyPassword(r))
+	hint, pass := proxyAuth(r)
+	hash := tokenHash(pass)
 	g, ok := p.grant(hash)
 	if !ok {
 		w.Header().Set("Proxy-Authenticate", `Basic realm="sandbox-broker"`)
@@ -236,7 +280,7 @@ func (p *GitHubProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "proxy not available on this connection", http.StatusInternalServerError)
 		return
 	}
-	srv := &http.Server{Handler: p.forward(host, hash), ReadHeaderTimeout: 30 * time.Second}
+	srv := &http.Server{Handler: p.forward(host, hash, hint), ReadHeaderTimeout: 30 * time.Second}
 	srv.ConnState = func(_ net.Conn, s http.ConnState) {
 		if s == http.StateClosed {
 			p.tunnel(srv, false)
@@ -296,7 +340,7 @@ func (p *GitHubProxy) Shutdown(ctx context.Context) {
 
 // forward sends the requests of one tunnel to host on GitHub. The tunnel can stay open
 // after the end of its run, so each request must have a proxy token that is good now.
-func (p *GitHubProxy) forward(host, hash string) http.Handler {
+func (p *GitHubProxy) forward(host, hash, hint string) http.Handler {
 	up := p.Upstream
 	if up == nil {
 		up = &http.Transport{ForceAttemptHTTP2: true, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 2 * time.Minute}
@@ -308,13 +352,79 @@ func (p *GitHubProxy) forward(host, hash string) http.Handler {
 			http.Error(w, "proxy token not valid (the run ended)", http.StatusForbidden)
 			return
 		}
-		forwardTo(up, host, g).ServeHTTP(w, r)
+		if !slices.Contains(ghTokenHosts, host) {
+			forwardTo(up, host, g, "", "").ServeHTTP(w, r)
+			return
+		}
+		repo := p.repoOf(hash, requestRepo(host, r), hint)
+		c, err := g.from.Pick(r.Context(), repo)
+		if err != nil {
+			log.Printf("ghproxy: key=%s %s %s%s: %v", g.key.ID(), r.Method, host, safetext.Cut(r.URL.Path, 120), err)
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprintf(w, codeGoneMsg, cmp.Or(repo, host))
+			return
+		}
+		forwardTo(up, host, g, c.Token, repo).ServeHTTP(w, r)
 	})
 }
 
-// forwardTo sends one request with the token of g to host.
-func forwardTo(up http.RoundTripper, host string, g ghGrant) http.Handler {
-	withToken := slices.Contains(ghTokenHosts, host)
+// repoInQuery finds the repository in the text of a GraphQL request.
+var repoInQuery = regexp.MustCompile(`\brepository\s*\(\s*owner\s*:\s*"([^"]+)"\s*,\s*name\s*:\s*"([^"]+)"`)
+
+// graphQLMax is the most of a GraphQL request that the proxy reads for the name.
+const graphQLMax = 1 << 20
+
+// requestRepo gives the repository that a request names (owner/name), or "".
+func requestRepo(host string, r *http.Request) string {
+	good := func(owner, name string) string {
+		if n := owner + "/" + strings.TrimSuffix(name, ".git"); ghRepoName.MatchString(n) {
+			return n
+		}
+		return ""
+	}
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	switch {
+	case host == "github.com":
+		// The paths of git: /owner/name.git/info/refs, /owner/name.git/git-upload-pack.
+		if len(parts) >= 3 && (parts[2] == "info" || strings.HasPrefix(parts[2], "git-")) {
+			return good(parts[0], parts[1])
+		}
+		return ""
+	case len(parts) >= 3 && parts[0] == "repos":
+		return good(parts[1], parts[2])
+	case r.Method != http.MethodPost || r.URL.Path != "/graphql" || r.Body == nil:
+		return ""
+	}
+	b, err := io.ReadAll(io.LimitReader(r.Body, graphQLMax))
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(b), r.Body), r.Body}
+	if err != nil {
+		return ""
+	}
+	var in struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	if json.Unmarshal(b, &in) != nil {
+		return ""
+	}
+	owner, _ := in.Variables["owner"].(string)
+	for _, n := range []string{"name", "repo"} {
+		if name, _ := in.Variables[n].(string); owner != "" && name != "" {
+			return good(owner, name)
+		}
+	}
+	if m := repoInQuery.FindStringSubmatch(in.Query); m != nil {
+		return good(m[1], m[2])
+	}
+	return ""
+}
+
+// forwardTo sends one request of the run of g to host, with token ("": none).
+func forwardTo(up http.RoundTripper, host string, g ghGrant, token, repo string) http.Handler {
 	return &httputil.ReverseProxy{
 		Transport:     up,
 		FlushInterval: -1, // git and log downloads are streams
@@ -323,19 +433,24 @@ func forwardTo(up http.RoundTripper, host string, g ghGrant) http.Handler {
 			pr.Out.URL.Host = host
 			pr.Out.Host = host
 			pr.Out.Header.Del("Proxy-Authorization")
-			if !withToken {
+			if !slices.Contains(ghTokenHosts, host) {
 				return
 			}
 			// The header from the sandbox has the placeholder; it never goes on.
-			if host == "github.com" {
-				pr.Out.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+g.token)))
+			if token == "" {
+				pr.Out.Header.Del("Authorization")
+			} else if host == "github.com" {
+				pr.Out.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)))
 			} else {
-				pr.Out.Header.Set("Authorization", "Bearer "+g.token)
+				pr.Out.Header.Set("Authorization", "Bearer "+token)
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			// The path only: a query can have a signed download address.
 			log.Printf("ghproxy: key=%s %s %s%s status=%d", g.key.ID(), resp.Request.Method, host, safetext.Cut(resp.Request.URL.Path, 120), resp.StatusCode)
+			if host == "github.com" && repo != "" && strings.HasSuffix(resp.Request.URL.Path, "/info/refs") {
+				answerOfGit(resp, g.from, repo)
+			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -343,6 +458,39 @@ func forwardTo(up http.RoundTripper, host string, g ghGrant) http.Handler {
 			http.Error(w, "the GitHub proxy cannot reach "+host, http.StatusBadGateway)
 		},
 	}
+}
+
+// answerOfGit looks at the answer of GitHub to the first request of a push or a fetch.
+// When GitHub refuses it, git shows the text of the broker: it tells the agent and the
+// owner what to do.
+func answerOfGit(resp *http.Response, from codeSource, repo string) {
+	push := resp.Request.URL.Query().Get("service") == "git-receive-pack"
+	text := ""
+	switch s := resp.StatusCode; {
+	case s == http.StatusOK && push:
+		from.Pushed(repo)
+	case s == http.StatusUnauthorized:
+		// With 401, git asks for a password and shows no text.
+		text = fmt.Sprintf(codeGoneMsg, repo)
+	case push && (s == http.StatusForbidden || s == http.StatusNotFound):
+		text = fmt.Sprintf(codeAccessMsg, repo)
+	}
+	if text == "" {
+		return
+	}
+	if push {
+		from.Refused(repo)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		resp.StatusCode, resp.Status = http.StatusForbidden, ""
+		resp.Header.Del("WWW-Authenticate")
+	}
+	resp.Body = io.NopCloser(strings.NewReader(text))
+	resp.ContentLength = int64(len(text))
+	resp.Header.Set("Content-Length", strconv.Itoa(len(text)))
+	resp.Header.Del("Content-Encoding")
+	resp.Header.Set("Content-Type", "text/plain; charset=utf-8")
 }
 
 // leaf gives the certificate of host, signed by the CA.

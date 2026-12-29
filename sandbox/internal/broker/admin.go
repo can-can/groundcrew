@@ -238,13 +238,15 @@ type AudioView struct {
 
 // AdminState is all data of the page.
 type AdminState struct {
-	Now       time.Time     `json:"now"`
-	Started   time.Time     `json:"started"`
-	Version   string        `json:"version"` // the git commit of the broker build
-	Image     string        `json:"image"`
-	Backup    BackupView    `json:"backup"`
-	Doctor    DoctorView    `json:"doctor"`
-	Faults    []Fault       `json:"faults"`
+	Now     time.Time  `json:"now"`
+	Started time.Time  `json:"started"`
+	Version string     `json:"version"` // the git commit of the broker build
+	Image   string     `json:"image"`
+	Backup  BackupView `json:"backup"`
+	Doctor  DoctorView `json:"doctor"`
+	Faults  []Fault    `json:"faults"`
+	// CodeNeeds are the repositories to which no code account can push.
+	CodeNeeds []CodeNeed    `json:"code_needs"`
 	Sandboxes []SandboxView `json:"sandboxes"`
 	// Platforms has the title of each task platform by its name.
 	Platforms map[string]string `json:"platforms"`
@@ -816,7 +818,7 @@ func (a *Admin) State() AdminState {
 	a.mu.Lock()
 	a.init()
 	st := AdminState{Now: time.Now().UTC(), Started: a.started, Version: a.Version, Image: a.M.cfg.Image, CleanUp: a.clean,
-		Faults: []Fault{}, Audio: []AudioView{}, TestAccounts: []string{}, AudioLimit: AudioLimit, Mobbin: a.Mobbin.view()}
+		Faults: []Fault{}, CodeNeeds: append([]CodeNeed{}, a.M.Code.Needs()...), Audio: []AudioView{}, TestAccounts: []string{}, AudioLimit: AudioLimit, Mobbin: a.Mobbin.view()}
 	for i := len(a.faults) - 1; i >= 0; i-- {
 		f := a.faults[i]
 		f.Label = a.Platforms.Label(f.key)

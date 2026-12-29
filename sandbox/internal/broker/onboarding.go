@@ -204,8 +204,15 @@ type GitHubView struct {
 
 // gitHubView gives the GitHubView of the shared token. It makes no request.
 func (s *OnboardingService) gitHubView() *GitHubView {
-	token, err := s.A.M.ghToken(key.Key{}, "")
-	if err != nil || token == "" {
+	token, err := s.Store.Get(secretGitHubToken)
+	if err != nil {
+		if a, ok := s.codeAccount(); ok && a.ReposKnown {
+			v := &GitHubView{Login: a.Owner, Ends: a.Ends, EndsSoon: a.EndsSoon, ReposKnown: true, Repos: []string{}, RepoCount: a.RepoCount, MoreRepos: a.MoreRepos && a.App == nil}
+			for _, r := range a.Repos {
+				v.Repos = append(v.Repos, r.Name)
+			}
+			return v
+		}
 		return nil
 	}
 	info, known := s.GitHub.Info(token)
@@ -519,7 +526,7 @@ func (s *OnboardingService) RemoveGitHub() error {
 		return err
 	}
 	s.logf("onboarding: the owner removed the GitHub token")
-	return nil
+	return s.A.M.Code.tokenGone()
 }
 
 // gitHubSource gives where the shared GitHub token of the secret store comes
@@ -535,6 +542,21 @@ func (s *OnboardingService) gitHubSource() string {
 		return "file"
 	}
 	return "page"
+}
+
+// codeAccount gives the code account that the GitHub step shows when there is no shared
+// token: one that works, else the first one.
+func (s *OnboardingService) codeAccount() (CodeAccountView, bool) {
+	var out []CodeAccountView
+	for _, a := range s.A.M.Code.Accounts() {
+		if a.ID != firstCodeAccount {
+			out = append(out, s.A.M.Code.view(a))
+		}
+	}
+	if len(out) == 0 {
+		return CodeAccountView{}, false
+	}
+	return out[max(0, slices.IndexFunc(out, func(a CodeAccountView) bool { return a.State == codeOK }))], true
 }
 
 // SkipGitHub records if the person skips the GitHub step. It does not delete a
@@ -1300,7 +1322,13 @@ func (s *OnboardingService) signInStep() StepView {
 func (s *OnboardingService) gitHubStep(skipped bool) StepView {
 	v := StepView{ID: stepGitHub, Who: "person", State: stepDone, Source: s.gitHubSource()}
 	refused := false // GitHub refused the token
-	token, err := s.A.M.ghToken(key.Key{}, "")
+	token, err := s.Store.Get(secretGitHubToken)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		err = nil
+	case err != nil:
+		err = fmt.Errorf("gh token: %w", err)
+	}
 	switch {
 	case err != nil:
 		v.State, v.Detail = stepFailed, err.Error()
@@ -1326,6 +1354,21 @@ func (s *OnboardingService) gitHubStep(skipped bool) StepView {
 		}
 	default:
 		v.State = stepTodo
+		a, ok := s.codeAccount()
+		if !ok {
+			break
+		}
+		v.Source, v.Detail = "page", a.Detail
+		switch a.State {
+		case codeOK:
+			v.State = stepDone
+		case codePending:
+			v.Detail = "GitHub made the app. Now select the repositories on GitHub."
+		case codeChecking:
+			v.State = stepRunning
+		default:
+			v.State = stepFailed
+		}
 	}
 	// A skip wins over each token that is not known to be good.
 	if skipped && v.State != stepDone {
@@ -1335,9 +1378,9 @@ func (s *OnboardingService) gitHubStep(skipped bool) StepView {
 	case stepRunning:
 		v.Say = "Read the status again after some seconds."
 	case stepTodo:
-		v.Say = "Open the portal. It shows your step: give a GitHub token, or skip this step."
+		v.Say = "Open the portal. It shows your step: connect GitHub, or skip this step."
 	case stepFailed:
-		v.Say = "Open the portal. It shows your step: the check of the GitHub token failed. The page shows the cause."
+		v.Say = "Open the portal. It shows your step: the check of GitHub failed. The page shows the cause."
 		if refused {
 			v.Say = "Open the portal. It shows your step: GitHub refused the token. Give a new token."
 		}

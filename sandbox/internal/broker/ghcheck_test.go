@@ -223,13 +223,13 @@ func TestGitHubCheckNetworkError(t *testing.T) {
 	}
 }
 
-func TestGitHubCheckCacheKeepsEight(t *testing.T) {
+func TestGitHubCheckCacheHasALimit(t *testing.T) {
 	g, n := fakeGitHub(t)
-	for i := range 9 {
+	for i := range ghCheckMax + 1 {
 		refreshed(t, g, "t"+strconv.Itoa(i))
 	}
 	n.Store(0)
-	refreshed(t, g, "t8")
+	refreshed(t, g, "t"+strconv.Itoa(ghCheckMax))
 	refreshed(t, g, "t1")
 	if n.Load() != 0 {
 		t.Fatalf("%d requests for results that stay", n.Load())

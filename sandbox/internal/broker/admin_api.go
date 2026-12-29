@@ -212,6 +212,9 @@ func AdminHandler(a *Admin, key string) http.Handler {
 	})
 	s.sessionRoutes(mux)
 	a.keyRoutes(mux, s.auth)
+	if a.M != nil {
+		a.M.Code.routes(mux, s.auth, a.PageURL)
+	}
 	if a.Connectors.On() {
 		a.Connectors.routes(mux, s.auth)
 	}

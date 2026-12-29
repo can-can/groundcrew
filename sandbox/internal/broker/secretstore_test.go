@@ -11,21 +11,21 @@ func TestStoreValueWinsOverTheFile(t *testing.T) {
 	writeSharedGHPat(t, m, "file")
 	m.Store = testSecrets(t, m.cfg.SecretsDir)
 	must(t, m.Store.Set(secretGitHubToken, "store"))
-	if v := m.GHTokenFor(key.Key{Platform: key.PlatformMultica, Agent: "a"}, "a"); v != "store" {
+	if v := m.GHTokenFor(key.Key{Platform: key.PlatformMultica, Agent: "a"}, "a", "o/r"); v != "store" {
 		t.Fatalf("with a stored value: %q", v)
 	}
 	// The token of one agent is a file in the secrets folder.
-	if v := m.GHTokenFor(testKey, "My Agent"); v != "gh-tok" {
+	if v := m.GHTokenFor(testKey, "My Agent", "o/r"); v != "gh-tok" {
 		t.Fatalf("token file of the agent: %q", v)
 	}
 	// An empty value is no value.
 	must(t, m.Store.Set(secretGitHubToken, " \n"))
-	if v := m.GHTokenFor(key.Key{Platform: key.PlatformMultica, Agent: "a"}, "a"); v != "file" {
+	if v := m.GHTokenFor(key.Key{Platform: key.PlatformMultica, Agent: "a"}, "a", "o/r"); v != "file" {
 		t.Fatalf("with an empty stored value: %q", v)
 	}
 	must(t, m.Store.Set(secretGitHubToken, "store"))
 	must(t, m.Store.Delete(secretGitHubToken))
-	if v := m.GHTokenFor(key.Key{Platform: key.PlatformMultica, Agent: "a"}, "a"); v != "file" {
+	if v := m.GHTokenFor(key.Key{Platform: key.PlatformMultica, Agent: "a"}, "a", "o/r"); v != "file" {
 		t.Fatalf("after Delete: %q", v)
 	}
 }

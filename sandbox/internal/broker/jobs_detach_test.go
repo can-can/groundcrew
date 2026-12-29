@@ -436,7 +436,7 @@ func TestTheJobsContinueAfterABrokerStart(t *testing.T) {
 		p.Hosts = p.Hosts[:1]
 		ke := &keepExec{started: make(chan *jobRun, 8), release: make(chan int, 8)}
 		s := &JobService{Pool: p, Exec: ke.exec, Tick: 5 * time.Millisecond, Platforms: NewPlatforms(fw), StateDir: state,
-			GHToken: func(_ key.Key, name string) string { return "gh-of-" + name }}
+			GHToken: func(_ key.Key, name, _ string) string { return "gh-of-" + name }}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		s.Restore(ctx)

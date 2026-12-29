@@ -19,7 +19,7 @@ import (
 
 var testIdentity = gitIdentity{Name: "octo", Email: "42+octo@users.noreply.github.com"}
 
-const cloneFailed = "The sandbox could not clone octo/app. Give a GitHub token on the Setup page, or check the name."
+const cloneFailed = "The sandbox could not clone octo/app. Connect its account on the page Sign-ins and keys, or check the name."
 
 func TestRepoPrepText(t *testing.T) {
 	text := repoPrep(&wire.Repo{Name: "octo/app", Ref: "main"}, testIdentity)

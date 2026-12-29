@@ -77,9 +77,8 @@ type JobGrant struct {
 	TaskTool      bool    // true: sandbox can call /v1/task/...
 	Key           key.Key // the run key (issue, chat, ...)
 	Workdir       string  // the run cwd; results go to Workdir/.macos-jobs/<id>
-	GHToken       string
-	// AgentName is the name of the agent of the run. After a broker start,
-	// JobService.GHToken gets the GitHub token of a saved job with it.
+	GHToken       string  // "": from JobService.GHToken
+	// AgentName is the name of the agent of the run, for JobService.GHToken.
 	AgentName string
 	UID, GID  int
 	// NoMacOS: the token is good for the sandbox API (web fetch, connector,
@@ -187,12 +186,14 @@ type jobRun struct {
 	// a job there that no broker follows is stopped. resumed: the job ran
 	// before this broker started.
 	keep, alone, resumed bool
-	attempt              int              // 1, or 2 for the second run after a fault of the Mac
-	runner               *TestRunner      // for a test plan
-	lanes                int              // devices of a test plan at the same time
-	others               func() []string  // the other jobs that run on the Mac now
-	prevStart            time.Time        // the turn of its run key before this start
-	health               func(h VMHealth) // what the build VM said about itself
+	// askToken: each start of the job asks for a new token (JobService.GHToken).
+	askToken  bool
+	attempt   int              // 1, or 2 for the second run after a fault of the Mac
+	runner    *TestRunner      // for a test plan
+	lanes     int              // devices of a test plan at the same time
+	others    func() []string  // the other jobs that run on the Mac now
+	prevStart time.Time        // the turn of its run key before this start
+	health    func(h VMHealth) // what the build VM said about itself
 	// only is the name of the one Mac that can take the job ("": each Mac). It
 	// is not in JobSpec: an agent cannot set it (SubmitCheck).
 	only string
@@ -235,8 +236,9 @@ type JobService struct {
 	// not sent, so they continue after a broker start ("": the jobs end when
 	// the broker stops).
 	StateDir string
-	// GHToken gives the GitHub token for a saved job after a broker start.
-	GHToken func(k key.Key, agentName string) string
+	// GHToken gives the token for the repository of a job when the job starts. It is
+	// not in the grant: a token can end while the job is in the queue.
+	GHToken func(k key.Key, agentName, repo string) string
 	// Runner runs the test plans in the build VMs (nil: no test plans).
 	Runner *TestRunner
 	// WorkRoot has the work folders of all tasks below it ("": /work).
@@ -548,6 +550,7 @@ func (s *JobService) newRun(g JobGrant, sp JobSpec, patch []byte) (*jobRun, erro
 		buildKey: key.BuildVM(),
 		dir:      filepath.Join(g.Workdir, jobsDirName, id),
 		workRoot: s.WorkRoot,
+		askToken: g.GHToken == "",
 	}
 	jr.job = Job{ID: id, OS: sp.OS, State: JobQueued, Repo: sp.Repo, Cmd: sp.title(), Queued: time.Now().UTC(),
 		TimeoutS: sp.TimeoutS, Artifacts: sp.Artifacts, Dir: jr.dir}
@@ -1273,6 +1276,12 @@ func (s *JobService) execute(ctx context.Context, cancel context.CancelFunc, m *
 	exec := s.Exec
 	if exec == nil {
 		exec = vmExec
+	}
+	if jr.askToken && s.GHToken != nil && jr.spec.Repo != "" {
+		token := s.GHToken(jr.grant.Key, jr.grant.AgentName, jr.spec.Repo)
+		s.mu.Lock()
+		jr.grant.GHToken = token
+		s.mu.Unlock()
 	}
 	code, err := -1, error(nil)
 	logw, lerr := jr.createFile(jobLogFile)

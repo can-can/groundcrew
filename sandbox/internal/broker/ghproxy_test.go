@@ -54,6 +54,15 @@ func newGHProxyFixture(t *testing.T) *ghProxyFixture {
 	return f
 }
 
+// fixedSource is a codeSource with one token for all.
+type fixedSource string
+
+func (s fixedSource) Pick(context.Context, string) (CodeChoice, error) {
+	return CodeChoice{Token: string(s)}, nil
+}
+func (fixedSource) Pushed(string)  {}
+func (fixedSource) Refused(string) {}
+
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -99,7 +108,7 @@ func ghGet(t *testing.T, c *http.Client, rawURL string) (int, string) {
 
 func TestGitHubProxyPutsTheRealTokenOnAPIRequests(t *testing.T) {
 	f := newGHProxyFixture(t)
-	tok := f.proxy.Grant(issueKey("i1"), "ghp_real")
+	tok := f.proxy.Grant(issueKey("i1"), fixedSource("ghp_real"), "")
 	code, body := ghGet(t, f.client(t, tok), "https://api.github.com/repos/o/r/pulls?state=open")
 	if code != 200 || body != "answer for api.github.com/repos/o/r/pulls" {
 		t.Fatalf("got %d %q", code, body)
@@ -118,7 +127,7 @@ func TestGitHubProxyPutsTheRealTokenOnAPIRequests(t *testing.T) {
 
 func TestGitHubProxyUsesBasicForGit(t *testing.T) {
 	f := newGHProxyFixture(t)
-	tok := f.proxy.Grant(issueKey("i1"), "ghp_real")
+	tok := f.proxy.Grant(issueKey("i1"), fixedSource("ghp_real"), "")
 	ghGet(t, f.client(t, tok), "https://github.com/o/r.git/info/refs?service=git-upload-pack")
 	user, pass, ok := f.last(t).BasicAuth()
 	if !ok || user != "x-access-token" || pass != "ghp_real" {
@@ -128,7 +137,7 @@ func TestGitHubProxyUsesBasicForGit(t *testing.T) {
 
 func TestGitHubProxyGivesNoTokenToDownloadHosts(t *testing.T) {
 	f := newGHProxyFixture(t)
-	tok := f.proxy.Grant(issueKey("i1"), "ghp_real")
+	tok := f.proxy.Grant(issueKey("i1"), fixedSource("ghp_real"), "")
 	code, _ := ghGet(t, f.client(t, tok), "https://objects.githubusercontent.com/some/file")
 	if code != 200 {
 		t.Fatalf("got %d", code)
@@ -140,7 +149,7 @@ func TestGitHubProxyGivesNoTokenToDownloadHosts(t *testing.T) {
 
 func TestGitHubProxyRefusals(t *testing.T) {
 	f := newGHProxyFixture(t)
-	tok := f.proxy.Grant(issueKey("i1"), "ghp_real")
+	tok := f.proxy.Grant(issueKey("i1"), fixedSource("ghp_real"), "")
 
 	// A host that is not GitHub.
 	if _, err := f.client(t, tok).Get("https://example.com/"); err == nil || !strings.Contains(err.Error(), "Forbidden") {
@@ -226,7 +235,7 @@ func TestRunWithGitHubProxyHasNoRealToken(t *testing.T) {
 	p.mu.Lock()
 	tok := regexp.MustCompile(`GC_GH_PROXY='http://x:([0-9a-f]+)@`).FindStringSubmatch(env)[1]
 	for k, g := range p.grants {
-		if g.token != "gh-tok" || g.key != testKey || k != tokenHash(tok) {
+		if c, _ := g.from.Pick(context.Background(), ""); c.Token != "gh-tok" || g.key != testKey || k != tokenHash(tok) {
 			t.Fatalf("grant %+v", g)
 		}
 	}
@@ -342,7 +351,7 @@ func TestGitHubProxyShutdown(t *testing.T) {
 		}
 		return next.RoundTrip(r)
 	})
-	tok := f.proxy.Grant(testKey, "gh-real")
+	tok := f.proxy.Grant(testKey, fixedSource("gh-real"), "")
 	resp, err := f.client(t, tok).Get("https://api.github.com/idle")
 	if err != nil {
 		t.Fatal(err)
@@ -405,13 +414,13 @@ func TestRedactGitHubProxyEnv(t *testing.T) {
 // connection that is open.
 func TestAnOpenTunnelEndsWithTheRun(t *testing.T) {
 	f := newGHProxyFixture(t)
-	tok := f.proxy.Grant(issueKey("i1"), "ghp_real")
+	tok := f.proxy.Grant(issueKey("i1"), fixedSource("ghp_real"), "")
 	c := f.client(t, tok)
 	if code, _ := ghGet(t, c, "https://api.github.com/user"); code != 200 {
 		t.Fatalf("during the run: %d", code)
 	}
 	// A broker start can give the run a new GitHub token: the next request has it.
-	f.proxy.Regrant(tokenHash(tok), issueKey("i1"), "ghp_new")
+	f.proxy.Regrant(tokenHash(tok), issueKey("i1"), fixedSource("ghp_new"))
 	ghGet(t, c, "https://api.github.com/user")
 	if a := f.last(t).Header.Get("Authorization"); a != "Bearer ghp_new" {
 		t.Errorf("GitHub got Authorization %q, want the new token", a)

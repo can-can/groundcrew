@@ -59,8 +59,8 @@ func TestKeysPageShowsEachKey(t *testing.T) {
 		t.Fatalf("the row of Claude: %+v", c)
 	}
 	g := keyOf(t, v, secretGitHubToken)
-	if g.Title != "GitHub token" || g.Kept != "store" || g.State != "ok" || g.Ends == nil || !g.Ends.Equal(ends) || g.Page != "settings/setup" ||
-		g.Who != "Each task gets it in its sandbox. 2 repositories." {
+	if g.Title != "GitHub token" || g.Kept != "store" || g.State != "ok" || g.Ends == nil || !g.Ends.Equal(ends) || g.Page != "access/github" ||
+		g.Who != "Each task, in its sandbox. 2 repositories." {
 		t.Fatalf("the row of the GitHub token: %+v", g)
 	}
 	a := keyOf(t, v, "file:gh_pat_my-agent")
@@ -104,7 +104,7 @@ func TestKeysPageWarnsBeforeAKeyEnds(t *testing.T) {
 	must(t, f.m.Store.Set(secretGitHubToken, "bad"))
 	_ = f.m.GitHubUser.Check(context.Background(), "bad")
 	v, _ = f.keys()
-	if g := keyOf(t, v, secretGitHubToken); g.State != "ended" || !strings.HasPrefix(g.Warn, "GitHub refused the token.") {
+	if g := keyOf(t, v, secretGitHubToken); g.State != "ended" || !strings.HasPrefix(g.Warn, "GitHub refused the GitHub token.") {
 		t.Fatalf("the row of a refused token: %+v", g)
 	}
 

@@ -258,22 +258,18 @@ func (m *Manager) RestoreRuns(ctx context.Context) (runs []Run, gone []string) {
 		if r.TaskTool {
 			keepTaskFiles[r.ID] = r.Key.Platform
 		}
-		gh, err := m.ghToken(r.Key, r.AgentName)
-		if err != nil {
-			log.Printf("run %s: %v", r.ID, err)
-		}
 		if r.JobSHA256 != "" && m.Jobs != nil {
 			rs.jobHash = r.JobSHA256
 			rs.grant = JobGrant{
 				RunID: r.ID, ExternalRunID: r.ExternalRunID, TaskTool: r.TaskTool,
-				Key: r.Key, Workdir: r.Workdir, GHToken: gh, AgentName: r.AgentName,
+				Key: r.Key, Workdir: r.Workdir, AgentName: r.AgentName,
 				UID: m.cfg.SandboxUID, GID: m.cfg.SandboxGID, NoMacOS: r.NoMacOS, Linux: r.Linux,
 			}
 			m.Jobs.Regrant(r.JobSHA256, rs.grant)
 		}
-		if r.GHSHA256 != "" && m.GitHub != nil && gh != "" {
+		if r.GHSHA256 != "" && m.GitHub != nil {
 			rs.ghHash = r.GHSHA256
-			m.GitHub.Regrant(r.GHSHA256, r.Key, gh)
+			m.GitHub.Regrant(r.GHSHA256, r.Key, m.Code.For(r.Key, r.AgentName))
 			needCA[r.SandboxID] = true
 		}
 		out = append(out, rs.run)

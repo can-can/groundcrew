@@ -132,7 +132,7 @@ func (f *checkFix) start() {
 	f.svc.Start(ctx)
 	f.exec = &keepExec{started: make(chan *jobRun, 16), release: make(chan int, 16)}
 	f.jobs = &JobService{Pool: f.svc.Pool, Exec: f.exec.exec, Tick: 5 * time.Millisecond, StateDir: filepath.Join(f.files, "jobs"),
-		Runner: NewTestRunner([]byte("x")), GHToken: func(key.Key, string) string { return "own-token-123" }}
+		Runner: NewTestRunner([]byte("x")), GHToken: func(key.Key, string, string) string { return "own-token-123" }}
 	f.c = &MacCheck{O: f.s, Macs: f.svc, Link: f.macs, Jobs: f.jobs, Sample: []byte(f.sample), Dir: filepath.Join(f.files, "mac-checks"), Look: 5 * time.Millisecond}
 	f.s.HasMac = func() bool { return len(f.env) > 0 }
 	f.s.MacSteps, f.s.MacPart, f.s.MacOnPage = f.c.Steps, f.c.Part, f.c.Listed

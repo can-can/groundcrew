@@ -84,6 +84,86 @@ func daysText(d time.Duration) string {
 	return fmt.Sprintf("in %d days", days)
 }
 
+// codeKeys gives the rows of the code accounts.
+func (a *Admin) codeKeys(now time.Time, since func(string) *time.Time) (out []KeyView) {
+	c := a.M.Code
+	how := "in its sandbox"
+	if a.M.GitHub != nil {
+		how = "through the GitHub proxy. No sandbox has it. A job on a machine gets it"
+	}
+	for _, x := range c.Views() {
+		k := KeyView{Kept: keptStore, State: "ok", Page: "access/" + x.ID, Ends: x.Ends, EndsText: "Not known"}
+		push := "Your agents cannot push"
+		who := "The tasks of the agents that you selected"
+		switch {
+		case x.Source == "agents":
+			who, push = "Each task of these agents", "These agents cannot push"
+		case x.Access.All:
+			who = "Each task"
+		case x.Access.nobody():
+			who = "No agent now. The tasks of the agents that you select"
+		}
+		k.Who = who + ", " + how + "."
+		if x.ReposKnown {
+			n := fmt.Sprintf("%d repositories", x.RepoCount)
+			if x.RepoCount == 1 {
+				n = "1 repository"
+			}
+			if x.MoreRepos && x.RepoCount%100 == 0 && x.App == nil {
+				n += " or more" // GitHub gave the first page
+			}
+			k.Who += " " + n + "."
+			k.EndsText = "No end that GitHub tells"
+		}
+		if x.Ends != nil {
+			k.EndsText = ""
+		}
+		if x.Source == "agents" {
+			// A row for each file that a person made by hand.
+			for _, agent := range x.Agents {
+				f := k
+				f.ID, f.Title, f.Kept = "file:gh_pat_"+agent, "GitHub token of one agent: "+agent, keptFile
+				if fi, err := os.Stat(filepath.Join(a.M.cfg.SecretsDir, "gh_pat_"+agent)); err == nil {
+					at := fi.ModTime().UTC()
+					f.Since = &at
+				}
+				out = append(out, codeKeyState(f, x, now, "The GitHub token of the agent "+agent, "That agent cannot push"))
+			}
+			continue
+		}
+		k.ID = CodeAccount{ID: x.ID}.secret()
+		k.Since = since(k.ID)
+		k.Title = "GitHub token of " + x.Owner
+		switch {
+		case x.App != nil:
+			k.Title, k.EndsText = "GitHub App of "+x.Owner, "No end"
+		case x.ID == firstCodeAccount:
+			k.Title = "GitHub token"
+		}
+		out = append(out, codeKeyState(k, x, now, "The "+k.Title, push))
+	}
+	return out
+}
+
+// codeKeyState adds the state of a code account to its row. name is its name in a
+// sentence, and push is what does not work when it ends.
+func codeKeyState(k KeyView, x CodeAccountView, now time.Time, name, push string) KeyView {
+	after := "After that, " + strings.ToLower(push[:1]) + push[1:] + "."
+	switch {
+	case x.State == "fault":
+		k.State, k.Who, k.EndsText, k.Warn = "fault", "No task: Groundcrew cannot read it.", "Not known", "Groundcrew cannot read "+strings.Replace(name, "The ", "the ", 1)+". Give a new token."
+	case x.State == codeEnded && x.App != nil:
+		k.State, k.Warn = statusEnded, name+" does not work. "+x.Detail
+	case x.State == codeEnded:
+		k.State, k.Warn = statusEnded, "GitHub refused "+strings.Replace(name, "The ", "the ", 1)+". "+push+". Give a new token."
+	case x.Ends != nil && !now.Before(*x.Ends):
+		k.State, k.Warn = statusEnded, name+" ended. "+push+"."
+	case x.EndsSoon:
+		k.State, k.Warn = "ending", name+" ends "+daysText(x.Ends.Sub(now))+". "+after
+	}
+	return k
+}
+
 // Keys gives the data of the page Sign-ins and keys. It asks OpenConnector for the tools,
 // and no other service.
 func (a *Admin) Keys(ctx context.Context) KeysView {
@@ -142,60 +222,7 @@ func (a *Admin) Keys(ctx context.Context) KeysView {
 		v.Keys = append(v.Keys, k)
 	}
 
-	// The shared GitHub token.
-	token, err := a.M.ghToken(key.Key{}, "")
-	switch {
-	case err != nil:
-		v.Keys = append(v.Keys, KeyView{ID: secretGitHubToken, Title: "GitHub token", Kept: keptStore, State: "fault", Page: "settings/setup",
-			Who: "No task: Groundcrew cannot read it.", EndsText: "Not known", Warn: "Groundcrew cannot read the GitHub token. Give a new token."})
-	case token != "":
-		k := KeyView{ID: secretGitHubToken, Title: "GitHub token", Kept: keptStore, State: "ok", Since: since(secretGitHubToken), Page: "settings/setup", EndsText: "Not known"}
-		k.Who = "Each task gets it in its sandbox."
-		if a.M.GitHub != nil {
-			k.Who = "Each task, through the GitHub proxy. No sandbox has it. A macOS job gets it."
-		}
-		if a.M.GitHubUser != nil {
-			if g, ok := a.M.GitHubUser.Info(token); ok {
-				if g.ReposKnown {
-					n := fmt.Sprintf("%d repositories", g.RepoCount)
-					if g.RepoCount == 1 {
-						n = "1 repository"
-					}
-					if g.MoreRepos {
-						n = fmt.Sprintf("%d repositories or more", g.RepoCount)
-					}
-					k.Who += " " + n + "."
-				}
-				k.Ends, k.EndsText = g.Ends, ""
-				switch {
-				case g.Ends == nil:
-					k.EndsText = "No end that GitHub tells"
-				case !now.Before(*g.Ends):
-					k.State, k.Warn = statusEnded, "The GitHub token ended. Your agents cannot push."
-				case now.Add(ghTokenSoon).After(*g.Ends):
-					k.State, k.Warn = "ending", "The GitHub token ends "+daysText(g.Ends.Sub(now))+". After that, your agents cannot push."
-				}
-			}
-			if r, known := a.M.GitHubUser.Peek(token); known && r.Refused {
-				k.State, k.Warn = statusEnded, "GitHub refused the token. Your agents cannot push. Give a new token."
-			}
-		}
-		v.Keys = append(v.Keys, k)
-	}
-	// The GitHub token of one agent: a file that a person made by hand.
-	files, _ := filepath.Glob(filepath.Join(a.M.cfg.SecretsDir, "gh_pat_*")) // sorted
-	for _, p := range files {
-		if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
-			continue
-		}
-		name := filepath.Base(p)
-		at := time.Time{}
-		if fi, err := os.Stat(p); err == nil {
-			at = fi.ModTime().UTC()
-		}
-		v.Keys = append(v.Keys, KeyView{ID: "file:" + name, Title: "GitHub token of one agent: " + strings.TrimPrefix(name, "gh_pat_"), Kept: keptFile, State: "ok",
-			Who: "Each task of that agent, in place of the shared GitHub token.", EndsText: "Not known", Since: &at, Page: "settings/setup"})
-	}
+	v.Keys = append(v.Keys, a.codeKeys(now, since)...)
 
 	// The other secrets of the store.
 	if m := a.Mobbin.view(); m.State == "ok" || m.State == "ended" {

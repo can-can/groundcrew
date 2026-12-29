@@ -285,7 +285,7 @@ func TestOnboardingGitHubToken(t *testing.T) {
 // Only a refused token asks for a new token. The other faults have their cause
 // on the page.
 func TestOnboardingGitHubCheckFailed(t *testing.T) {
-	const say = "Open the portal. It shows your step: the check of the GitHub token failed. The page shows the cause."
+	const say = "Open the portal. It shows your step: the check of GitHub failed. The page shows the cause."
 	f := newOnboardingFix(t, checkGood)
 	must(t, f.s.Store.Set(secretGitHubToken, "other")) // the fake GitHub answers HTTP 500
 	v := f.checkedView()

@@ -163,6 +163,9 @@ type Manager struct {
 	// in a repository that a run clones. nil: the default author.
 	GitHubUser *GitHubCheck
 
+	// Code has the code accounts of the owner. NewManager makes it.
+	Code *CodeAccounts
+
 	// Logins keeps the logins of the managed programs. nil: every program
 	// uses readLogin (tests, smoke).
 	Logins *LoginService
@@ -240,8 +243,10 @@ func NewManager(sb Sandboxes, cfg Config) *Manager {
 	if cfg.EvalSymlinks == nil {
 		cfg.EvalSymlinks = filepath.EvalSymlinks
 	}
-	return &Manager{sb: sb, cfg: cfg, keys: map[string]*keyState{}, runs: map[string]*runState{},
+	m := &Manager{sb: sb, cfg: cfg, keys: map[string]*keyState{}, runs: map[string]*runState{},
 		Store: NewSecrets(&secretstore.Memory{}, cfg.SecretsDir, "", nil)}
+	m.Code = &CodeAccounts{m: m}
+	return m
 }
 
 func (m *Manager) keyState(id string) *keyState {
@@ -287,7 +292,7 @@ func (m *Manager) StartRun(ctx context.Context, req wire.RunRequest) (Run, error
 		return Run{}, &BadRequestError{fmt.Errorf("unknown program %q", req.Program)}
 	}
 	req.Program = prog
-	envFile, err := m.envFileFor(req, prog)
+	envFile, err := m.envFileFor(ctx, req, prog)
 	if err != nil {
 		return Run{}, err
 	}
@@ -341,7 +346,7 @@ func (m *Manager) startRun(ctx context.Context, req wire.RunRequest, need []Moun
 	}
 	var prep string
 	if req.Repo != nil {
-		prep = repoPrep(req.Repo, m.gitIdentityFor(req))
+		prep = repoPrep(req.Repo, m.gitIdentityFor(ctx, req))
 	}
 	run.Command = programCommand(envDir+"/"+runID+".env", req.Cwd, req.Argv, prog, prep)
 	rs := &runState{run: run, keyID: keyID, sb: sb, agent: req.AgentName}
@@ -349,13 +354,9 @@ func (m *Manager) startRun(ctx context.Context, req wire.RunRequest, need []Moun
 	// Only the runs for which JobAgents is true can send a macOS job with it.
 	if jobs && m.Jobs != nil && m.cfg.JobsURL != "" {
 		macOS := m.JobAgents != nil && m.JobAgents(req)
-		gh, err := m.ghToken(req.Key, req.AgentName)
-		if err != nil {
-			gh = ""
-		}
 		rs.grant = JobGrant{
 			RunID: runID, ExternalRunID: req.ExternalRunID, TaskTool: req.TaskTool,
-			Key: req.Key, Workdir: req.Cwd, GHToken: gh, AgentName: req.AgentName,
+			Key: req.Key, Workdir: req.Cwd, AgentName: req.AgentName,
 			UID: m.cfg.SandboxUID, GID: m.cfg.SandboxGID, NoMacOS: !macOS,
 			Linux: m.LinuxJobAgents != nil && m.LinuxJobAgents(req),
 		}
@@ -365,8 +366,12 @@ func (m *Manager) startRun(ctx context.Context, req wire.RunRequest, need []Moun
 	}
 	var ghCA []byte
 	if jobs && m.githubProxyFor(req) {
-		if gh, err := m.ghToken(req.Key, req.AgentName); err == nil && gh != "" {
-			tok := m.GitHub.Grant(req.Key, gh)
+		if has, _ := m.Code.Has(req.Key, req.AgentName); has {
+			repo := ""
+			if req.Repo != nil {
+				repo = req.Repo.Name
+			}
+			tok := m.GitHub.Grant(req.Key, m.Code.For(req.Key, req.AgentName), repo)
 			rs.ghHash = tokenHash(tok)
 			envFile = append(envFile, githubProxyEnv(m.cfg.JobsURL, tok)...)
 			ghCA = m.GitHub.CAPEM()
@@ -717,55 +722,29 @@ func slug(s string) string {
 	return strings.Trim(slugRe.ReplaceAllString(strings.ToLower(s), "-"), "-")
 }
 
-// readSecret gives the GitHub token name. The shared token (gh_pat) is in the
-// secret store. The token of one agent is a file in the secrets folder.
-func (m *Manager) readSecret(name string) (string, error) {
-	if name == "gh_pat" {
-		return m.Store.Get(secretGitHubToken)
-	}
-	b, err := os.ReadFile(filepath.Join(m.cfg.SecretsDir, name))
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(b)), nil
-}
-
 // claudeToken gives the Claude token of the secret store, or "".
 func (m *Manager) claudeToken() string {
 	v, _ := m.Store.Get(signInSecret(wire.ProgramClaude))
 	return v
 }
 
-// ghToken returns the GitHub token for an agent: gh_pat_<agent-slug> when it
-// is there and not empty, else the shared gh_pat, else "" (no GH_TOKEN).
-// A missing file is not an error; a file that cannot be read is.
-// For an agent of another platform it is gh_pat_<platform>.<agent-slug>.
+// ghToken gives the token of the first code account of an agent, or "" (no account).
+// It asks no question about a repository; see CodeAccounts.Pick.
 func (m *Manager) ghToken(k key.Key, agentName string) (string, error) {
-	var names []string
-	for _, a := range []string{agentName, k.Agent} {
-		n := "gh_pat_" + strings.Replace(nameRef(k.Platform, a), "/", ".", 1)
-		if n != "gh_pat_" && !slices.Contains(names, n) {
-			names = append(names, n)
-		}
-	}
-	names = append(names, "gh_pat")
-	for _, n := range names {
-		v, err := m.readSecret(n)
-		switch {
-		case err == nil && v != "":
-			return v, nil
-		case err != nil && !errors.Is(err, os.ErrNotExist):
-			return "", fmt.Errorf("gh token: %w", err)
-		}
-	}
-	return "", nil
+	c, err := m.Code.Pick(context.Background(), k, agentName, "")
+	return c.Token, err
 }
 
-// GHTokenFor gives the GitHub token for the jobs of an agent ("": none). The
-// job service reads it for a job that it saved before a broker stop.
-func (m *Manager) GHTokenFor(k key.Key, agentName string) string {
-	v, _ := m.ghToken(k, agentName)
-	return v
+// GHTokenFor gives the token for a machine that runs a job of an agent for repo
+// ("": none).
+func (m *Manager) GHTokenFor(k key.Key, agentName, repo string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*reachTimeout)
+	defer cancel()
+	c, err := m.Code.PickFor(ctx, k, agentName, repo)
+	if err != nil {
+		log.Printf("the account for a job of %s: %v", k.ID(), err)
+	}
+	return c.Token
 }
 
 // githubCAPath is the CA certificate of the GitHub proxy in the sandbox.
@@ -808,7 +787,7 @@ func githubProxyEnv(jobsURL, tok string) []byte {
 // applies it again so a shim cannot set a denied key. Only a claude run gets
 // the Claude token (the other programs get their login file, see
 // installLogin).
-func (m *Manager) envFileFor(req wire.RunRequest, prog string) ([]byte, error) {
+func (m *Manager) envFileFor(ctx context.Context, req wire.RunRequest, prog string) ([]byte, error) {
 	var cc string
 	if prog == wire.ProgramClaude {
 		cc = m.claudeToken()
@@ -854,16 +833,24 @@ func (m *Manager) envFileFor(req wire.RunRequest, prog string) ([]byte, error) {
 			env[name] = u
 		}
 	}
-	gh, err := m.ghToken(req.Key, req.AgentName)
-	if err != nil {
+	has, err := m.Code.Has(req.Key, req.AgentName)
+	switch {
+	case err != nil:
 		return nil, err
-	}
-	if gh != "" {
-		if m.githubProxyFor(req) {
-			// The real token stays in the broker (see githubProxyEnv).
-			gh = GitHubTokenPlaceholder
+	case has && m.githubProxyFor(req):
+		// The real token stays in the broker (see githubProxyEnv).
+		env["GH_TOKEN"] = GitHubTokenPlaceholder
+	case has:
+		// With no proxy, the run has one account: the one for its repository.
+		repo := ""
+		if req.Repo != nil {
+			repo = req.Repo.Name
 		}
-		env["GH_TOKEN"] = gh
+		c, err := m.Code.Pick(ctx, req.Key, req.AgentName, repo)
+		if err != nil {
+			return nil, err
+		}
+		env["GH_TOKEN"] = c.Token
 	}
 	names := make([]string, 0, len(env))
 	for k := range env {

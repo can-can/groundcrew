@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"context"
 	"regexp"
 	"strings"
 
@@ -70,7 +71,7 @@ func repoPrep(r *wire.Repo, id gitIdentity) string {
 	fail := func(line string) string {
 		return " || { echo " + q(line) + " >&2; exit 128; }; "
 	}
-	cloneFailed := "The sandbox could not clone " + r.Name + ". Give a GitHub token on the Setup page, or check the name."
+	cloneFailed := "The sandbox could not clone " + r.Name + ". Connect its account on the page Sign-ins and keys, or check the name."
 
 	get := "{ [ -e .git ] || { rm -rf " + cloneDir +
 		` && { [ -z "$(ls -A .)" ] || { echo 'The folder for the repository is not empty.' >&2; false; }; }` +
@@ -102,22 +103,27 @@ func repoPrep(r *wire.Repo, id gitIdentity) string {
 		" && git config user.email " + q(id.Email) + "; }; } && "
 }
 
-// gitIdentityFor gives the identity for the repository of a run: the GitHub
-// user of the token of the run when the broker knows it. It does not wait for a
-// request: when the broker does not know the user, it reads the user in the
-// background for the next run.
-func (m *Manager) gitIdentityFor(req wire.RunRequest) gitIdentity {
+// gitIdentityFor gives the identity for the repository of a run: the user of the code
+// account for this repository, when the broker knows the user. Else it reads the user
+// in the background for the next run.
+func (m *Manager) gitIdentityFor(ctx context.Context, req wire.RunRequest) gitIdentity {
+	c, err := m.Code.Pick(ctx, req.Key, req.AgentName, req.Repo.Name)
+	if err != nil || c.Token == "" {
+		return defaultIdentity
+	}
+	if c.app != nil {
+		if c.app.Author.Name == "" {
+			return defaultIdentity
+		}
+		return c.app.Author
+	}
 	if m.GitHubUser == nil {
 		return defaultIdentity
 	}
-	token, err := m.ghToken(req.Key, req.AgentName)
-	if err != nil || token == "" {
-		return defaultIdentity
-	}
-	if id, ok := m.GitHubUser.Identity(token); ok {
+	if id, ok := m.GitHubUser.Identity(c.Token); ok {
 		return id
 	}
-	m.GitHubUser.Refresh(token)
+	m.GitHubUser.Refresh(c.Token)
 	return defaultIdentity
 }
 
@@ -128,9 +134,14 @@ func (m *Manager) ReadGitHubUser() {
 	if m.GitHubUser == nil {
 		return
 	}
+	for _, a := range m.Code.Accounts() {
+		if token, err := m.Store.Get(a.secret()); a.Way == wayToken && err == nil {
+			m.GitHubUser.Refresh(token)
+		}
+	}
 	// The agent name of a task is its program (see newTask).
 	for _, agent := range []string{wire.ProgramClaude, wire.ProgramCodex} {
-		if token, err := m.ghToken(key.Key{Platform: key.PlatformLocal, Agent: agent}, ""); err == nil && token != "" {
+		if _, token, err := m.Code.fileToken(key.Key{Platform: key.PlatformLocal, Agent: agent}, ""); err == nil && token != "" {
 			m.GitHubUser.Refresh(token)
 		}
 	}
