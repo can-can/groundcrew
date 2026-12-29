@@ -43,6 +43,7 @@ type codeHub struct {
 	appOwner  string // "ada" (a user) or "acme" (an organization)
 	appRepos  []string
 	installed bool
+	inst      int // the number of the installation, after 501
 	appGone   bool
 	issued    int      // the installation tokens
 	limited   []string // the repositories of the last installation token
@@ -128,6 +129,7 @@ func (f *codeHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		return out
 	}
+	inst := 501 + f.inst
 	switch r.Method + " " + r.URL.Path {
 	case "GET /user", "GET /user/repos":
 		if f.login[tok] == "" || f.bad[tok] {
@@ -148,10 +150,10 @@ func (f *codeHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		list := []any{}
 		if f.installed {
-			list = append(list, map[string]any{"id": 501, "account": owner, "html_url": "https://github.com/settings/installations/501", "suspended_at": nil})
+			list = append(list, map[string]any{"id": inst, "account": owner, "html_url": "https://github.com/settings/installations/501", "suspended_at": nil})
 		}
 		reply(200, list)
-	case "POST /app/installations/501/access_tokens":
+	case fmt.Sprintf("POST /app/installations/%d/access_tokens", inst):
 		if !f.signed(r) || !f.installed {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -443,4 +445,68 @@ func TestTheOwnerSeesThatNoAccountCanPush(t *testing.T) {
 	if n := m.Code.Needs(); len(n) != 0 {
 		t.Fatalf("needs after Hide: %+v", n)
 	}
+}
+
+// Given an agent with a token file of its own. When the owner replaces the shared token,
+// or selects its account for a repository, also over a start of the broker. Then the agent
+// does not get the shared token: the owner did not select who can use it.
+func TestAReplacedTokenIsNotForAnAgentWithAFile(t *testing.T) {
+	m, f := newCodeFixture(t)
+	f.login["shared"], f.push["shared"] = "acme", []string{"acme/shop"}
+	f.login["new"], f.push["new"] = "acme", []string{"acme/shop"}
+	must(t, m.Store.Set(secretGitHubToken, "shared"))
+	k := codeKey("w1", "a1")
+	must(t, m.Code.Select(firstCodeAccount, "acme/shop", true))
+	wantPick(t, m, k, "My Agent", "acme/shop", "gh-tok")
+	must(t, m.Code.Replace(context.Background(), firstCodeAccount, "new", false))
+	wantPick(t, m, k, "My Agent", "acme/shop", "gh-tok")
+	wantPick(t, m, k, "Leo", "acme/shop", "new")
+	n := nextBroker(t, m, f)
+	wantPick(t, n, k, "My Agent", "acme/shop", "gh-tok")
+	must(t, n.Code.SetAccess(firstCodeAccount, allAgents, nil))
+	wantPick(t, n, k, "My Agent", "acme/shop", "new")
+	wantPick(t, nextBroker(t, n, f), k, "My Agent", "acme/shop", "new")
+}
+
+// Given an account that the owner selected for a repository. When its token ends. Then the
+// next push gets the other account that can push there.
+func TestASelectedAccountThatEndedIsNotUsed(t *testing.T) {
+	m, f := newCodeFixture(t)
+	f.login["second"] = "ada"
+	f.push["shared"], f.push["second"] = []string{"acme/shop"}, []string{"acme/shop"}
+	must(t, m.Store.Set(secretGitHubToken, "shared"))
+	must(t, m.Code.Select(connectToken(t, m, "second", allAgents), "acme/shop", true))
+	k := codeKey("w1", "a1")
+	wantPick(t, m, k, "Tim", "acme/shop", "second")
+	f.set(func() { f.bad["second"] = true })
+	m.Code.Refused(context.Background(), k, "Tim", "acme/shop")
+	wantPick(t, m, k, "Tim", "acme/shop", "shared")
+}
+
+// Given an app that is for nobody. When the owner gives a token in the onboarding. Then the
+// token has the same list: it is not for all agents. With an app that is not finished, the
+// token is for all, because no other account works.
+func TestATokenOfTheOnboardingTakesTheListOfTheFirstAccount(t *testing.T) {
+	m, f := newCodeFixture(t)
+	f.appRepos = []string{"ada/tool"}
+	f.login["tok"], f.push["tok"] = "acme", []string{"acme/shop"}
+	id := connectApp(t, m, f, "")
+	must(t, m.Code.SetAccess(id, Access{}, nil))
+	o := &OnboardingService{A: &Admin{M: m}, Store: m.Store, GitHub: m.GitHubUser}
+	must(t, o.SetGitHub(context.Background(), "tok"))
+	wantPick(t, m, codeKey("w9", "any"), "", "acme/shop", "")
+	wantPick(t, nextBroker(t, m, f), codeKey("w9", "any"), "", "acme/shop", "")
+
+	m, f = newCodeFixture(t)
+	f.login["tok"], f.push["tok"] = "acme", []string{"acme/shop"}
+	state, err := m.Code.StartApp("", "http://localhost:3210", "")
+	must(t, err)
+	_, _, err = m.Code.FinishApp(context.Background(), state, "good-code")
+	must(t, err)
+	if !m.Code.FirstAccess().All {
+		t.Fatal("an app with no repositories counts as an account")
+	}
+	o = &OnboardingService{A: &Admin{M: m}, Store: m.Store, GitHub: m.GitHubUser}
+	must(t, o.SetGitHub(context.Background(), "tok"))
+	wantPick(t, m, codeKey("w9", "any"), "", "acme/shop", "tok")
 }

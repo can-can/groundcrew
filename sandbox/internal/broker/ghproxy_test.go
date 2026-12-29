@@ -62,6 +62,7 @@ func (s fixedSource) Pick(context.Context, string) (CodeChoice, error) {
 }
 func (fixedSource) Pushed(string)  {}
 func (fixedSource) Refused(string) {}
+func (fixedSource) Dead(string)    {}
 
 type roundTrip func(*http.Request) (*http.Response, error)
 

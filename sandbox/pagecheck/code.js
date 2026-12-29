@@ -25,6 +25,7 @@ function api(w, p, method, json, fail) {
   if (p === "/api/code-accounts" && method === "GET") return w.codeDown ? fail(502, "the broker starts") : { body: { accounts: w.code, problem: w.codeProblem } };
   if (p === "/api/code-accounts/token") {
     const { token, read_only } = json();
+    if (w.codeOff) return fail(502, "GitHub did not answer");
     if (token === "sample-token-reads" && !read_only) return fail(422, "This token can read ada/tool, but it cannot push to it.");
     if (!token.startsWith("sample-token")) return fail(400, "GitHub refused the token (HTTP 401).");
     w.code.push(account({ id: "5d20aa", owner: "ada", added: now.toISOString(), access: nobody(), repos: [repo("ada/tool", token.endsWith("reads") ? "no" : "yes")] }));
@@ -100,12 +101,29 @@ async function checks({ world, check, expect, reload, full, focusId, flat, sizes
     await p.waitForSelector("text=Not done: GitHub refused the token (HTTP 401).");
     expect(await box.inputValue() === "", n + ": a refused token stays in the field");
     // A token that can only read is not saved. The owner corrects it on GitHub and checks it again.
+    // The page does not know if ada is a person or an organization.
+    if (size.startsWith("computer")) {
+      await p.click("#code-app");
+      await p.click('[id="do:code-app"]');
+      await p.waitForSelector("text=Select if ada is your own account or an organization.");
+      expect(!posts().includes("code-accounts/app"), n + ": it does not go to GitHub");
+      await p.click("#code-own");
+      await p.click("#code-token");
+    }
     await box.fill("sample-token-reads");
     await p.keyboard.press("Enter");
     await p.waitForSelector("text=This token can read ada/tool, but it cannot push to it.");
     await p.waitForTimeout(300);
     await p.screenshot({ path: "/out/" + n + "-cannot-push.png" });
     expect(w().code.length === 1, n + ": the token is saved");
+    // GitHub does not answer the second time: the token stays, and the page tells why.
+    w().codeOff = true;
+    await p.click('[id="do:code-token"]');
+    await p.locator(".error", { hasText: "GitHub did not answer" }).waitFor();
+    w().codeOff = false;
+    await p.click('[id="do:code-token"]');
+    await p.locator(".error", { hasText: "GitHub did not answer" }).waitFor({ state: "detached" });
+    await p.waitForSelector("text=This token can read ada/tool, but it cannot push to it.");
     await p.click("#code-other-token");
     await box.fill("sample-token-good");
     await p.keyboard.press("Enter");
@@ -197,7 +215,7 @@ async function checks({ world, check, expect, reload, full, focusId, flat, sizes
   for (const [size, o] of sizes.slice(0, 2)) await check("code-need-" + size, "#now", { ...o, prep: x => { x.codeNeeds = [need()]; } }, async (p, n) => {
     const box = p.locator('[data-need="code:n1"]');
     await box.waitFor();
-    expect(await flat(box) === "No account can push to ada/tool Leo tried to push. Connect an account that can push there. The next push of the agent uses it. Connect ada Hide", n + ": " + await flat(box));
+    expect(await flat(box) === "No account can push to ada/tool Leo tried to push. Connect an account that can push there, and select who can use it. The next push uses it. Connect ada Hide", n + ": " + await flat(box));
     await full(p, n);
     await box.locator("a").click();
     await drawer(p).waitFor();

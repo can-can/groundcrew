@@ -684,8 +684,9 @@ func serve(ctx context.Context, args []string) error {
 	}
 	admin.PageRuns = &broker.PageRuns{BrokerURL: "http://127.0.0.1:" + port, Token: token, WorkRoot: *workRoot, File: *tasksFile, Ctx: ctx, DropSandboxes: m.DropSandboxes}
 	m.GitHubUser = &broker.GitHubCheck{}
-	m.ReadGitHubUser()
+	// The file comes before the first question about the accounts: they are read one time.
 	m.Code.File = filepath.Join(filepath.Dir(*onboardingFile), "code-accounts.json")
+	m.ReadGitHubUser()
 	admin.Onboarding = &broker.OnboardingService{File: *onboardingFile, A: admin, Store: m.Store, GitHub: m.GitHubUser, Runs: admin.PageRuns,
 		// The files (.env and secrets/) set up the Macs, or the page does.
 		HasMac: func() bool { return len(macs) > 0 }}

@@ -91,6 +91,8 @@ type codeSource interface {
 	// Pushed and Refused tell the answer of GitHub to the first request of a push.
 	Pushed(repo string)
 	Refused(repo string)
+	// Dead tells that GitHub refused the token of the account.
+	Dead(account string)
 }
 
 // NewGitHubProxy makes a proxy with the CA (certificate and key) of the secret
@@ -217,12 +219,15 @@ func (p *GitHubProxy) grant(hash string) (ghGrant, bool) {
 }
 
 // repoOf gives the repository of a request: repo when the request names one, else
-// hint, else the last one of the run.
-func (p *GitHubProxy) repoOf(hash, repo, hint string) string {
+// hint, else the last one of the run. The address of the next page of a list has only the
+// number of the repository (numbered): it is about the last one.
+func (p *GitHubProxy) repoOf(hash, repo, hint string, numbered bool) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	g, ok := p.grants[hash]
 	switch {
+	case repo == "" && numbered && g.repo != "":
+		return g.repo
 	case repo == "" && hint != "":
 		repo = hint
 	case repo == "":
@@ -353,19 +358,22 @@ func (p *GitHubProxy) forward(host, hash, hint string) http.Handler {
 			return
 		}
 		if !slices.Contains(ghTokenHosts, host) {
-			forwardTo(up, host, g, "", "").ServeHTTP(w, r)
+			forwardTo(up, host, g, CodeChoice{}, "").ServeHTTP(w, r)
 			return
 		}
-		repo := p.repoOf(hash, requestRepo(host, r), hint)
+		repo := p.repoOf(hash, requestRepo(host, r), hint, strings.HasPrefix(r.URL.Path, "/repositories/"))
 		c, err := g.from.Pick(r.Context(), repo)
 		if err != nil {
+			if errors.Is(err, errAppGone) {
+				g.from.Dead(c.Account)
+			}
 			log.Printf("ghproxy: key=%s %s %s%s: %v", g.key.ID(), r.Method, host, safetext.Cut(r.URL.Path, 120), err)
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusForbidden)
 			fmt.Fprintf(w, codeGoneMsg, cmp.Or(repo, host))
 			return
 		}
-		forwardTo(up, host, g, c.Token, repo).ServeHTTP(w, r)
+		forwardTo(up, host, g, c, repo).ServeHTTP(w, r)
 	})
 }
 
@@ -423,8 +431,9 @@ func requestRepo(host string, r *http.Request) string {
 	return ""
 }
 
-// forwardTo sends one request of the run of g to host, with token ("": none).
-func forwardTo(up http.RoundTripper, host string, g ghGrant, token, repo string) http.Handler {
+// forwardTo sends one request of the run of g to host, with the token of c ("": none).
+func forwardTo(up http.RoundTripper, host string, g ghGrant, c CodeChoice, repo string) http.Handler {
+	token := c.Token
 	return &httputil.ReverseProxy{
 		Transport:     up,
 		FlushInterval: -1, // git and log downloads are streams
@@ -448,6 +457,9 @@ func forwardTo(up http.RoundTripper, host string, g ghGrant, token, repo string)
 		ModifyResponse: func(resp *http.Response) error {
 			// The path only: a query can have a signed download address.
 			log.Printf("ghproxy: key=%s %s %s%s status=%d", g.key.ID(), resp.Request.Method, host, safetext.Cut(resp.Request.URL.Path, 120), resp.StatusCode)
+			if resp.StatusCode == http.StatusUnauthorized && token != "" {
+				g.from.Dead(c.Account)
+			}
 			if host == "github.com" && repo != "" && strings.HasSuffix(resp.Request.URL.Path, "/info/refs") {
 				answerOfGit(resp, g.from, repo)
 			}

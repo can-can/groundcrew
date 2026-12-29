@@ -65,6 +65,8 @@ var errAppGone = errors.New("the GitHub App is not installed")
 type appStart struct {
 	org, base, from, name string
 	at                    time.Time
+	used                  bool
+	id                    string // of the account that came from it
 }
 
 type appToken struct {
@@ -100,6 +102,15 @@ func (s *appState) forget(id string) {
 		}
 	}
 	delete(s.seen, id)
+}
+
+// unstart forgets the start of an account.
+func (s *appState) unstart(id string) {
+	for k, v := range s.starts {
+		if v.id == id {
+			delete(s.starts, k)
+		}
+	}
 }
 
 func setIn[K comparable, V any](m *map[K]V, k K, v V) {
@@ -174,9 +185,19 @@ func (c *CodeAccounts) AppForm(state string) (action, manifest string, ok bool) 
 func (c *CodeAccounts) FinishApp(ctx context.Context, state, code string) (id, next string, err error) {
 	c.mu.Lock()
 	s, ok := c.apps.starts[state]
-	delete(c.apps.starts, state)
+	if ok && !s.used {
+		s.used = true
+		c.apps.starts[state] = s
+		s.used = false
+	}
 	c.mu.Unlock()
-	if !ok || c.now().Sub(s.at) > appStartKeep {
+	if s.id != "" {
+		// "Back" in the browser: the account is there.
+		if a, there := c.account(s.id); there {
+			return s.id, installPage(a.App), nil
+		}
+	}
+	if !ok || s.used || c.now().Sub(s.at) > appStartKeep {
 		return "", "", errBadInput("This connection is too old, or it is not from this Groundcrew. Start again.")
 	}
 	if code == "" || len(code) > 200 {
@@ -209,15 +230,13 @@ func (c *CodeAccounts) FinishApp(ctx context.Context, state, code string) (id, n
 	}
 	a := CodeAccount{ID: newCodeID(), Platform: platformGitHub, Way: wayApp, Owner: out.Owner.Login, App: app,
 		// The first account is for all. For each other one, the owner selects.
-		Access: Access{All: len(c.Accounts()) == 0}, Added: c.now().UTC()}
-	if err := c.m.Store.Set(a.secret(), out.PEM); err != nil {
-		return "", "", err
-	}
-	if err := c.add(a); err != nil {
-		_ = c.m.Store.Delete(a.secret())
+		Access: c.FirstAccess(), Added: c.now().UTC()}
+	if err := c.add(a, out.PEM); err != nil {
 		return "", "", err
 	}
 	c.mu.Lock()
+	s.used, s.id = true, a.ID
+	c.apps.starts[state] = s
 	setIn(&c.apps.from, a.ID, s.from)
 	c.mu.Unlock()
 	log.Printf("code accounts: the owner made the GitHub App %s for %s (%s)", app.Slug, a.Owner, a.ID)
@@ -237,10 +256,13 @@ func noReply(login string, id int64) gitIdentity {
 // Installed looks at the apps after the owner selected repositories at GitHub.
 // installation is the number that GitHub gave. It gives the ID of the account.
 func (c *CodeAccounts) Installed(ctx context.Context, installation int64) (id string) {
-	for _, a := range c.Accounts() {
-		if a.App == nil || a.App.Installation != 0 && a.App.Installation != installation {
-			continue
-		}
+	// An app that a person installed again has a new number, so all are looked at when
+	// no app has it.
+	list := slices.DeleteFunc(c.Accounts(), func(a CodeAccount) bool { return a.App == nil })
+	if i := slices.IndexFunc(list, func(a CodeAccount) bool { return a.App.Installation == installation }); i >= 0 {
+		list = list[i : i+1]
+	}
+	for _, a := range list {
 		c.mu.Lock()
 		recent := c.now().Sub(c.apps.seen[a.ID].At) < 2*time.Second
 		c.mu.Unlock()
@@ -334,23 +356,27 @@ func (c *CodeAccounts) appSign(a CodeAccount) (string, error) {
 	return head + "." + e.EncodeToString(sig), nil
 }
 
-// appToken gives a token of the app. With repo, it is only for this repository. The
-// error is errAppGone when GitHub does not give one.
-func (c *CodeAccounts) appToken(ctx context.Context, a CodeAccount, repo string) (string, error) {
-	id := a.ID + "|" + strings.ToLower(repo)
+// appToken gives a token of the app. With repo, it is only for this repository. fresh:
+// it is a new one, that lives one hour. The error is errAppGone when GitHub gives none.
+func (c *CodeAccounts) appToken(ctx context.Context, a CodeAccount, repo string, fresh bool) (string, error) {
+	in := map[string]any{}
+	if owner, name, ok := strings.Cut(repo, "/"); ok {
+		// GitHub gets only the name, so the owner must be the one of the app.
+		if !strings.EqualFold(owner, a.Owner) {
+			return "", fmt.Errorf("the GitHub App of %s does not have the repository %s", a.Owner, repo)
+		}
+		in["repositories"] = []string{name}
+	}
+	id := fmt.Sprintf("%s|%d|%s", a.ID, a.App.Installation, strings.ToLower(repo))
 	c.mu.Lock()
 	t, ok := c.apps.tokens[id]
 	c.mu.Unlock()
-	if ok && c.now().Add(appTokenEnd).Before(t.ends) {
+	if ok && !fresh && c.now().Add(appTokenEnd).Before(t.ends) {
 		return t.token, nil
 	}
 	sign, err := c.appSign(a)
 	if err != nil {
 		return "", err
-	}
-	in := map[string]any{}
-	if _, name, ok := strings.Cut(repo, "/"); ok {
-		in["repositories"] = []string{name}
 	}
 	var out struct {
 		Token string    `json:"token"`
@@ -376,6 +402,42 @@ func (c *CodeAccounts) appToken(ctx context.Context, a CodeAccount, repo string)
 	}
 	setIn(&c.apps.tokens, id, appToken{out.Token, out.Ends})
 	return out.Token, nil
+}
+
+// deadToken looks at the app of the account id again after GitHub refused its token, at
+// most each 30 seconds.
+func (c *CodeAccounts) deadToken(id string) {
+	a, ok := c.account(id)
+	if !ok || a.App == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if s, ok := c.apps.seen[id]; ok && c.now().Sub(s.At) < appSeenShort {
+		return
+	}
+	for k := range c.apps.tokens {
+		if strings.HasPrefix(k, id+"|") {
+			delete(c.apps.tokens, k)
+		}
+	}
+	c.lookInBackground(id)
+}
+
+// lookInBackground asks GitHub about the app. c.mu is held.
+func (c *CodeAccounts) lookInBackground(id string) {
+	if c.apps.busy[id] {
+		return
+	}
+	setIn(&c.apps.busy, id, true)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*reachTimeout)
+		defer cancel()
+		c.appView(ctx, id, true)
+		c.mu.Lock()
+		delete(c.apps.busy, id)
+		c.mu.Unlock()
+	}()
 }
 
 // appView gives what GitHub tells about the app of the account id. It asks GitHub when
@@ -427,16 +489,8 @@ func (c *CodeAccounts) appPeek(id string) appSeen {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s, ok := c.apps.seen[id]
-	if (!ok || !c.now().Before(s.until)) && !c.apps.busy[id] {
-		setIn(&c.apps.busy, id, true)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 4*reachTimeout)
-			defer cancel()
-			c.appView(ctx, id, true)
-			c.mu.Lock()
-			delete(c.apps.busy, id)
-			c.mu.Unlock()
-		}()
+	if !ok || !c.now().Before(s.until) {
+		c.lookInBackground(id)
 	}
 	if !ok {
 		s.State = codeChecking
@@ -486,8 +540,10 @@ func (c *CodeAccounts) lookAtApp(ctx context.Context, a CodeAccount) appSeen {
 		s.State, s.Detail = codeEnded, "The app is suspended at GitHub."
 		return s
 	}
-	a.App.Installation = in.ID
-	token, err := c.appToken(ctx, a, "")
+	app := *a.App // the agents read the other one now
+	app.Installation = in.ID
+	a.App = &app
+	token, err := c.appToken(ctx, a, "", false)
 	if err != nil {
 		if errors.Is(err, errAppGone) {
 			s.State, s.Detail = codeEnded, "GitHub gives no token for the app."

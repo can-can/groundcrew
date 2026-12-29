@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ type repoSource struct {
 	mu              sync.Mutex
 	asked           []string
 	pushed, refused []string
+	dead            []string
 	err             error
 }
 
@@ -32,6 +34,11 @@ func (s *repoSource) Pick(_ context.Context, repo string) (CodeChoice, error) {
 func (s *repoSource) Pushed(repo string) {
 	s.mu.Lock()
 	s.pushed = append(s.pushed, repo)
+	s.mu.Unlock()
+}
+func (s *repoSource) Dead(account string) {
+	s.mu.Lock()
+	s.dead = append(s.dead, account)
 	s.mu.Unlock()
 }
 func (s *repoSource) Refused(repo string) {
@@ -146,7 +153,7 @@ func TestARefusedPushTellsWhatToDo(t *testing.T) {
 	}
 	const push = "https://github.com/ada/tool.git/info/refs?service=git-receive-pack"
 	code, kind, text := get(push)
-	if code != 403 || !strings.HasPrefix(kind, "text/plain") || !strings.Contains(text, "can push to ada/tool") || strings.Contains(text, "acme-bot") {
+	if code != 403 || !strings.HasPrefix(kind, "text/plain") || !strings.Contains(text, "cannot push to ada/tool") || strings.Contains(text, "acme-bot") {
 		t.Fatalf("a refused push: %d %s %q", code, kind, text)
 	}
 	if len(src.refused) != 1 || src.refused[0] != "ada/tool" {
@@ -208,4 +215,18 @@ func TestARefusedPushIsANeed(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("the owner does not see it")
+}
+
+// Given a list of GitHub with more than one page. The address of the next page has no name
+// ("/repositories/123/..."). Then it is about the last repository of the run, and not about
+// the folder where gh runs.
+func TestTheNextPageOfAListHasTheSameAccount(t *testing.T) {
+	f := newGHProxyFixture(t)
+	src := &repoSource{}
+	c := f.hintClient(t, "ada/tool", f.proxy.Grant(issueKey("i1"), src, ""))
+	ghGet(t, c, "https://api.github.com/repos/acme/shop/issues")
+	ghGet(t, c, "https://api.github.com/repositories/123/issues?page=2")
+	if !slices.Equal(src.asked, []string{"acme/shop", "acme/shop"}) {
+		t.Fatalf("the proxy asked for %q", src.asked)
+	}
 }

@@ -242,3 +242,30 @@ func TestServeDeletesTheSandboxOfALostTask(t *testing.T) {
 	default:
 	}
 }
+
+// Given accounts and lists that the owner made. When the broker starts again, for example
+// for an update. Then all of them are there, and a change keeps them.
+func TestTheCodeAccountsStayOverAStart(t *testing.T) {
+	box := httptest.NewServer(emptyBox)
+	defer box.Close()
+	b := newTestBroker(t, box.URL)
+	file := filepath.Join(b.dir, "code-accounts.json")
+	for name, text := range map[string]string{
+		filepath.Join(b.dir, "secrets", "gh_pat"): "shared",
+		file: `{"accounts":[{"id":"github","platform":"github","way":"token","access":{"all":false,"scopes":[],"agents":[]}},
+			{"id":"abc","platform":"github","way":"app","owner":"ada","app":{"id":77,"slug":"x","name":"X"},"access":{"all":false,"scopes":[],"agents":[]}}]}`,
+	} {
+		if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.start(t)
+	_, body := b.ask(t, "GET", "http://"+b.page+"/api/code-accounts", "Authorization", "Bearer "+testPageKey, "")
+	if !strings.Contains(body, `"id":"abc"`) || strings.Contains(body, `"all":true`) {
+		t.Fatalf("the accounts after the start: %s", body)
+	}
+	b.ask(t, "POST", "http://"+b.page+"/api/code-accounts/github/repo", "Authorization", "Bearer "+testPageKey, `{"repo":"acme/shop","on":true}`)
+	if saved, err := os.ReadFile(file); err != nil || !strings.Contains(string(saved), `"abc"`) || !strings.Contains(string(saved), "acme/shop") {
+		t.Fatalf("the file after a change: %s %v", saved, err)
+	}
+}

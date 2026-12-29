@@ -40,7 +40,7 @@ function codeNeed(n: CodeNeed): Need {
     title: n.account ? `${who} cannot use the account for ${n.repo}` : `No account can push to ${n.repo}`,
     text: n.account
       ? `${who} tried to push. The account can push there, but this agent cannot use it.`
-      : `${who} tried to push. Connect an account that can push there. The next push of the agent uses it.`,
+      : `${who} tried to push. Connect an account that can push there, and select who can use it. The next push uses it.`,
     to: n.account
       ? [href("access", n.account), "Select the agents"]
       : [href("access", "connect", n.owner), `Connect ${n.owner}`],

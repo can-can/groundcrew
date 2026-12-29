@@ -3,7 +3,7 @@ import { call, enc, post, statusOf, textOf } from "../../api/client.ts";
 import { useCodeAccounts } from "../../api/queries.ts";
 import { reload } from "../../api/query.ts";
 import type { CodeAccount } from "../../api/types.ts";
-import { act, clearError } from "../../lib/actions.ts";
+import { act, clearError, useError } from "../../lib/actions.ts";
 import { accountName, isOwnerName, pushText, stateOf, tokenPage } from "../../lib/code.ts";
 import { href } from "../../lib/route.ts";
 import { ActButton, ErrorLine } from "../../ui/actions.tsx";
@@ -24,11 +24,17 @@ export const startApp = (id: string, org: string, from?: "onboarding") =>
 export function ConnectAccount({ owner, onClose }: { owner: string; onClose: () => void }) {
   const [way, setWay] = useState<"app" | "token">("app");
   const [org, setOrg] = useState(owner);
-  const [isOrg, setIsOrg] = useState(false);
+  // With the owner of a repository, the page does not know if this is a person or an organization.
+  const [isOrg, setIsOrg] = useState(owner ? null : false);
   const [bad, setBad] = useState("");
   const [made, setMade] = useState("");
   if (made) return <Connected id={made} onClose={onClose} />;
+  const select = (organization: boolean) => {
+    setBad("");
+    setIsOrg(organization);
+  };
   const start = () => {
+    if (isOrg === null) return setBad(`Select if ${owner} is your own account or an organization.`);
     const name = isOrg ? org.trim() : "";
     if (isOrg && !isOwnerName(name)) return setBad("Give the name of the organization, as in its address on GitHub.");
     void startApp(go, name);
@@ -43,13 +49,18 @@ export function ConnectAccount({ owner, onClose }: { owner: string; onClose: () 
       <div className="set">
         <h3>Whose repositories?</h3>
         <div className="seg">
-          <button type="button" id="code-own" aria-pressed={!isOrg} onClick={() => setIsOrg(false)}>
+          <button type="button" id="code-own" aria-pressed={isOrg === false} onClick={() => select(false)}>
             My own
           </button>
-          <button type="button" id="code-org" aria-pressed={isOrg} onClick={() => setIsOrg(true)}>
+          <button type="button" id="code-org" aria-pressed={isOrg === true} onClick={() => select(true)}>
             An organization
           </button>
         </div>
+        {isOrg === null && bad && (
+          <p className="error" role="alert">
+            {bad}
+          </p>
+        )}
         {isOrg && (
           <div className="fields">
             <FieldBox
@@ -113,6 +124,7 @@ export function TokenForm({ path, owner, onGood, onOther }: TokenFormProps) {
   const [token, setToken] = useState("");
   const [cannot, setCannot] = useState("");
   const id = "do:code-token";
+  const error = useError(id);
   const send = (read_only = false) =>
     void act(
       id,
@@ -122,7 +134,11 @@ export function TokenForm({ path, owner, onGood, onOther }: TokenFormProps) {
           return await post<{ id: string } | null>(path, { token: token.trim(), read_only });
         } catch (e) {
           if (statusOf(e) === 422) setCannot(textOf(e));
-          else setToken("");
+          else if (statusOf(e) === 400) {
+            // GitHub refused it. With no answer of GitHub, the token stays here for a second try.
+            setCannot("");
+            setToken("");
+          }
           throw e;
         }
       },
@@ -165,6 +181,7 @@ export function TokenForm({ path, owner, onGood, onOther }: TokenFormProps) {
             Connect it, to read only
           </ActButton>
         </div>
+        {error && error !== cannot && <ErrorLine id={id} />}
       </div>
     );
   return (
@@ -241,7 +258,7 @@ function Connected({ id, onClose }: { id: string; onClose: () => void }) {
         <h3>Who can use it</h3>
         <WhoCanUse of={ofAccount(a)} />
       </div>
-      <p className="sub">The next push of an agent uses this account. You do not start anything again.</p>
+      <p className="sub">The next push of these agents can use this account. You do not start anything again.</p>
       <div className="bar">
         <button type="button" id="code-done" className="main" onClick={onClose}>
           Done

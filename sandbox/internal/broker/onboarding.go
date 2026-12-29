@@ -507,7 +507,7 @@ func (s *OnboardingService) SetGitHub(ctx context.Context, token string) error {
 	if err := s.GitHub.Check(ctx, token); err != nil {
 		return errBadInput(err.Error())
 	}
-	if err := s.Store.Set(secretGitHubToken, token); err != nil {
+	if err := s.A.M.Code.SetFirst(token); err != nil {
 		return err
 	}
 	s.logf("onboarding: the owner gave a GitHub token")

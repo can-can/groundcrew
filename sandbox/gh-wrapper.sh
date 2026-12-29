@@ -4,12 +4,14 @@
 # CA of that proxy. The user name of the proxy address is the repository of the command:
 # the broker selects the GitHub account with it, when the request itself has no name.
 if [ -n "${GC_GH_PROXY:-}" ] && [ -n "${GC_GH_CA:-}" ]; then
-  repo=${GH_REPO:-} next=
+  repo=${GH_REPO:-} next= text=
   for a in "$@"; do
     if [ -n "$next" ]; then repo=$a next=; continue; fi
+    if [ -n "$text" ]; then text=; continue; fi
     case $a in
       --) break ;;
       -R | --repo) next=1 ;;
+      -t | --title | -b | --body) text=1 ;; # the next one is a text
       -R=* | --repo=*) repo=${a#*=} ;;
       -R?*) repo=${a#-R} ;;
     esac

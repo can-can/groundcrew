@@ -148,8 +148,8 @@ func (c *CodeAccounts) viewToken(v *CodeAccountView, a CodeAccount, token string
 func (c *CodeAccounts) viewRepos(v *CodeAccountView, a CodeAccount, keep string, repos []string) {
 	ask := false
 	for _, r := range repos {
-		p := c.known(keep, r)
-		ask = ask || p == reachUnknown
+		p, old := c.known(keep, r)
+		ask = ask || old
 		v.Repos = append(v.Repos, CodeRepoView{Name: r, Push: map[reachLevel]string{reachPush: "yes", reachUnknown: "unknown"}[p],
 			Selected: slices.ContainsFunc(a.Repos, func(s string) bool { return strings.EqualFold(s, r) })})
 		if p := &v.Repos[len(v.Repos)-1].Push; *p == "" {
@@ -243,7 +243,7 @@ func (c *CodeAccounts) CheckAgain(ctx context.Context, id string) (CodeAccountVi
 	if cd.acct.App != nil {
 		repos = c.appView(ctx, id, true).Repos
 	} else {
-		token, _ := cd.token(ctx, "")
+		token, _ := cd.token(ctx, "", false)
 		_ = c.m.GitHubUser.Check(ctx, token)
 		info, _ := c.m.GitHubUser.Info(token)
 		repos = info.Repos
@@ -325,7 +325,7 @@ func (c *CodeAccounts) routes(mux *http.ServeMux, auth func(http.HandlerFunc) ht
 			return
 		}
 		// The first account is for all. For each other one, the owner selects.
-		who := Access{All: len(c.Accounts()) == 0}
+		who := c.FirstAccess()
 		if in.Access != nil {
 			who = *in.Access
 		}

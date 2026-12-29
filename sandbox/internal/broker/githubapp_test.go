@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -146,7 +147,7 @@ func TestAConnectionThatDoesNotEnd(t *testing.T) {
 		t.Fatal("GitHub does not know the code")
 	}
 	if _, _, err := m.Code.FinishApp(ctx, state, "good-code"); err == nil {
-		t.Fatal("a state is good two times")
+		t.Fatal("a state is good after a fault")
 	}
 	state, err = m.Code.StartApp("", "http://localhost:3210", "")
 	must(t, err)
@@ -198,7 +199,7 @@ func TestAnAppThatIsRemovedAtGitHub(t *testing.T) {
 	if s := m.Code.appView(ctx, id, true); s.State != codeEnded {
 		t.Fatalf("after the delete of the app: %+v", s)
 	}
-	if _, err := m.Code.appToken(ctx, mustAccount(t, m, id), ""); !errors.Is(err, errAppGone) {
+	if _, err := m.Code.appToken(ctx, mustAccount(t, m, id), "", false); !errors.Is(err, errAppGone) {
 		t.Fatalf("appToken: %v", err)
 	}
 }
@@ -258,4 +259,99 @@ func TestThePagesForTheReturnFromGitHub(t *testing.T) {
 	if a := m.Code.Accounts(); len(a) != 1 || a[0].App.Installation != 501 || m.Code.Problem() != "" {
 		t.Fatalf("accounts %+v", a)
 	}
+}
+
+// Given the owner removes the app at GitHub and installs it again. Then the account works
+// again: after the return from GitHub, after "Check again", and after GitHub refuses the
+// token of an agent.
+func TestAnAppThatIsInstalledAgain(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		do   func(t *testing.T, m *Manager, id string)
+	}{
+		{"the return from GitHub", func(_ *testing.T, m *Manager, _ string) { m.Code.Installed(context.Background(), 502) }},
+		{"check again", func(t *testing.T, m *Manager, id string) {
+			_, err := m.Code.CheckAgain(context.Background(), id)
+			must(t, err)
+		}},
+		{"a refused token", func(t *testing.T, m *Manager, id string) {
+			m.Code.For(codeKey("w1", "a"), "").Dead(id)
+			waitFor(t, "the new installation", func() bool {
+				return mustAccount(t, m, id).App.Installation == 502 && m.Code.appPeek(id).State == codeOK
+			})
+		}},
+	} {
+		for _, seen := range []bool{false, true} {
+			t.Run(c.name, func(t *testing.T) {
+				m, f := newCodeFixture(t)
+				at := time.Now()
+				m.Code.Now = func() time.Time { return at }
+				f.appRepos = []string{"ada/tool"}
+				id := connectApp(t, m, f, "")
+				wantPick(t, m, codeKey("w1", "a"), "", "ada/tool", "inst-1")
+				if seen { // the portal saw the removal
+					f.set(func() { f.installed = false })
+					m.Code.appView(context.Background(), id, true)
+				}
+				f.set(func() { f.installed, f.inst, f.bad["inst-1"] = true, 1, true })
+				at = at.Add(time.Minute)
+				c.do(t, m, id)
+				if s := m.Code.appPeek(id); s.State != codeOK {
+					t.Fatalf("state %+v", s)
+				}
+				wantPick(t, m, codeKey("w1", "a"), "", "ada/tool", "inst-2")
+			})
+		}
+	}
+}
+
+// Given a job. Then it gets a new token each time, because the token must live as long as
+// possible, and only for its repository. A repository of a different owner gets none.
+func TestTheTokenOfAJob(t *testing.T) {
+	m, f := newCodeFixture(t)
+	f.appRepos = []string{"ada/tool"}
+	connectApp(t, m, f, "")
+	k := codeKey("w1", "a")
+	one, two := m.GHTokenFor(k, "", "ada/tool"), m.GHTokenFor(k, "", "ada/tool")
+	if one == "" || one == two || !slices.Equal(f.limited, []string{"tool"}) {
+		t.Fatalf("tokens %q %q for %v", one, two, f.limited)
+	}
+	if tok := m.GHTokenFor(k, "", "upstream/tool"); tok != "" {
+		t.Fatalf("a job for a repository of a different owner got %q", tok)
+	}
+}
+
+// Given an app that works. When the page of GitHub shows the old address again ("Back" in
+// the browser). Then the browser goes on, and the portal shows no fault.
+func TestTheReturnFromGitHubTwoTimes(t *testing.T) {
+	m, _ := newCodeFixture(t)
+	ctx := context.Background()
+	state, err := m.Code.StartApp("", "http://localhost:3210", "")
+	must(t, err)
+	id, next, err := m.Code.FinishApp(ctx, state, "good-code")
+	must(t, err)
+	id2, next2, err := m.Code.FinishApp(ctx, state, "good-code")
+	if err != nil || id2 != id || next2 != next || len(m.Code.Accounts()) != 1 {
+		t.Fatalf("the second time: %q %q %v, %d accounts", id2, next2, err, len(m.Code.Accounts()))
+	}
+}
+
+// Given agents that ask for accounts while the broker looks at the app. Then there is no
+// data race.
+func TestTheAppAndTheAgentsAtTheSameTime(t *testing.T) {
+	m, f := newCodeFixture(t)
+	f.appRepos = []string{"ada/tool"}
+	id := connectApp(t, m, f, "")
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 10 {
+			m.Code.appView(context.Background(), id, true)
+		}
+	})
+	wg.Go(func() {
+		for range 200 {
+			_, _ = m.Code.Has(codeKey("w1", "a"), "")
+		}
+	})
+	wg.Wait()
 }

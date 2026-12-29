@@ -1120,8 +1120,9 @@ request, sets the `Authorization` header and sends the request to GitHub.
 | `codeload.github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, `results-receiver.actions.githubusercontent.com`, `pipelines.actions.githubusercontent.com`, `productionresultssa0.blob.core.windows.net` to `productionresultssa31.blob.core.windows.net` | Nothing. These are download hosts. |
 
 **The account of a request.** The repository comes from the path (git, `/repos/<owner>/<name>`)
-or from a GraphQL request that names it, else from the user name of the proxy address, else it
-is the last repository of the run. The accounts of the agent are its token file, and each
+or from a GraphQL request that names it. The address of the next page of a list
+(`/repositories/<number>`) is about the last repository of the run. For each other request it
+is the user name of the proxy address, or else the last repository of the run. The accounts of the agent are its token file, and each
 account whose list "Who can use it" has the agent. With more than one, the proxy takes:
 
 1. the account that the owner selected for the repository;
@@ -1134,8 +1135,10 @@ The broker keeps an answer of GitHub for 10 minutes. After a change of the accou
 push that GitHub refused, it asks again.
 
 When GitHub refuses the start of a push, `git` shows
-`Groundcrew: no code account that this agent can use can push to <owner>/<name>.` and what the
-owner can do, and the page Now shows it (`code_needs` in `GET /api/state`).
+`Groundcrew: the code account of this agent cannot push to <owner>/<name>.` and what the agent
+and the owner can do. When no account of the agent can push there, the page Now shows it
+(`code_needs` in `GET /api/state`). When GitHub refuses the token of a GitHub App, the broker
+looks at the app again: the owner can have installed it again.
 
 | Status | When |
 |---|---|
@@ -1644,7 +1647,7 @@ These routes are in `codeaccounts_api.go`. They need the session. The file
 | Method | Path | What it does |
 |---|---|---|
 | `GET` | `/api/code-accounts` | `200` with `accounts` (below) and `problem`: why the last connection of a GitHub App failed, not there when it did not fail |
-| `POST` | `/api/code-accounts/token` | Body `{"token":"...","read_only":false}`. The broker saves the token only after GitHub accepted it. `201` with `{"id":"..."}`. `422` with `{"error":"...","code":"cannot_push","repo":"owner/name"}` when the token can push to none of its repositories; `"read_only":true` saves it also then. `400` with the reason in each other case. The first account is for all agents, each other one for nobody. With `access` (as below) in the body, this list is used |
+| `POST` | `/api/code-accounts/token` | Body `{"token":"...","read_only":false}`. The broker saves the token only after GitHub accepted it. `201` with `{"id":"..."}`. `422` with `{"error":"...","code":"cannot_push","repo":"owner/name"}` when the token can push to none of its repositories; `"read_only":true` saves it also then. `400` with the reason in each other case. The new account is for all agents when no other account can work (an app with no repositories does not count), else for nobody. With `access` (as below) in the body, this list is used |
 | `POST` | `/api/code-accounts/app` | Body `{"org":"","from":""}`: starts the connection of a GitHub App for the organization `org` (empty: the account of the owner). `from` is `onboarding` or empty: where the browser comes back to. `200` with `{"url":"/github/app/new?state=..."}`: open it in the browser |
 | `POST` | `/api/code-accounts/{id}/token` | Body as for a new token. Replaces the token. `204` |
 | `POST` | `/api/code-accounts/{id}/access` | Body `{"all":false,"scopes":[...],"agents":[...],"was":{...}}`, as for [a service](#who-can-use-a-service). `204`, or `409` when `was` is not the list of now |

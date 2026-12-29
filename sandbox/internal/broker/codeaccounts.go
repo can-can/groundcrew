@@ -43,7 +43,7 @@ const (
 	codeNeedKeep  = 7 * 24 * time.Hour
 	needsCheck    = time.Minute
 	tryReposMax   = ghReposShown // repositories that the check of a new token asks for
-	codeAccessMsg = "Groundcrew: no code account that this agent can use can push to %s. The owner can connect an account in the portal, on the page Sign-ins and keys.\n"
+	codeAccessMsg = "Groundcrew: the code account of this agent cannot push to %s. Push one more time: Groundcrew looks for a different account now. If this fails too, the owner can connect an account in the portal, on the page Sign-ins and keys.\n"
 	codeGoneMsg   = "Groundcrew: the code account for %s does not work now. The owner can see the cause in the portal, on the page Sign-ins and keys.\n"
 )
 
@@ -62,9 +62,9 @@ type CodeAccount struct {
 	Repos []string  `json:"repos,omitempty"`
 	Added time.Time `json:"added"`
 
-	// asBefore: the owner did not change the token of before the code accounts.
-	// An agent with a token file of its own does not get it.
-	asBefore bool
+	// AsBefore: the owner did not select who can use the token of before the code
+	// accounts. An agent with a token file of its own does not get it.
+	AsBefore bool `json:"as_before,omitempty"`
 }
 
 func (a CodeAccount) secret() string {
@@ -196,7 +196,7 @@ func (c *CodeAccounts) accounts() []CodeAccount {
 	there := !errors.Is(err, os.ErrNotExist)
 	switch {
 	case there && i < 0:
-		a := CodeAccount{ID: firstCodeAccount, Platform: platformGitHub, Way: wayToken, Access: Access{All: !c.closed}, asBefore: true}
+		a := CodeAccount{ID: firstCodeAccount, Platform: platformGitHub, Way: wayToken, Access: Access{All: !c.closed}, AsBefore: true}
 		if at, ok := c.m.Store.Time(secretGitHubToken); ok {
 			a.Added = at
 		}
@@ -220,7 +220,6 @@ func (c *CodeAccounts) change(id string, f func(list []CodeAccount, i int) error
 	for j := range list {
 		list[j].Repos = slices.Clone(list[j].Repos)
 	}
-	list[i].asBefore = false
 	if err := f(list, i); err != nil {
 		return err
 	}
@@ -228,21 +227,63 @@ func (c *CodeAccounts) change(id string, f func(list []CodeAccount, i int) error
 }
 
 // saved gives the accounts for the state file. The token of before the code accounts
-// has no entry while the owner changes nothing. After a fault of the file it has one:
+// has no entry while there is nothing to keep about it. After a fault of the file it has one:
 // else the next start gives it to all agents again. c.mu is held.
 func (c *CodeAccounts) saved(list []CodeAccount) []CodeAccount {
-	return slices.DeleteFunc(list, func(a CodeAccount) bool { return a.asBefore && !c.closed })
+	return slices.DeleteFunc(list, func(a CodeAccount) bool { return a.AsBefore && a.Owner == "" && len(a.Repos) == 0 && !c.closed })
 }
 
-// add saves a new account.
-func (c *CodeAccounts) add(a CodeAccount) error {
+// add saves a new account and its secret. The account is first: a secret with no account
+// is the token of before the code accounts, which is for all agents.
+func (c *CodeAccounts) add(a CodeAccount, secret string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	list := slices.DeleteFunc(c.saved(c.accounts()), func(o CodeAccount) bool { return o.ID == a.ID })
+	old := c.saved(c.accounts())
+	list := slices.DeleteFunc(slices.Clone(old), func(o CodeAccount) bool { return o.ID == a.ID })
+	at := len(list)
 	if a.ID == firstCodeAccount {
-		return c.save(slices.Insert(list, 0, a))
+		at = 0
 	}
-	return c.save(append(list, a))
+	if err := c.save(slices.Insert(list, at, a)); err != nil {
+		return err
+	}
+	if err := c.m.Store.Set(a.secret(), secret); err != nil {
+		_ = c.save(old)
+		return err
+	}
+	return nil
+}
+
+// FirstAccess tells who can use a new account when the owner does not say it: all agents
+// when no other account can work, else nobody. An app with no repositories does not count.
+func (c *CodeAccounts) FirstAccess() Access {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, there := firstThatWorks(c.accounts())
+	return Access{All: !there && !c.closed}
+}
+
+func firstThatWorks(list []CodeAccount) (CodeAccount, bool) {
+	i := slices.IndexFunc(list, func(a CodeAccount) bool { return a.App == nil || a.App.Installation != 0 })
+	if i < 0 {
+		return CodeAccount{}, false
+	}
+	return list[i], true
+}
+
+// SetFirst saves the token of the onboarding. It replaces the first token. When there is
+// none, the agents that can use it are those of the first other account.
+func (c *CodeAccounts) SetFirst(token string) error {
+	who := c.FirstAccess()
+	list := c.Accounts()
+	defer c.Forget()
+	if slices.ContainsFunc(list, func(a CodeAccount) bool { return a.ID == firstCodeAccount }) {
+		return c.m.Store.Set(secretGitHubToken, token)
+	}
+	if a, ok := firstThatWorks(list); ok {
+		who = a.Access
+	}
+	return c.add(CodeAccount{ID: firstCodeAccount, Platform: platformGitHub, Way: wayToken, Owner: c.tokenOwner(token), Access: who, Added: c.now().UTC()}, token)
 }
 
 // SetAccess saves who can use the account. was is the list that the owner saw (nil:
@@ -261,7 +302,7 @@ func (c *CodeAccounts) SetAccess(id string, a Access, was *Access) error {
 				return errOldList
 			}
 		}
-		list[i].Access = a
+		list[i].Access, list[i].AsBefore = a, false
 		log.Printf("code accounts: the owner set who can use %s: all %t, %d workspaces, %d agents", id, a.All, len(a.Scopes), len(a.Agents))
 		return nil
 	})
@@ -305,13 +346,10 @@ func (c *CodeAccounts) Connect(ctx context.Context, token string, who Access, re
 	if slices.ContainsFunc(accounts, func(a CodeAccount) bool { return a.ID == firstCodeAccount }) {
 		a.ID = newCodeID()
 	}
-	if err := c.m.Store.Set(a.secret(), token); err != nil {
+	if err := c.add(a, token); err != nil {
 		return "", err
 	}
-	if err := c.add(a); err != nil {
-		_ = c.m.Store.Delete(a.secret())
-		return "", err
-	}
+	c.setProblem("")
 	log.Printf("code accounts: the owner connected %s with a token (%s)", owner, a.ID)
 	c.lookAgain(ctx)
 	return a.ID, nil
@@ -369,6 +407,7 @@ func (c *CodeAccounts) Remove(id string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.apps.forget(id)
+	c.apps.unstart(id)
 	list := slices.DeleteFunc(c.saved(c.accounts()), func(o CodeAccount) bool { return o.ID == id })
 	log.Printf("code accounts: the owner removed %s (%s)", a.Owner, id)
 	return c.save(list)
@@ -428,6 +467,9 @@ func (c *CodeAccounts) try(ctx context.Context, token string, readOnly bool) (cl
 // tokenOwner tells whose repositories a token reaches: the one owner of all its
 // repositories, else the user of the token.
 func (c *CodeAccounts) tokenOwner(token string) string {
+	if c.m.GitHubUser == nil {
+		return ""
+	}
 	login := ""
 	if id, ok := c.m.GitHubUser.Identity(token); ok {
 		login = id.Name
@@ -453,12 +495,13 @@ type codeCand struct {
 	file string // the name of the token file
 	keep string // names the account in the kept answers; a different token has a different name
 	// token gives the token. repo not empty: the token can be only for this
-	// repository. It can ask GitHub.
-	token func(ctx context.Context, repo string) (string, error)
+	// repository. fresh: for a program that keeps it, so it must live as long as
+	// possible. It can ask GitHub.
+	token func(ctx context.Context, repo string, fresh bool) (string, error)
 }
 
-func fixedToken(v string) func(context.Context, string) (string, error) {
-	return func(context.Context, string) (string, error) { return v, nil }
+func fixedToken(v string) func(context.Context, string, bool) (string, error) {
+	return func(context.Context, string, bool) (string, error) { return v, nil }
 }
 
 // fileToken gives the token file of an agent: gh_pat_<agent-slug>, by its name and
@@ -493,7 +536,7 @@ func (c *CodeAccounts) candidates(k key.Key, agentName string) (out []codeCand, 
 		out = append(out, codeCand{file: file, keep: tokenHash(token), token: fixedToken(token)})
 	}
 	for _, a := range c.Accounts() {
-		if !a.Access.Has(k) || a.asBefore && token != "" || a.App != nil && a.App.Installation == 0 {
+		if !a.Access.Has(k) || a.AsBefore && token != "" || a.App != nil && a.App.Installation == 0 {
 			continue
 		}
 		cd, cerr := c.cand(a)
@@ -511,7 +554,9 @@ func (c *CodeAccounts) candidates(k key.Key, agentName string) (out []codeCand, 
 
 func (c *CodeAccounts) cand(a CodeAccount) (codeCand, error) {
 	if a.Way == wayApp {
-		return codeCand{acct: a, keep: a.ID, token: func(ctx context.Context, repo string) (string, error) { return c.appToken(ctx, a, repo) }}, nil
+		return codeCand{acct: a, keep: a.ID, token: func(ctx context.Context, repo string, fresh bool) (string, error) {
+			return c.appToken(ctx, a, repo, fresh)
+		}}, nil
 	}
 	v, err := c.m.Store.Get(a.secret())
 	if err != nil {
@@ -538,16 +583,21 @@ type CodeChoice struct {
 // that the owner selected, else the first one that can push, else the first one that
 // can read, else the first one. With one account, it does not ask GitHub.
 func (c *CodeAccounts) Pick(ctx context.Context, k key.Key, agentName, repo string) (CodeChoice, error) {
-	return c.pick(ctx, k, agentName, repo, "")
+	return c.pick(ctx, k, agentName, repo, "", false)
 }
 
-// PickFor is Pick for a machine that runs a job: the token of an app is only for
-// this repository.
+// PickToKeep is Pick for a sandbox that gets the token itself: the token is new.
+func (c *CodeAccounts) PickToKeep(ctx context.Context, k key.Key, agentName, repo string) (CodeChoice, error) {
+	return c.pick(ctx, k, agentName, repo, "", true)
+}
+
+// PickFor is Pick for a machine that runs a job: the token is new, and that of an app is
+// only for this repository.
 func (c *CodeAccounts) PickFor(ctx context.Context, k key.Key, agentName, repo string) (CodeChoice, error) {
-	return c.pick(ctx, k, agentName, repo, repo)
+	return c.pick(ctx, k, agentName, repo, repo, true)
 }
 
-func (c *CodeAccounts) pick(ctx context.Context, k key.Key, agentName, repo, only string) (CodeChoice, error) {
+func (c *CodeAccounts) pick(ctx context.Context, k key.Key, agentName, repo, only string, fresh bool) (CodeChoice, error) {
 	cands, err := c.candidates(k, agentName)
 	if len(cands) == 0 {
 		return CodeChoice{}, err
@@ -556,7 +606,7 @@ func (c *CodeAccounts) pick(ctx context.Context, k key.Key, agentName, repo, onl
 	if len(cands) > 1 && ghRepoName.MatchString(repo) {
 		best = c.best(ctx, cands, repo)
 	}
-	tok, err := best.token(ctx, only)
+	tok, err := best.token(ctx, only, fresh)
 	return CodeChoice{Account: best.acct.ID, Token: tok, app: best.acct.App}, err
 }
 
@@ -575,6 +625,9 @@ func (a codeAgent) Pick(ctx context.Context, repo string) (CodeChoice, error) {
 
 func (a codeAgent) Pushed(repo string) { a.c.Pushed(repo) }
 
+// Dead looks at an app again: a person can remove it at GitHub and install it again.
+func (a codeAgent) Dead(account string) { a.c.deadToken(account) }
+
 // Refused does not keep the agent waiting.
 func (a codeAgent) Refused(repo string) {
 	go func() {
@@ -586,10 +639,15 @@ func (a codeAgent) Refused(repo string) {
 
 // best gives the account for repo.
 func (c *CodeAccounts) best(ctx context.Context, cands []codeCand, repo string) codeCand {
-	for _, cd := range cands {
-		if slices.ContainsFunc(cd.acct.Repos, func(r string) bool { return strings.EqualFold(r, repo) }) {
-			return cd
+	// The one that the owner selected is the first one, but it can lose its rights.
+	if i := slices.IndexFunc(cands, func(cd codeCand) bool {
+		return slices.ContainsFunc(cd.acct.Repos, func(r string) bool { return strings.EqualFold(r, repo) })
+	}); i >= 0 {
+		selected := cands[i]
+		if c.reachOf(ctx, selected, repo) == reachUnknown {
+			return selected
 		}
+		cands = slices.Insert(slices.Delete(slices.Clone(cands), i, i+1), 0, selected)
 	}
 	best, level := cands[0], reachNone
 	for _, cd := range cands {
@@ -621,14 +679,15 @@ type reachResult struct {
 
 func reachKey(keep, repo string) string { return keep + "|" + strings.ToLower(repo) }
 
-// known gives the kept answer for the account and the repository.
-func (c *CodeAccounts) known(keep, repo string) reachLevel {
+// known gives the kept answer for the account and the repository. old: it is time to ask
+// again.
+func (c *CodeAccounts) known(keep, repo string) (level reachLevel, old bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r, ok := c.reach[reachKey(keep, repo)]; ok {
-		return r.level
+		return r.level, !c.now().Before(r.until)
 	}
-	return reachUnknown
+	return reachUnknown, true
 }
 
 // reachOf tells what the account can do in repo. It keeps the answer of GitHub for
@@ -643,7 +702,7 @@ func (c *CodeAccounts) reachOf(ctx context.Context, cd codeCand, repo string) re
 		return r.level
 	}
 	level := reachUnknown
-	switch token, err := cd.token(ctx, ""); {
+	switch token, err := cd.token(ctx, "", false); {
 	case errors.Is(err, errAppGone):
 		level = reachNone
 	case err == nil:

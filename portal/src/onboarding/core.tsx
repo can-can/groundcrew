@@ -337,6 +337,7 @@ export function GitHub() {
   const saves = useBusy(save);
   const refused = useError(save);
   const [opened, setOpened] = useState(false);
+  const [again, setAgain] = useState(false); // a new app in place of the one that is not finished
   const [org, setOrg] = useState<string | null>(null); // null: the repositories of the person
   const accounts = useCodeAccounts();
   const good = st.state === "done";
@@ -410,7 +411,7 @@ export function GitHub() {
   );
   // GitHub made the app, and the person did not select the repositories yet.
   const half = accounts.data?.accounts.find((a) => a.state === "pending" && a.app);
-  if (half?.app && !opened && !refused)
+  if (half?.app && !opened && !refused && !again)
     return (
       <Screen key="half" title="Select the repositories" view={view} shows={{ ...shows, cargo: false }}>
         <p>GitHub made the app. Select the repositories there, then GitHub brings you back.</p>
@@ -418,6 +419,12 @@ export function GitHub() {
           <a id="onb-finish" className="big" href={half.app.manage}>
             Continue on GitHub
           </a>
+          <Lite id="onb-again" onClick={() => setAgain(true)}>
+            Start again
+          </Lite>
+          <Lite id="onb-have" onClick={() => setOpened(true)}>
+            Use a token
+          </Lite>
           {skip}
         </div>
         <ErrorLine id="onb-skip" />

@@ -74,7 +74,7 @@ async function checks({ world, check, expect, reload, focusId, flat, posts, onb,
     "github-field": ["github", agent(), click("onb-have"), T, ["GitHub token", "The broker keeps the token. The sandbox of a task cannot see it."]],
     "github-refused": ["github", agent({ github: "failed" }), null, T, ["GitHub refused the token (HTTP 401).", "Create a new token on GitHub"]],
     "github-check": ["github", agent({ github: "running" }), null, T, ["Groundcrew asks GitHub"]],
-    "github-app-half": ["github", x => { agent()(x); x.code = [code.app({ state: "pending", repos: [], repos_known: false })]; }, null, "Select the repositories", ["GitHub made the app.", "Continue on GitHub", "Skip for now"]],
+    "github-app-half": ["github", x => { agent()(x); x.code = [code.app({ state: "pending", repos: [], repos_known: false })]; }, null, "Select the repositories", ["GitHub made the app.", "Continue on GitHub", "Start again", "Use a token", "Skip for now"]],
     "github-app-done": ["github", token({ token: { way: "app", login: "ada", ends: null, ends_soon: false, repos_known: true, repos: ["ada/tool"], repo_count: 1, more_repos: false } }), null, "GitHub is connected", ["Groundcrew can use 1 repository.", "ada/tool", "The broker keeps the key of the app.", "Continue"]],
     "github-done": ["github", token(), null, "GitHub accepts the token", ["Continue"]],
     "github-repos": ["github", token({ token: { login: "ada", ends: "2027-02-25T08:00:00Z", ends_soon: false, repos_known: true, repos: ["ada/shop-app", "ada/shop-api"], repo_count: 2, more_repos: false } }), null, "GitHub accepts the token",
@@ -340,6 +340,12 @@ async function checks({ world, check, expect, reload, focusId, flat, posts, onb,
     await p.click("#onb-app");
     await p.waitForURL(/oauth-start\?github=app/);
     expect(posts() === '/api/code-accounts/app {"org":"globex","from":"onboarding"}', n + ": " + posts());
+  });
+  // The person selected the wrong account at GitHub: there is a way back.
+  await check("onboarding-github-again", "#onboarding/github", { prep: x => { agent()(x); x.code = [code.app({ state: "pending", repos: [], repos_known: false })]; }, onboarding: true, calm: true }, async (p, n) => {
+    await p.click("#onb-again");
+    await p.waitForSelector("#onb-app");
+    expect(await p.locator("#onb-org-on, #onb-have, #onb-skip").count() === 3, n + ": all ways are there");
   });
   await check("onboarding-skip-github", "#onboarding/github", { prep: agent(), onboarding: true, calm: true }, async (p, n) => {
     await p.click("#onb-skip");

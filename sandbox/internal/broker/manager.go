@@ -846,7 +846,7 @@ func (m *Manager) envFileFor(ctx context.Context, req wire.RunRequest, prog stri
 		if req.Repo != nil {
 			repo = req.Repo.Name
 		}
-		c, err := m.Code.Pick(ctx, req.Key, req.AgentName, repo)
+		c, err := m.Code.PickToKeep(ctx, req.Key, req.AgentName, repo)
 		if err != nil {
 			return nil, err
 		}

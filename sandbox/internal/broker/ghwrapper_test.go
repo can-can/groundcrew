@@ -48,6 +48,7 @@ func TestTheWrapperOfGhGivesTheRepository(t *testing.T) {
 		{"no repository", "", "x", nil, []string{"api", "user"}},
 		{"not a name", "", "x", nil, []string{"-R", "a b|c/d&e", "api", "user"}},
 		{"a folder", "/srv/git/tool.git", "x", nil, []string{"pr", "list"}},
+		{name: "a text that looks like a flag", origin: "https://github.com/ada/tool.git", args: []string{"issue", "create", "--body", "-R", "--title", "-Rx/y"}, want: "ada%2Ftool"},
 	} {
 		want := "http://" + c.want + ":abc123@10.0.0.2:8191|/ca.pem|" + strings.Join(c.args, ",") + ","
 		if got := run(repo(c.origin), append(c.env, on...), c.args...); got != want {
