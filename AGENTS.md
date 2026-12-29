@@ -41,12 +41,16 @@ Run Go only in a container, not on the computer of a person.
 |---|---|
 | Go code | `make -C sandbox check` |
 | The portal | `make -C sandbox portal-check` (format, types, unit tests), then `make -C sandbox page-check` (the browser), and look at the screenshots |
+| The portal in a Groundcrew sandbox | `node sandbox/pagecheck/run.js` builds the portal, runs the browser checks and saves the screenshots in `sandbox/pagecheck/shots/` |
 | `sandbox/meshhost/` | `make -C sandbox mesh-check` |
 | `scripts/` | The files in `scripts/test/`. The first lines of each file have its command |
 | All of them | `bash scripts/test/suites.sh`, or with names: `lint scripts broker others portal pages race mesh` |
 
-A sandbox of Groundcrew has no Docker, so these commands do not work in it. If you
-have the program `linux-run`, send them as a job:
+To run only some browser checks in the sandbox, give a regular expression for
+their names, for example `ONLY='^setup-' node sandbox/pagecheck/run.js`.
+To test the command itself, run `node sandbox/pagecheck/run_test.js`.
+
+For commands that need Docker, send a Linux job from the sandbox:
 
     linux-run submit -C . --timeout 90m -- bash scripts/test/suites.sh
 
@@ -118,6 +122,8 @@ that a test can catch belongs in a test, not here.
 
 **Portal**
 
+- A sandbox shell can start without `NODE_PATH` and `PLAYWRIGHT_BROWSERS_PATH`.
+  The sandbox image has playwright-core with npm and FFmpeg in `/opt/playwright`.
 - The portal has few packages, with exact versions, and they install with
   `--ignore-scripts`. Before you add one, look if the browser or React can do it.
 - TanStack Query removes the error of a query with no data at each new read. Use

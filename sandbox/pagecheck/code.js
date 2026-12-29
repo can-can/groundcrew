@@ -43,7 +43,7 @@ function api(w, p, method, json, fail) {
   return fail(404, "no such path");
 }
 
-async function checks({ world, check, expect, reload, full, focusId, flat, sizes, posts }) {
+async function checks({ world, check, expect, reload, full, focusId, flat, sizes, posts, OUT }) {
   const w = world;
   const two = x => { x.code.push(app()); };
   const list = p => p.locator("section.codes"), line = (p, id) => p.locator(`[data-account="${id}"]`);
@@ -76,7 +76,7 @@ async function checks({ world, check, expect, reload, full, focusId, flat, sizes
     await drawer(p).waitFor();
     expect((await flat(drawer(p))).includes("You copy nothing, and it has no end date."), n + ": the form: " + await flat(drawer(p)));
     await p.waitForTimeout(400);
-    await p.screenshot({ path: "/out/" + n + ".png" });
+    await p.screenshot({ path: OUT + "/" + n + ".png" });
     await p.click("#code-org");
     await p.click('[id="do:code-app"]');
     expect(!w().calls.length && (await flat(drawer(p))).includes("Give the name of the organization"), n + ": an organization needs its name: " + posts());
@@ -114,7 +114,7 @@ async function checks({ world, check, expect, reload, full, focusId, flat, sizes
     await p.keyboard.press("Enter");
     await p.waitForSelector("text=This token can read ada/tool, but it cannot push to it.");
     await p.waitForTimeout(300);
-    await p.screenshot({ path: "/out/" + n + "-cannot-push.png" });
+    await p.screenshot({ path: OUT + "/" + n + "-cannot-push.png" });
     expect(w().code.length === 1, n + ": the token is saved");
     // GitHub does not answer the second time: the token stays, and the page tells why.
     w().codeOff = true;
@@ -133,7 +133,7 @@ async function checks({ world, check, expect, reload, full, focusId, flat, sizes
     await p.click("[aria-label='All of App']");
     await p.waitForFunction(() => !document.querySelector("dialog.drawer[open] .nobody"));
     await p.waitForTimeout(200);
-    await p.screenshot({ path: "/out/" + n + "-connected.png" });
+    await p.screenshot({ path: OUT + "/" + n + "-connected.png" });
     await p.click("#code-done");
     await p.waitForFunction(() => location.hash === "#access" && !document.querySelector("dialog.drawer[open]"));
     expect(w().code[1].access.scopes[0].scope === "ws-app" && (await flat(line(p, "5d20aa"))).includes("ada Token, 1 repository All of App Can push"), n + ": the list: " + await flat(list(p)));

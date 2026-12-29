@@ -1,7 +1,7 @@
 // The checks of the onboarding (#onboarding): one step on each screen, over the picture of
 // an apron. run.js uses signIn() for the fake sign-ins, and checks().
 
-const code = require("/check/code.js");
+const code = require("./code.js");
 const claudeLink = "https://claude.com/cai/oauth/authorize?code=true&state=sample";
 const codexLink = "https://auth.openai.com/codex/device";
 const SAID = "I am Claude Code, and I work in a sandbox.";
