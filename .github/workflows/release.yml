@@ -1,0 +1,116 @@
+# The release of a version. A person starts each step by hand (Actions, Release, Run workflow):
+#
+#   try      builds the images, installs them on the machine of the job, and publishes nothing
+#   publish  builds the images for ghcr.io, and installs them on four clean machines. Nobody
+#            gets the version yet. The files for the website are in the artifact "release"
+#   newest   makes the version the newest one for "docker run ... ghcr.io/can-can/groundcrew".
+#            Do it together with the files on the website
+#   check    installs the newest version from the website on four clean machines
+name: Release
+run-name: ${{ inputs.step }} ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version, for example 0.1.0
+        required: true
+        type: string
+      step:
+        description: The step
+        required: true
+        type: choice
+        options: [try, publish, newest, check]
+        default: try
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+env:
+  VERSION: ${{ inputs.version }}
+  GC_BUILDER: release
+
+jobs:
+  try:
+    if: ${{ inputs.step == 'try' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GC_REGISTRY: localhost:5000/gc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh scripts/release-machine.sh
+      - name: A registry on this machine
+        run: docker run -d --name registry -p 127.0.0.1:5000:5000 registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 # registry:2
+      - run: sh scripts/release.sh "$VERSION"
+      - run: sh scripts/release-list.sh release >> "$GITHUB_STEP_SUMMARY"
+      - run: docker buildx rm release
+      - run: sh scripts/test/install_real.sh release direct
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+
+  publish:
+    if: ${{ inputs.step == 'publish' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh scripts/release-machine.sh
+      - name: Sign in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf %s "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - run: sh scripts/release.sh "$VERSION"
+      - run: sh scripts/release-list.sh release >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+
+  # With no sign-in to ghcr.io, as each person has it.
+  install:
+    needs: publish
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || inputs.step == 'check') }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-latest, ubuntu-24.04-arm]
+        way: [direct, container]
+    env:
+      FROM: ${{ inputs.step == 'check' && 'https://ez2.dev/groundcrew' || 'release' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ inputs.step == 'publish' }}
+        with:
+          name: release
+          path: release
+      - run: df -h / && sh scripts/test/install_real.sh "$FROM" ${{ matrix.way }}
+
+  newest:
+    if: ${{ inputs.step == 'newest' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Sign in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf %s "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - run: docker buildx imagetools create -t ghcr.io/can-can/groundcrew:latest "ghcr.io/can-can/groundcrew:$VERSION"

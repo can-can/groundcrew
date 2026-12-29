@@ -753,6 +753,8 @@ have this boundary: it builds its images from the files that the person has.
   of the person runs it with the rights of that user. A person who controls that
   website, or the registry account that has our images, controls each computer that
   installs or updates after that. There is no signature on the script or on the images.
+  The workflow `.github/workflows/release.yml` builds the images on machines of GitHub,
+  from the branch `main`. A person who has write access to the repository can start it.
   A release takes three images (execd, relay, artifacts) again from the registry when their
   inputs did not change (`release.sh`, `publish_changed`). So after a change of the registry
   by another person, check or delete the tags `inputs-*` before the next release.

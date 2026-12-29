@@ -69,7 +69,7 @@ scripts() {
   part groundcrew "${on[@]}" alpine:3 sh -c 'apk add -q git && sh /gc/scripts/test/groundcrew_test.sh' &
   part join "${on[@]}" --network none bash:3.2 bash /gc/scripts/test/join_test.sh &
   part join-linux "${on[@]}" --network none bash:3.2 bash /gc/scripts/test/join_linux_test.sh &
-  part shellcheck "${on[@]}" -w /gc koalaman/shellcheck:stable -S warning linux/join.sh adapters/multica/check-instructions.sh scripts/programs.sh scripts/lib-release.sh scripts/lib-helper.sh scripts/release.sh scripts/test/release_test.sh scripts/test/helper_test.sh scripts/lib-host.sh install/start.sh install/install.sh scripts/test/start_test.sh scripts/test/install_test.sh scripts/test/suites.sh scripts/test/join_linux_test.sh &
+  part shellcheck "${on[@]}" -w /gc koalaman/shellcheck:stable -S warning linux/join.sh adapters/multica/check-instructions.sh scripts/programs.sh scripts/lib-release.sh scripts/lib-helper.sh scripts/release.sh scripts/release-machine.sh scripts/release-list.sh scripts/test/release_test.sh scripts/test/install_real.sh scripts/test/helper_test.sh scripts/lib-host.sh install/start.sh install/install.sh scripts/test/start_test.sh scripts/test/install_test.sh scripts/test/suites.sh scripts/test/join_linux_test.sh &
   parts
 }
 
