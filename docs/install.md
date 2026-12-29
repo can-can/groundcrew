@@ -4,12 +4,7 @@ This document takes you from nothing to a first finished task.
 
 > **What was tested, and where.** `scripts/tested-engines.txt` names the Docker
 > engines that the install was tested on. **Docker Desktop is not tested on a real
-> computer.**
->
-> Groundcrew is not released. Until the release, the images are private and
-> `https://ez2.dev/groundcrew/install.sh` is not there: only
-> [the install from the repository](#from-the-repository) works for each person.
-> Read `docs/threat-model.md` before you give Groundcrew a token that has value.
+> computer.** Read `docs/threat-model.md` before you give Groundcrew a token that has value.
 
 Contents:
 

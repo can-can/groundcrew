@@ -12,7 +12,7 @@ using the subscriptions you already have.
 See [`docs/portal/README.md`](docs/portal/README.md) for a walkthrough of all
 portal screens.
 
-**Status: early, with no release yet.** It is in daily use on one installation. No
+**Status: an early version.** It is in daily use on one installation. No
 person outside the project did a security review of it. It was tested on OrbStack
 (macOS) and on Docker Engine (Ubuntu), and not on Docker Desktop. Where a document says
 "not verified", nobody tested that part.
@@ -49,12 +49,31 @@ broker and one web portal, with minimal configuration:
 
 ## Quick start
 
-Groundcrew needs Docker with Docker Compose and a subscription for at least one
-supported agent program (Claude Code, Codex, Grok, or Antigravity). See
+Groundcrew needs Docker and a subscription for at least one supported agent
+program (Claude Code, Codex, Grok, or Antigravity). See
 [`scripts/tested-engines.txt`](scripts/tested-engines.txt) for tested Docker
 engines.
 
+```sh
+curl -fsSL https://ez2.dev/groundcrew/install.sh | sh
+```
+
+This gets the images, starts the services, and prints a one-time link to the portal
+at `http://localhost:3200` (valid for 30 minutes, one use). It writes the folder
+`~/.groundcrew` and the command `groundcrew`:
+
+- `groundcrew open` gives a new link.
+- `groundcrew update` gets the newest version without stopping active runs.
+- `groundcrew uninstall` removes the services and the images.
+
+Your coding agent can do it too: "Read https://ez2.dev/groundcrew/agent.md and
+install Groundcrew for me." [`docs/install.md`](docs/install.md) has all the steps,
+and a way with [one container](docs/install.md#one-container).
+
 ### Install from this repository
+
+This way builds the images. It is for a person who changes the code, and it needs
+Docker Compose.
 
 ```sh
 git clone https://github.com/can-can/groundcrew.git
