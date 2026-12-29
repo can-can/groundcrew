@@ -18,6 +18,9 @@ esac
 start="$(date +%s)"
 step() { echo "== $(($(date +%s) - start)) s: $* =="; }
 fail() { echo "install_real: $*" >&2; exit 1; }
+# bad tells a fault, and the next checks run too.
+faults=0
+bad() { faults=$((faults + 1)); echo "install_real: FAULT: $*" >&2; }
 
 # there prints all that Docker has. An uninstall gives the same list as before the install.
 there() {
@@ -66,22 +69,23 @@ until groundcrew info --json > "$tmp/info.json" &&
   sleep 5
 done
 jq -r '.steps[] | "\(.state)\t\(.id)\t\(.detail // "")"' "$tmp/info.json"
-jq -e '(.missing // []) == []' "$tmp/info.json" >/dev/null || fail "a program did not come: $(jq -c .missing "$tmp/info.json")"
-[ "$(jq -r .next "$tmp/info.json")" = sign_in ] || fail "the next step is not the sign-in"
+jq -e '(.missing // []) == []' "$tmp/info.json" >/dev/null || bad "a program did not come: $(jq -c .missing "$tmp/info.json")"
+[ "$(jq -r .next "$tmp/info.json")" = sign_in ] || bad "the next step is not the sign-in"
 
 step "the one-time link opens the portal"
 link="$(groundcrew open)"
 page="${link%%/#link=*}"
-curl -fsS "$page/" | grep -q '<div id="root">' || fail "the portal does not open"
-[ "$(curl -s -o /dev/null -w '%{http_code}' "$page/api/state")" = 401 ] || fail "the portal is open with no sign-in"
-curl -fsS -o /dev/null -c "$tmp/cookies" -H 'Content-Type: application/json' -H "Origin: $page" \
-  -d "{\"code\":\"${link##*#link=}\"}" "$page/api/sign-in/link" || fail "the link does not sign in"
-curl -fsS -b "$tmp/cookies" "$page/api/state" | jq -e type >/dev/null || fail "the portal gives no state after the sign-in"
+curl -fsS "$page/" | grep -q '<div id="root"' || bad "the portal does not open"
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$page/api/state")" = 401 ] || bad "the portal is open with no sign-in"
+curl -fsS -o /dev/null -c "$tmp/cookies" -H 'X-Broker-Page: 1' -H 'Content-Type: application/json' -H "Origin: $page" \
+  -d "{\"code\":\"${link##*#link=}\"}" "$page/api/sign-in/link" || bad "the link does not sign in"
+curl -fsS -b "$tmp/cookies" "$page/api/state" | jq -e type >/dev/null || bad "the portal gives no state after the sign-in"
 docker system df
 
 step "the uninstall leaves nothing"
 echo groundcrew | groundcrew uninstall --delete-data
-[ ! -e "$HOME/.groundcrew" ] || { ls -la "$HOME/.groundcrew"; fail "the folder ~/.groundcrew is there still"; }
+[ ! -e "$HOME/.groundcrew" ] || { ls -la "$HOME/.groundcrew"; bad "the folder ~/.groundcrew is there still"; }
 there | sort > "$tmp/after"
-diff "$tmp/before" "$tmp/after" || fail "Docker has something that was not there before (or the opposite)"
+diff "$tmp/before" "$tmp/after" || bad "Docker has something that was not there before (or the opposite)"
+[ "$faults" = 0 ] || fail "$faults fault(s)"
 step "good"
