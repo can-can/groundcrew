@@ -27,7 +27,7 @@ RUN set -eu; \
     install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${TARGETARCH}/bin/gh" /usr/local/bin/gh; \
     install -D -m 0644 "/tmp/gh_${GH_VERSION}_linux_${TARGETARCH}/LICENSE" /licenses/gh/LICENSE
 
-# ---- Stage 1c: Claude Code, Antigravity (agy) and Grok ----
+# ---- Stage 1c: Claude Code, Codex, Antigravity (agy) and Grok ----
 # Versions, addresses and checksums: scripts/programs.txt.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS programs
 ARG TARGETARCH
@@ -78,7 +78,6 @@ COPY scripts/licenses.sh /
 RUN sh /licenses.sh go /licenses/groundcrew/go.txt ./cmd/macos-run ./cmd/web-fetch ./cmd/usage ./cmd/gc-task ./cmd/audio-mcp ./cmd/mobbin-mcp
 
 FROM node@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS public
-ARG CODEX_VERSION=0.179.0
 ARG PLAYWRIGHT_VERSION=1.66.1
 
 # Telemetry / phone-home off at build time too (npm and Claude Code).
@@ -113,12 +112,6 @@ RUN apt-get update \
     ffmpeg webp bc \
     chromium fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/*
-
-# The npm package of Codex has no license file.
-RUN npm install -g "@openai/codex@${CODEX_VERSION}" \
- && npm cache clean --force \
- && mkdir -p /usr/share/licenses/codex \
- && for f in LICENSE NOTICE; do curl -fsSL -o "/usr/share/licenses/codex/$f" "https://raw.githubusercontent.com/openai/codex/rust-v${CODEX_VERSION}/$f" || exit 1; done
 
 # Browser for web pages and web projects: Debian Chromium, driven by
 # playwright-core (require() finds it through NODE_PATH). The link makes
