@@ -93,7 +93,7 @@ function Repos({ account: a, list }: { account: CodeAccount; list: CodeAccount[]
       {a.state === "ok" && a.repos_known && !a.repo_count && <Empty>GitHub gives no repository for it.</Empty>}
       {a.app && (
         <div className="block">
-          <p className="sub">You select the repositories on GitHub. A new one is here in one minute.</p>
+          <p className="sub">You select the repositories on GitHub. After a change, GitHub brings you back here.</p>
           <div className="bar">
             <OutLink id="code-manage" className="btn" href={a.app.manage}>
               Select repositories on GitHub

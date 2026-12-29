@@ -23,7 +23,7 @@ To make the pictures again, run the check and copy the files from
 | [12-service-own-oauth-app.png](12-service-own-oauth-app.png) | A service that connects with your own OAuth app: the steps and the callback address. | `connect-oauth-computer-light.png` |
 | [13-service-account-data.png](13-service-account-data.png) | A service that connects with account data in named fields. | `connect-account-computer-light.png` |
 | [14-machines.png](14-machines.png) | The page Machines: a Mac is a hangar with a place for each job. | `page-macs-jobs-computer-light.png` |
-| [15-sign-ins-and-keys.png](15-sign-ins-and-keys.png) | The page Sign-ins and keys: the sign-in and the usage of each program, and a line with the time when each key ends. | `page-keys-ending-computer-light.png` |
+| [15-sign-ins-and-keys.png](15-sign-ins-and-keys.png) | The page Sign-ins and keys: the sign-in and the usage of each program, the code accounts, and a line with the time when each key ends. | `page-keys-ending-computer-light.png` |
 | [16-at-a-usage-limit.png](16-at-a-usage-limit.png) | At a usage limit: one program that waits, two tasks that wait, and the button "Run now". | `limit-computer-light.png` |
 | [17-settings-setup.png](17-settings-setup.png) | The page Settings with its seven parts. The part "Setup" has the steps of the installation. | `page-settings-setup-computer-light.png` |
 | [18-settings-health.png](18-settings-health.png) | The part "Versions and health": the services, the daily check, the backups and the sandboxes. | `page-settings-health-computer-light.png` |
@@ -34,3 +34,4 @@ To make the pictures again, run the check and copy the files from
 | [23-onboarding-tools.png](23-onboarding-tools.png) | The onboarding, part "More": connect a tool. | `onboarding-tools-computer-light.png` |
 | [24-onboarding-phone-dark.png](24-onboarding-phone-dark.png) | The onboarding on a phone in dark mode. | `onboarding-tools-phone-dark.png` |
 | [25-add-adapter.png](25-add-adapter.png) | "Add adapter" on the page Setup, for a sample platform: the setup helper gets the adapter. | `cards-adapter-add-1200-light.png` |
+| [26-code-account.png](26-code-account.png) | One code account, connected with a GitHub App: its repositories, who can use it, and its connection. | `code-app.png` |
