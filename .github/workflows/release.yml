@@ -34,17 +34,25 @@ env:
   GC_BUILDER: release
 
 jobs:
+  # Each machine builds for its own type of computer, with a registry of its own.
   try:
     if: ${{ inputs.step == 'try' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, machine: ubuntu-latest }
+          - { arch: arm64, machine: ubuntu-24.04-arm }
     env:
       GC_REGISTRY: localhost:5000/gc
+      GC_PLATFORMS: linux/${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sh scripts/release-machine.sh
+      - run: docker buildx create --name release --driver-opt network=host --bootstrap
       - name: A registry on this machine
         run: docker run -d --name registry -p 127.0.0.1:5000:5000 registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 # registry:2
       - run: sh scripts/release.sh "$VERSION"
@@ -53,13 +61,21 @@ jobs:
       - run: sh scripts/test/install_real.sh release direct
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release
+          name: release-${{ matrix.arch }}
           path: release
 
-  publish:
+  images:
     if: ${{ inputs.step == 'publish' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, machine: ubuntu-latest }
+          - { arch: arm64, machine: ubuntu-24.04-arm }
+    env:
+      GC_PLATFORMS: linux/${{ matrix.arch }}
     permissions:
       contents: read
       packages: write
@@ -67,12 +83,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sh scripts/release-machine.sh
+      - run: docker buildx create --name release --driver-opt network=host --bootstrap
       - name: Sign in to ghcr.io
         env:
           TOKEN: ${{ github.token }}
         run: printf %s "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - run: sh scripts/release.sh "$VERSION"
+      - run: sh scripts/release.sh "$VERSION" images
+
+  publish:
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Programs of arm64 run in QEMU, for the small setup image
+        run: docker run --rm --privileged tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+      - run: docker buildx create --name release --driver-opt network=host --bootstrap
+      - name: Sign in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf %s "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - run: sh scripts/release.sh "$VERSION" join
       - run: sh scripts/release-list.sh release >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

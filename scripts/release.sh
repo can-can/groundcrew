@@ -1,7 +1,7 @@
 #!/bin/sh
 #
-# release.sh VERSION: builds the images of a version for the two types of
-# computers, sends them to the registry, and writes the folder release/:
+# release.sh VERSION [images | join]: builds the images of a version for the two types
+# of computers, sends them to the registry, and writes the folder release/:
 #
 #   release.env   the version and the address of the setup image. An installation
 #                 reads it, so this file makes the version the newest one
@@ -22,18 +22,30 @@
 #                  reaches it with a different name (for tests)
 #   GC_PLATFORMS   default: linux/amd64,linux/arm64
 #   GC_BUILDER     a builder of "docker buildx", for example one with limits
+#
+# A computer builds slowly for a different type of computer. So the workflow Release
+# does it in two steps:
+#
+#   images   on a machine of each type, with GC_PLATFORMS=<its type>: builds the images of
+#            this type, and stops
+#   join     then on one machine: makes one address of them, and does all the rest
 set -eu
 
 cd "$(dirname "$0")/.."
-version="${1:-}"
-if [ $# -ne 1 ] || ! printf '%s\n' "$version" | grep -qxE '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'; then
-  echo "usage: sh scripts/release.sh VERSION (for example 0.1.0)" >&2
+version="${1:-}" step="${2:-all}"
+case "$step" in all | images | join) ;; *) version="" ;; esac
+if [ $# -gt 2 ] || ! printf '%s\n' "$version" | grep -qxE '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'; then
+  echo "usage: sh scripts/release.sh VERSION [images | join] (for example 0.1.0)" >&2
   exit 2
 fi
 registry="${GC_REGISTRY:-ghcr.io/can-can}"
 address="${GC_ADDRESS:-$registry}"
 platforms="${GC_PLATFORMS:-linux/amd64,linux/arm64}"
 out="$PWD/release"
+# suffix prints the end of the tags for the types of computers $1: -linux-arm64
+suffix() { printf -- '-%s' "$1" | tr ',/' '--'; }
+own=""
+[ "$step" != images ] || own="$(suffix "$platforms")"
 [ -z "$(git status --porcelain)" ] || echo "Changes that are not committed are not in this version." >&2
 
 tmp="$(mktemp -d)"
@@ -45,13 +57,25 @@ cd "$tmp/src"
 
 buildx() { command="$1"; shift; docker buildx "$command" ${GC_BUILDER:+--builder "$GC_BUILDER"} "$@"; }
 
+# join gives the images $1:$2-<type> of all types of computers the one address $1:$3.
+join() {
+  parts=""
+  for p in $(echo "$platforms" | tr , ' '); do parts="$parts $registry/$1:$2$(suffix "$p")"; done
+  # shellcheck disable=SC2086
+  buildx imagetools create -t "$registry/$1:$3" $parts
+  echo "{\"containerimage.digest\": \"$(buildx imagetools inspect "$registry/$1:$3" --format '{{.Manifest.Digest}}')\"}" > "$tmp/$1.json"
+}
 # publish builds the image $1 and sends it to the registry. The rest is for the
 # build. The digest is in $tmp/$1.json.
 publish() {
   name="$1"
   shift
+  if [ "$step" = join ] && [ "$name" != groundcrew ]; then
+    join "$name" "$version" "$version"
+    return
+  fi
   buildx build --platform "$platforms" --provenance=false --push --metadata-file "$tmp/$name.json" \
-    -t "$registry/$name:$version" --label "org.opencontainers.image.version=$version" \
+    -t "$registry/$name:$version$own" --label "org.opencontainers.image.version=$version" \
     --label org.opencontainers.image.source=https://github.com/can-can/groundcrew "$@"
 }
 # publish_changed is publish for an image that stays in an update when its inputs are
@@ -59,11 +83,16 @@ publish() {
 # the agents in an update. $2 is the script that knows the checksum of the inputs.
 publish_changed() {
   name="$1"
-  same="$registry/$name:inputs-$(sh "$2" --checksum)-$(echo "$platforms" | tr ',/' '--')"
+  inputs="inputs-$(sh "$2" --checksum)"
+  same="$registry/$name:$inputs$(suffix "$platforms")"
   shift 2
   if found="$(buildx imagetools inspect "$same" --format '{{.Manifest.Digest}}' 2>/dev/null)" && [ -n "$found" ]; then
     echo "{\"containerimage.digest\": \"$found\"}" > "$tmp/$name.json"
     echo "The inputs are those of $same."
+    return
+  fi
+  if [ "$step" = join ]; then
+    join "$name" "$inputs" "$inputs$(suffix "$platforms")"
     return
   fi
   buildx build --platform "$platforms" --provenance=false --push --metadata-file "$tmp/$name.json" \
@@ -72,15 +101,18 @@ publish_changed() {
 digest() { sed -n 's/.*"containerimage.digest": *"\(sha256:[0-9a-f]*\)".*/\1/p' "$tmp/$1.json"; }
 
 # part runs the command $1 for the image $2 in the background, with its own log.
-part() { ("$@" > "$tmp/logs/$2" 2>&1 || touch "$tmp/logs/$2.failed") & }
+part() { ("$@" > "$tmp/logs/$2" 2>&1 && echo "$2: $(($(date +%s) - begin)) s" || touch "$tmp/logs/$2.failed") & }
+begin="$(date +%s)"
 
 echo "== The images of $version for $platforms =="
-mkdir "$tmp/execd"
-sh scripts/build-execd.sh --source > "$tmp/execd.tar"
-tar -x -C "$tmp/execd" -f "$tmp/execd.tar"
-# build-execd.sh gives the same source to Docker as a tar stream, and Docker does not read
-# this file then. It keeps the license files out of the build.
-rm "$tmp/execd/components/execd/Dockerfile.dockerignore"
+if [ "$step" != join ]; then
+  mkdir "$tmp/execd"
+  sh scripts/build-execd.sh --source > "$tmp/execd.tar"
+  tar -x -C "$tmp/execd" -f "$tmp/execd.tar"
+  # build-execd.sh gives the same source to Docker as a tar stream, and Docker does not
+  # read this file then. It keeps the license files out of the build.
+  rm "$tmp/execd/components/execd/Dockerfile.dockerignore"
+fi
 part publish_changed groundcrew-execd scripts/build-execd.sh -f "$tmp/execd/components/execd/Dockerfile" "$tmp/execd"
 part publish_changed groundcrew-relay scripts/build-relay.sh -f relay.Dockerfile .
 part publish groundcrew-broker --build-arg "BROKER_VERSION=$version" -f broker.Dockerfile .
@@ -97,6 +129,7 @@ for log in "$tmp"/logs/*.failed; do
   failed=1
 done
 [ -z "${failed:-}" ] || exit 1
+[ "$step" != images ] || exit 0
 
 echo "== The setup image =="
 {
