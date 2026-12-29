@@ -27,8 +27,8 @@ export function NewTask() {
   );
 }
 
-/** noGitHubToken: there is no token. A token that GitHub refused is there: the page Now shows its fault. */
-function noGitHubToken(d: OnboardingData | undefined) {
+/** noGitHub: there is no code account. One that does not work is there: the page Now shows its fault. */
+function noGitHub(d: OnboardingData | undefined) {
   const st = d && stepOf(d, "github");
   return !!st && ["todo", "skipped"].includes(st.state) && !st.source;
 }
@@ -110,7 +110,7 @@ function TaskForm() {
       )}
       <Text id="task-repo" label="Repository (optional)" placeholder="owner/name" value={repo} onText={set("repo")}>
         The sandbox clones it from GitHub. Changes that you did not push are not there.
-        {noGitHubToken(d) && " There is no GitHub token: only public repositories, and no push or pull request."}
+        {noGitHub(d) && " GitHub is not connected: only public repositories, and no push or pull request."}
       </Text>
       <Text
         id="task-ref"

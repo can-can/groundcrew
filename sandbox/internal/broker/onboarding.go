@@ -190,6 +190,7 @@ type OnboardingView struct {
 // GitHubView is what GitHub told about the shared GitHub token: its end time
 // and the repositories that it reaches. It has no token.
 type GitHubView struct {
+	Way   string `json:"way,omitempty"`   // app, or "" for a token
 	Login string `json:"login,omitempty"` // the GitHub user of the token
 	// Ends is the end time of the token. nil: no end, or GitHub did not tell it.
 	Ends *time.Time `json:"ends"`
@@ -207,7 +208,7 @@ func (s *OnboardingService) gitHubView() *GitHubView {
 	token, err := s.Store.Get(secretGitHubToken)
 	if err != nil {
 		if a, ok := s.codeAccount(); ok && a.ReposKnown {
-			v := &GitHubView{Login: a.Owner, Ends: a.Ends, EndsSoon: a.EndsSoon, ReposKnown: true, Repos: []string{}, RepoCount: a.RepoCount, MoreRepos: a.MoreRepos && a.App == nil}
+			v := &GitHubView{Way: strings.TrimPrefix(a.Way, wayToken), Login: a.Owner, Ends: a.Ends, EndsSoon: a.EndsSoon, ReposKnown: true, Repos: []string{}, RepoCount: a.RepoCount, MoreRepos: a.MoreRepos && a.App == nil}
 			for _, r := range a.Repos {
 				v.Repos = append(v.Repos, r.Name)
 			}

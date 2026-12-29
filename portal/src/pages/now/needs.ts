@@ -1,4 +1,4 @@
-import type { BrokerState, KeyRow, Onboarding } from "../../api/types.ts";
+import type { BrokerState, CodeNeed, KeyRow, Onboarding } from "../../api/types.ts";
 import { count, moment, sentence } from "../../lib/format.ts";
 import { backupFault, checkFault } from "../../lib/health.ts";
 import { href } from "../../lib/route.ts";
@@ -12,22 +12,39 @@ export interface Need {
   text: string;
   /** The page that repairs it, and the text of its button. */
   to?: [href: string, button: string];
-  /** The fault of a run: the person starts the run again in its place, and hides it here. */
-  fault?: string;
+  /** The address that hides it: a fault of a run, or a push that no account can do. */
+  hide?: string;
 }
 
-type State = Pick<BrokerState, "now" | "faults" | "macs" | "queue" | "update" | "backup" | "doctor">;
+type State = Pick<BrokerState, "now" | "faults" | "code_needs" | "macs" | "queue" | "update" | "backup" | "doctor">;
 
 /** A key or a sign-in that ends. The broker gives the sentences: the first one is the title. */
 function keyNeed(k: KeyRow): Need {
   const [title, ...text] = (k.warn || "").split(/(?<=\.) /);
-  const button = k.page === "access" ? "Sign in again" : "Give a new key";
+  const button = k.page === "access" ? "Sign in again" : k.page.startsWith("access/") ? "Open" : "Give a new key";
   return {
     id: `key:${k.id}`,
     kind: k.state === "ending" ? "wait" : "bad",
     title: title.replace(/\.$/, ""),
     text: text.join(" "),
     to: [href(...k.page.split("/")), button],
+  };
+}
+
+/** A push that no account can do. The task cannot end without the person. */
+function codeNeed(n: CodeNeed): Need {
+  const who = n.agent || "An agent";
+  return {
+    id: `code:${n.id}`,
+    kind: "bad",
+    title: n.account ? `${who} cannot use the account for ${n.repo}` : `No account can push to ${n.repo}`,
+    text: n.account
+      ? `${who} tried to push. The account can push there, but this agent cannot use it.`
+      : `${who} tried to push. Connect an account that can push there. The next push of the agent uses it.`,
+    to: n.account
+      ? [href("access", n.account), "Select the agents"]
+      : [href("access", "connect", n.owner), `Connect ${n.owner}`],
+    hide: `api/code-accounts/needs/${encodeURIComponent(n.id)}/hide`,
   };
 }
 
@@ -70,8 +87,9 @@ export function needsOf(s: State, keys: KeyRow[], d: Onboarding | undefined): Ne
       kind: "bad",
       title: `${f.label.issue || (f.label.task ? `Task ${f.label.task}` : "A run")}: ${f.label.agent || "the agent"} did not start`,
       text: `${moment(f.at, s.now)}. ${sentence(f.text)} Start the run again.`,
-      fault: f.id,
+      hide: `api/faults/${encodeURIComponent(f.id)}/hide`,
     });
+  out.push(...(s.code_needs || []).map(codeNeed));
   out.push(...keys.filter((k) => k.warn).map(keyNeed), ...machineNeeds(s));
   const backup = backupFault(s);
   if (backup)

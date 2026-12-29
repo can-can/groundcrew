@@ -10,7 +10,7 @@ import { say } from "../lib/message.ts";
 import { newTask, noTask } from "../lib/new-task.ts";
 import { href } from "../lib/route.ts";
 import { known, serviceLook } from "../lib/services.ts";
-import { accessID, setAccess } from "../pages/tools/access.ts";
+import { accessID, ofService, setAccess } from "../pages/tools/access.ts";
 import { connectKey, saveApp, setLevel, signInAt } from "../pages/tools/connect.ts";
 import { AccountForm } from "../pages/tools/forms.tsx";
 import { Field } from "../ui/fields.tsx";
@@ -401,7 +401,7 @@ function Level({ service: d, others }: { service: ConnectorDetail; others: Van[]
   const forAll = forNobody(d.access);
   const done = async () => {
     if (forAll) {
-      await setAccess(d.service, d.access, (a) => (forNobody(a) ? { ...a, all: true } : a));
+      await setAccess(ofService(d), (a) => (forNobody(a) ? { ...a, all: true } : a));
       if (errorOf(accessID(d.service))) return;
     }
     if (selected === d.level) return forAll ? goOn(next) : go(next);

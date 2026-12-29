@@ -64,8 +64,8 @@ const NeedRow = ({ need: n, gone }: { need: Need; gone: boolean }) => (
             {n.to[1]}
           </a>
         )}
-        {n.fault && (
-          <PostButton path={`api/faults/${encodeURIComponent(n.fault)}/hide`} done="Hidden.">
+        {n.hide && (
+          <PostButton path={n.hide} done="Hidden.">
             Hide
           </PostButton>
         )}

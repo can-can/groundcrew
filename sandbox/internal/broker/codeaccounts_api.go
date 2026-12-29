@@ -256,11 +256,7 @@ func (c *CodeAccounts) CheckAgain(ctx context.Context, id string) (CodeAccountVi
 	if cd, ok = c.candOf(id); ok {
 		c.reachAll(ctx, cd, repos)
 	}
-	for _, n := range c.Needs() {
-		if c.canPush(ctx, n.key, n.name, n.Repo) {
-			_ = c.HideNeed(n.ID)
-		}
-	}
+	c.settleNeeds(ctx)
 	v, ok := find()
 	if !ok {
 		return v, errNone

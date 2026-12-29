@@ -1,29 +1,29 @@
 import { textOf } from "../../api/client.ts";
 import { useAgents } from "../../api/queries.ts";
-import type { Access, AgentGroup, ConnectorSummary } from "../../api/types.ts";
+import type { Access, AgentGroup } from "../../api/types.ts";
 import { canUse, forNobody, isHere, notAll, singleAgent, wholeGroup, withAgent, withGroup } from "../../lib/access.ts";
 import { count } from "../../lib/format.ts";
 import { ErrorLine } from "../../ui/actions.tsx";
 import { Fault } from "../../ui/basics.tsx";
 import { Icon } from "../../ui/Icon.tsx";
-import { accessID, setAccess } from "./access.ts";
+import { accessID, type Change, type Shared, setAccess } from "./access.ts";
 
 /** groupText tells what a group is: a workspace of a platform, or this computer. */
 export const groupText = (g: AgentGroup) => (isHere(g) ? "Tasks from the portal or a terminal" : g.title);
 
-/** WhoCanUse selects the agents that can use a service. Each change counts at once. */
-export function WhoCanUse({ service: r }: { service: Pick<ConnectorSummary, "service" | "name" | "access"> }) {
+/** WhoCanUse selects the agents that can use a service or a code account. Each change counts at once. */
+export function WhoCanUse({ of: r }: { of: Shared }) {
   const { data, error } = useAgents();
   const a = r.access;
-  const set = (change: Change) => void setAccess(r.service, a, change);
+  const set = (change: Change) => void setAccess(r, change);
   const groups = data?.groups || [];
   const agents = groups.filter((g) => !isHere(g)).reduce((n, g) => n + g.agents.length, 0);
   return (
-    <div className="access" id={`who:${r.service}`}>
+    <div className="access" id={`who:${r.id}`}>
       <div className="seg">
         <button
           type="button"
-          id={`who-all:${r.service}`}
+          id={`who-all:${r.id}`}
           aria-pressed={a.all}
           onClick={() => a.all || set((x) => ({ ...x, all: true }))}
         >
@@ -31,7 +31,7 @@ export function WhoCanUse({ service: r }: { service: Pick<ConnectorSummary, "ser
         </button>
         <button
           type="button"
-          id={`who-some:${r.service}`}
+          id={`who-some:${r.id}`}
           aria-pressed={!a.all}
           disabled={a.all && !data}
           onClick={() => a.all && set((x) => notAll(x, groups))}
@@ -63,12 +63,11 @@ export function WhoCanUse({ service: r }: { service: Pick<ConnectorSummary, "ser
           )}
         </>
       )}
-      <ErrorLine id={accessID(r.service)} />
+      <ErrorLine id={accessID(r.id)} />
     </div>
   );
 }
 
-type Change = (a: Access) => Access;
 interface GroupProps {
   group: AgentGroup;
   groups: AgentGroup[];

@@ -1,6 +1,7 @@
 // The checks of the onboarding (#onboarding): one step on each screen, over the picture of
 // an apron. run.js uses signIn() for the fake sign-ins, and checks().
 
+const code = require("/check/code.js");
 const claudeLink = "https://claude.com/cai/oauth/authorize?code=true&state=sample";
 const codexLink = "https://auth.openai.com/codex/device";
 const SAID = "I am Claude Code, and I work in a sandbox.";
@@ -69,10 +70,12 @@ async function checks({ world, check, expect, reload, focusId, flat, posts, onb,
     "signin-fault": ["signin/claude", signs("claude", { state: "missing", sign_in_error: "the code is not correct" }), null, "The sign-in did not work", ["The code is not correct. Nothing is changed: try it again.", "Try again"]],
     "signin-kept": ["signin/claude", x => { agent()(x); x.logins = { claude: { state: "ending", sign_in_error: "the program ended with exit code 1" } }; }, null, "The last sign-in did not work", ["The program ended with exit code 1. Claude Code works with the sign-in from before.", "Continue", "Sign in again"]],
     "signin-done": ["signin/claude", agent(), null, "Claude Code is signed in", ["Continue", "Sign in again"]],
-    github: ["github", agent(), null, T, ["Create the token on GitHub", "I have a token", "Skip for now", "it can read only public repositories, and it cannot push"]],
+    github: ["github", agent(), null, T, ["Connect GitHub", "For an organization", "Use a token", "Skip for now", "it can read only public repositories, and it cannot push"]],
     "github-field": ["github", agent(), click("onb-have"), T, ["GitHub token", "The broker keeps the token. The sandbox of a task cannot see it."]],
     "github-refused": ["github", agent({ github: "failed" }), null, T, ["GitHub refused the token (HTTP 401).", "Create a new token on GitHub"]],
-    "github-check": ["github", agent({ github: "running" }), null, T, ["GitHub checks the token"]],
+    "github-check": ["github", agent({ github: "running" }), null, T, ["Groundcrew asks GitHub"]],
+    "github-app-half": ["github", x => { agent()(x); x.code = [code.app({ state: "pending", repos: [], repos_known: false })]; }, null, "Select the repositories", ["GitHub made the app.", "Continue on GitHub", "Skip for now"]],
+    "github-app-done": ["github", token({ token: { way: "app", login: "ada", ends: null, ends_soon: false, repos_known: true, repos: ["ada/tool"], repo_count: 1, more_repos: false } }), null, "GitHub is connected", ["Groundcrew can use 1 repository.", "ada/tool", "The broker keeps the key of the app.", "Continue"]],
     "github-done": ["github", token(), null, "GitHub accepts the token", ["Continue"]],
     "github-repos": ["github", token({ token: { login: "ada", ends: "2027-02-25T08:00:00Z", ends_soon: false, repos_known: true, repos: ["ada/shop-app", "ada/shop-api"], repo_count: 2, more_repos: false } }), null, "GitHub accepts the token",
       ["Groundcrew can use 2 repositories. The token ends on", "ada/shop-app", "ada/shop-api", "The broker keeps the token. The sandbox of a task cannot see it.", "Continue"]],
@@ -189,10 +192,10 @@ async function checks({ world, check, expect, reload, focusId, flat, posts, onb,
     await comes(p, "Claude Code is signed in");
     await comes(p, "Which repositories can it use?"); // by itself
     expect(await place(p) === "#onboarding/github", n + ": the address of GitHub");
-    const page = new URL(await p.locator("#onb-open").getAttribute("href"));
-    expect(page.pathname === "/settings/personal-access-tokens/new" && page.searchParams.get("contents") === "write" && page.searchParams.get("pull_requests") === "write", n + ": the page of GitHub has the two permissions: " + page);
     await key(p, "onb-have");
     await p.waitForSelector("#onb-save-in");
+    const page = new URL(await p.locator("#onb-open-again").getAttribute("href"));
+    expect(page.pathname === "/settings/personal-access-tokens/new" && page.searchParams.get("contents") === "write" && page.searchParams.get("pull_requests") === "write", n + ": the page of GitHub has the two permissions: " + page);
     await paste(p, "sample-token-bad");
     await p.waitForSelector("#onb-save-in-error");
     expect((await sheet(p)).includes("GitHub refused the token (HTTP 401).") && await focusId(p) === "onb-save-in", n + ": a bad token stays on the screen, and the field has the focus: " + await focusId(p));
@@ -328,6 +331,15 @@ async function checks({ world, check, expect, reload, focusId, flat, posts, onb,
     expect(!posts(), n + ": a look at a step changes nothing: " + posts());
     await p.click("#onb-continue");
     await comes(p, "Which repositories can it use?");
+  });
+  await check("onboarding-github-app", "#onboarding/github", { prep: agent(), onboarding: true, calm: true, leaves: true }, async (p, n) => {
+    await p.click("#onb-org-on");
+    await p.click("#onb-app");
+    await p.waitForSelector("text=Give the name of the organization.");
+    await p.fill("#onb-org", "globex");
+    await p.click("#onb-app");
+    await p.waitForURL(/oauth-start\?github=app/);
+    expect(posts() === '/api/code-accounts/app {"org":"globex","from":"onboarding"}', n + ": " + posts());
   });
   await check("onboarding-skip-github", "#onboarding/github", { prep: agent(), onboarding: true, calm: true }, async (p, n) => {
     await p.click("#onb-skip");

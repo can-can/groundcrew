@@ -525,6 +525,20 @@ button.stand {
   &.gone {
     animation: gone 0.3s 0.6s var(--out) forwards;
   }
+  /* Two buttons do not leave a place for the text: they get their own line. */
+  .line:has(> .btn + button) {
+    flex-wrap: wrap;
+
+    .grow {
+      flex: 1 1 calc(100% - 60px);
+    }
+    > .btn {
+      margin-left: 38px;
+    }
+    > button {
+      margin-left: 0;
+    }
+  }
 }
 @keyframes gone {
   to {

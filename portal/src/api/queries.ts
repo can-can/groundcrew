@@ -7,6 +7,7 @@ import type {
   Agents,
   Artifact,
   BrokerState,
+  CodeAccounts,
   ConnectorCall,
   ConnectorDetail,
   ConnectorSummary,
@@ -65,6 +66,20 @@ export const useOnboarding = () =>
 /** The keys change at a sign-in or at an end time, so the page reads them each minute. */
 export const useKeys = () =>
   useRead({ queryKey: ["keys"], queryFn: () => call<Keys>("api/keys"), refetchInterval: 60000 });
+
+/** The code accounts. While GitHub did not answer all questions, the page reads them more often. */
+export const useCodeAccounts = () =>
+  useRead({
+    queryKey: ["code-accounts"],
+    queryFn: () => call<CodeAccounts>("api/code-accounts"),
+    refetchInterval: pollTime,
+    meta: {
+      runs: (d: CodeAccounts) =>
+        d.accounts.some(
+          (a) => a.state === "checking" || a.state === "pending" || a.repos.some((r) => r.push === "unknown"),
+        ),
+    },
+  });
 
 /** The browsers that are signed in. The page reads them when it opens and after an action. */
 export const useSessions = () => useRead({ queryKey: ["sessions"], queryFn: () => call<Sessions>("api/sessions") });

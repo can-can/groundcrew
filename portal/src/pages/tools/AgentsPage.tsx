@@ -9,7 +9,7 @@ import { ErrorLine } from "../../ui/actions.tsx";
 import { Empty, Section } from "../../ui/basics.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { BackLink, PageHead } from "../../ui/Page.tsx";
-import { accessID, setAccess } from "./access.ts";
+import { accessID, ofService, setAccess } from "./access.ts";
 import { levels, skillTexts } from "./names.ts";
 import { ServiceLogo } from "./ServiceLogo.tsx";
 import { groupText } from "./WhoCanUse.tsx";
@@ -147,7 +147,7 @@ function AgentServices({ group: g, agent: a }: { group: AgentGroup; agent: Agent
                   role="switch"
                   aria-checked={on}
                   aria-label={r.name}
-                  onClick={() => void setAccess(r.service, r.access, (l) => withAgent(l, g, a.agent, !on))}
+                  onClick={() => void setAccess(ofService(r), (l) => withAgent(l, g, a.agent, !on))}
                 />
               )}
             </div>

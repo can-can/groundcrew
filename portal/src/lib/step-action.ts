@@ -15,14 +15,14 @@ const isChoice = (id: string) => /^onb-(?:yes|no)-[a-z0-9_-]+$/.test(id);
  * than the old ones.
  */
 function focusAfter(id: string, part: string): HTMLElement | null {
-  if (errorOf(id)) return id === "onb-save" ? byID("onb-gh") || byID("step-github") : byID(id) || byID(`step-${part}`);
+  if (errorOf(id)) return byID(id) || byID(`step-${part}`);
   if (id === "onb-run") return byID("onb-log") || byID("step-first_run");
   if (isChoice(id)) return byID(`step-${part}`);
   const d = onboardingNow();
   const st = d && partSteps(d, part).find(isOpen);
   const core = !st ? "github" : st.who === "terminal" ? "installed" : st.id;
   const row = part === "core" ? byID(`step-${core}`) : (st && byID(`step-${st.id}`)) || byID(`step-${part}`);
-  return row?.querySelector<HTMLElement>(".in input, .in button") || row;
+  return row?.querySelector<HTMLElement>(".in input, .in button, .in a.btn") || row;
 }
 
 /**

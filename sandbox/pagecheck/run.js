@@ -12,6 +12,7 @@ const PAGE = "/page", OUT = "/out";
 const multica = process.env.PORTAL_URL ? null : require("/check/multica.js");
 const mac = process.env.PORTAL_URL ? null : require("/check/mac.js");
 const tools = process.env.PORTAL_URL ? null : require("/check/tools.js");
+const code = process.env.PORTAL_URL ? null : require("/check/code.js");
 const taskPages = process.env.PORTAL_URL ? null : require("/check/tasks.js");
 const cards = process.env.PORTAL_URL ? null : require("/check/cards.js");
 const onboardingScreens = process.env.PORTAL_URL ? null : require("/check/onboarding.js");
@@ -176,7 +177,7 @@ function state(origin, w) {
   } : variant.startsWith("limit-no-waits") && !w.released ? { blocks: [{ program: "claude", reason: "5 hour limit reached", since: ago(0.5), until: later(2), ...(variant.endsWith("guess") ? { guess: true } : {}) }], waits: [] } : { blocks: [], waits: [] };
   const faults = variant === "fault" && !w.hidden ? [{ id: "f1", at: ago(0.1), label: issue, text: "the sandbox did not start: image missing" }] : [];
   const audio = [{ label: { kind: "issue", issue: "DEMO-2", title: "New game: Puffer Breath" }, used: { voice_chars: 941, sounds: 10, music: 2 } }];
-  return { now: w.now || now, started: w.started || ago(2), version: w.version || "abc1234", image: "img", platforms: { multica: "Multica", ...w.titles }, backup, doctor, faults, sandboxes: [...sandboxes, ...(w.moreSandboxes || [])], macs,
+  return { now: w.now || now, started: w.started || ago(2), version: w.version || "abc1234", image: "img", platforms: { multica: "Multica", ...w.titles }, backup, doctor, faults, code_needs: w.codeNeeds, sandboxes: [...sandboxes, ...(w.moreSandboxes || [])], macs,
     queue: w.queued ? w.queued : variant === "jobs" ? [job("job-2", "queued", { position: 1 })] : [],
     last_jobs: variant === "jobs" ? [job("job-0", "passed", { started: ago(3), ended: ago(2.5), exit_code: 0 }), job("job-00", "failed", { started: ago(5), ended: ago(4.5), exit_code: 65 })] : [],
     logins, limits, page_url: variant === "lan" ? "http://localhost:3200" : origin, audio_on: true, connectors_on: !w.noConnectors, audio_limit: { voice_chars: 10000, sounds: 20, music: 3 }, audio,
@@ -218,7 +219,7 @@ const keysData = w => ({
   keys: [
     keyRow("signin-claude", "Claude sign-in", "Each task of Claude, in its sandbox. A task can read it.", "store", "access", { ends: new Date(+now + 353 * 864e5).toISOString() }),
     keyRow("signin-codex", "Codex sign-in", "Each task of Codex, in its sandbox, with no renew key. A task can read it.", "store", "access", { ends_text: "Renewed by Groundcrew" }),
-    keyRow("github-token", "GitHub token", "Each task, through the GitHub proxy. No sandbox has it. A macOS job gets it. 2 repositories.", "store", "settings/setup",
+    keyRow("github-token", "GitHub token", "Each task, through the GitHub proxy. No sandbox has it. A macOS job gets it. 2 repositories.", "store", "access/github",
       w.keysEnding ? { state: "ending", ends: new Date(+now + 12 * 864e5).toISOString(), warn: "The GitHub token ends in 12 days. After that, your agents cannot push." } : { ends: new Date(+now + 78 * 864e5).toISOString() }),
     keyRow("github-proxy-ca", "Certificate key of the GitHub proxy", "The broker only. Groundcrew made it.", "store", "settings/health", { ends_text: "Renewed by Groundcrew" }),
     ...(w.toolsDown ? [] : [keyRow("connector:linear", "Linear key", "All agents, through the broker: read actions only. No sandbox has it.", "connector", "tools/linear", { ends_text: "No end that Groundcrew knows", since: null })]),
@@ -329,7 +330,7 @@ function tasksAPI(p, u, method, json, fail) {
 // ---- The sample server. w is the world of one check: what the fake broker knows. ----
 let w;
 function reset(variant) {
-  w = { variant, signedIn: true, calls: [], gets: [], services: tools.services(), hosts: ["*.pythonhosted.org", "pypi.org"], down: false, settingsDown: false, downloaded: null, check: checkResult(ago(5), false), checkStep: 0, tasks: [], sessions: sessions(), onb: onbSamples["first-run-done"]() };
+  w = { variant, signedIn: true, calls: [], gets: [], services: tools.services(), code: code.accounts(), codeNeeds: [], hosts: ["*.pythonhosted.org", "pypi.org"], down: false, settingsDown: false, downloaded: null, check: checkResult(ago(5), false), checkStep: 0, tasks: [], sessions: sessions(), onb: onbSamples["first-run-done"]() };
   w.onb.programs = null; // the sign-ins of the state
 }
 if (!process.env.PORTAL_URL) reset("base");
@@ -389,6 +390,7 @@ function api(u, body, origin, method) {
     w.hosts = json().hosts.slice().sort();
     return {};
   }
+  if (p.startsWith("/api/code-accounts")) return code.api(w, p, method, json, fail);
   if (p === "/api/agents" || /^\/api\/connectors(\/|$)/.test(p)) return tools.api(w, p, u, method, json, fail, origin);
   if (w.signIns && p.startsWith("/api/logins/")) return onboardingScreens.signIn(w, p, json, fail);
   if (/^\/api\/(logins|sandboxes|jobs|mobbin)\//.test(p)) return {};
@@ -574,7 +576,7 @@ async function sample() {
   const setupSizes = [["1280-light", { width: 1280, scheme: "light" }], ["1280-dark", { width: 1280, scheme: "dark" }], ["400-light", { width: 400, scheme: "light" }], ["400-dark", { width: 400, scheme: "dark" }]];
   const setupText = {
     connect: ["Your step", "Connect Claude or Codex.", "2 of 5 steps are done", "Version 85e5dc0. Docker 29. This engine was tested.", "One program is sufficient."],
-    github: ["Give a GitHub token, or skip this step.", "3 of 5 steps are done", "Claude Code: OK", "Make a fine-grained token for only the repositories", "The broker keeps the token. This page does not show it again."],
+    github: ["Connect GitHub, or skip this step.", "3 of 5 steps are done", "Claude Code: OK", "You select the repositories on GitHub.", "Skip"],
     "first-run-done": ["Core is complete", "Claude Code, 38 s, exit code 0", "I wrote hello.txt with one line.", "hello.txt is in the work folder (61 bytes)", "Run it again"],
     old: ["Run one command on the Docker host.", "4 of 5 steps are done", "Old", "The images are from the commit 85e5dc0.", "sh scripts/onboard.sh install", "Copy"],
   };
@@ -602,7 +604,7 @@ async function sample() {
   await check("setup-connect", "#settings/setup", { prep: onb("connect") }, async (p, name) => {
     const r = row(p, "Connect a program");
     expect((await r.innerText()).includes("Claude Code") && (await r.innerText()).includes("Codex") && !(await r.innerText()).includes("Limits:"), name + ": the two programs: " + await r.innerText());
-    for (const x of ["GitHub token", "First run"]) expect((await row(p, x).innerText()).includes("Waits") && await row(p, x).locator("input, button").count() === 0, name + ": " + x + " waits");
+    for (const x of ["GitHub", "First run"]) expect((await row(p, x).innerText()).includes("Waits") && await row(p, x).locator("input, button").count() === 0, name + ": " + x + " waits");
     await r.locator("#login-codex").focus();
     await p.keyboard.press("Enter");
     await p.waitForTimeout(300);
@@ -611,7 +613,7 @@ async function sample() {
     await p.evaluate(() => { document.querySelector(".nowbar").mark = 1; });
     w.onb.programs = ["claude", "codex"];
     await reload(p);
-    expect(await p.evaluate(() => { const e = document.querySelector(".nowbar"); return e.mark === 1 && e.getAttribute("role") === "status" && e.textContent.includes("Give a GitHub token"); }), name + ": the top line is a status region that stays");
+    expect(await p.evaluate(() => { const e = document.querySelector(".nowbar"); return e.mark === 1 && e.getAttribute("role") === "status" && e.textContent.includes("Connect GitHub"); }), name + ": the top line is a status region that stays");
     expect((await r.innerText()).includes("Claude Code: OK, Codex: OK"), name + ": both programs are OK: " + await r.innerText());
   });
   for (const v of ["device", "paste"]) await check("setup-connect-" + v, "#settings/setup", { width: 400, variant: v, prep: onb("connect") }, async (p, name) => {
@@ -624,67 +626,26 @@ async function sample() {
     }
     await full(p, name);
   });
-  await check("setup-github-save", "#settings/setup", { prep: onb("github") }, async (p, name) => {
-    const box = p.locator("#onb-gh");
-    expect(await box.getAttribute("type") === "password" && await box.getAttribute("autocomplete") === "off", name + ": the field");
-    await box.click();
-    await p.keyboard.type("sample-tok");
-    await reload(p);
-    await p.keyboard.type("en-bad");
-    expect(await box.inputValue() === "sample-token-bad", name + ": the text and the focus stay through a reload: " + await box.inputValue());
-    await p.click("#onb-save");
-    await p.waitForSelector(".step .error");
-    expect((await row(p, "GitHub token").innerText()).includes("Not done: GitHub refused the token (HTTP 401)."), name + ": the error is next to the field");
-    expect(await box.inputValue() === "" && await focusId(p) === "onb-gh", name + ": the field is empty and has the focus after a refused token: " + await focusId(p));
-    await box.fill("sample-token-good");
-    await p.click("#onb-save");
-    await p.waitForSelector("#onb-run");
-    expect(w.calls.includes('/api/onboarding/github {"token":"sample-token-good"}'), name + ": the token was sent: " + posts());
-    expect(await box.count() === 0 && !(await p.content()).includes("sample-token") && !(await p.evaluate(() => portal.memory())).includes("sample-token"), name + ": the token stays on the page");
-    expect(await focusId(p) === "onb-run", name + ": the focus goes to the next step: " + await focusId(p));
-  });
-  await check("setup-github-leave", "#settings/setup", { prep: onb("github") }, async (p, name) => {
-    await p.fill("#onb-gh", "sample-token");
-    await p.click('nav[aria-label=Pages] a[href="#now"]:visible');
-    await p.click("text=Open Setup");
-    expect(await p.inputValue("#onb-gh") === "", name + ": the token goes when the person goes to another page");
+  await check("setup-github-connect", "#settings/setup", { prep: onb("github") }, async (p, name) => {
+    await p.click("#onb-github");
+    await p.waitForSelector("dialog.drawer[open]");
+    expect(await p.evaluate(() => location.hash) === "#access/connect", name + ": the form that connects an account opens");
   });
   await check("setup-github-skip", "#settings/setup", { prep: onb("github") }, async (p, name) => {
-    await p.fill("#onb-gh", "sample-token");
     await p.click("#onb-skip");
     await p.waitForSelector("#onb-run");
-    expect(w.calls.includes('/api/onboarding/github {"skip":true}') && !posts().includes("sample-token"), name + ": Skip was sent: " + posts());
-    const r = row(p, "GitHub token");
+    expect(w.calls.join() === '/api/onboarding/github {"skip":true}', name + ": Skip was sent: " + posts());
+    const r = row(p, "GitHub");
     expect((await r.innerText()).includes("Skipped") && await flat(setupTab(p)) === "Settings 1", name + ": the step is skipped");
     expect((await p.locator("#page").innerText()).includes("3 of 5 steps are done, 1 skipped") && await focusId(p) === "onb-run", name + ": the number of the steps, and the focus: " + await focusId(p));
+    expect(await r.locator("a").getAttribute("href") === "#access/connect", name + ": the way back");
     await full(p, name);
-    await r.locator("button", { hasText: "Give a token" }).click();
-    await p.waitForSelector("#onb-gh");
-    expect(w.calls.includes('/api/onboarding/github {"skip":false}') && await p.inputValue("#onb-gh") === "" && await focusId(p) === "onb-gh", name + ": Give a token opens the empty field");
   });
   await check("setup-github-failed", "#settings/setup", { width: 400, prep: x => { onb("github")(x); x.onb.github = "failed"; } }, async (p, name) => {
-    const t = await row(p, "GitHub token").innerText();
-    expect(t.includes("Failed") && t.includes("GitHub refused the token (HTTP 401).") && await p.locator("#onb-gh").count() === 1 && await p.locator("#onb-skip").count() === 1 && await p.locator("#onb-remove").count() === 0, name + ": the cause, the field and Skip, and no Remove for no saved token: " + t);
-    expect((await p.locator(".nowbar").innerText()).includes("Look at the step GitHub token."), name + ": the top line");
+    const t = await row(p, "GitHub").innerText();
+    expect(t.includes("Failed") && t.includes("GitHub refused the token (HTTP 401).") && t.includes("Open the account") && await p.locator("#onb-skip").count() === 1, name + ": the cause, the account and Skip: " + t);
+    expect((await p.locator(".nowbar").innerText()).includes("Look at the step GitHub."), name + ": the top line");
     await full(p, name);
-  });
-  const deleted = "DELETE /api/onboarding/github 1";
-  await check("setup-github-failed-remove", "#settings/setup", { width: 400, prep: x => { onb("github")(x); x.onb.github = "failed"; x.onb.source = "page"; } }, async (p, name) => {
-    expect(await p.locator("#onb-gh").count() === 1 && await p.locator("#onb-save").count() === 1 && await p.locator("#onb-skip").count() === 1, name + ": the field, Save and Skip");
-    expect((await p.locator("#onb-remove").innerText()) === "Remove the token", name + ": the button");
-    await full(p, name);
-    await p.click("#onb-remove");
-    await p.waitForTimeout(300);
-    expect(!w.calls.length && await p.locator("#onb-remove").innerText() === "Remove? Click again", name + ": the first click asks: " + posts());
-    await p.click("#onb-remove");
-    await p.waitForSelector("#onb-remove", { state: "detached" });
-    await p.waitForTimeout(100);
-    expect(w.calls.join() === deleted && await focusId(p) === "onb-gh", name + ": one DELETE with the header, and the focus: " + posts() + " " + await focusId(p));
-  });
-  await check("setup-github-failed-skip", "#settings/setup", { prep: x => { onb("github")(x); x.onb.github = "failed"; x.onb.source = "page"; } }, async (p, name) => {
-    await p.click("#onb-skip");
-    await p.waitForSelector("#onb-run");
-    expect(w.calls.includes('/api/onboarding/github {"skip":true}'), name + ": Skip was sent: " + posts());
   });
   // What GitHub told about the token: its repositories and its end date.
   const told = more => Object.assign({ login: "ada", ends: new Date(+now + 78 * 864e5).toISOString(), ends_soon: false, repos_known: true, repos: ["ada/shop-app", "ada/shop-api"], repo_count: 2, more_repos: false }, more);
@@ -699,40 +660,6 @@ async function sample() {
     const t = (await p.locator("#step-github").innerText()).replace(/\s+/g, " ");
     expect(t.includes("The GitHub token ends on 21 December 2026.") && !t.includes("The token ends on"), name + ": one sentence about the end, from the broker: " + t);
   });
-  await check("setup-github-done-file", "#settings/setup", { prep: onb("first-run-done", { source: "file" }) }, async p => {
-    await p.click("#onb-steps");
-    expect(await p.locator("#onb-remove").count() === 0, "setup-github-done-file: no Remove for a token file");
-  });
-  await check("setup-github-remove", "#settings/setup", { prep: onb("first-run-done", { source: "page", detail: "The last check of the token did not get a result from GitHub." }) }, async (p, name) => {
-    await p.click("#onb-steps");
-    const b = p.locator("#onb-remove");
-    expect((await row(p, "GitHub token").innerText()).includes("The last check of the token did not get a result from GitHub."), name + ": the detail of a done step");
-    expect(await b.innerText() === "Remove the token", name + ": the button: " + await b.innerText());
-    await b.click();
-    await reload(p);
-    expect(await b.innerText() === "Remove? Click again" && !w.calls.length && await focusId(p) === "onb-remove", name + ": the first click asks: " + await b.innerText() + " " + posts());
-    await full(p, name);
-    await p.waitForTimeout(5300);
-    expect(await b.innerText() === "Remove the token" && !w.calls.length, name + ": the text goes back: " + await b.innerText());
-    await b.click();
-    await b.click();
-    await p.waitForSelector("#onb-gh");
-    expect(w.calls.join() === deleted, name + ": the second click removes: " + posts());
-  });
-  // The field is not there when the error of Save comes: the focus goes to the row.
-  await check("setup-github-save-error-no-field", "#settings/setup", { prep: onb("github") }, async (p, name) => {
-    let release;
-    const held = new Promise(done => { release = done; });
-    await p.route("**/api/onboarding/github", async r => { await held; await r.fulfill({ status: 400, contentType: "application/json", body: '{"error":"no"}' }); });
-    await p.fill("#onb-gh", "sample-token");
-    await p.click("#onb-save");
-    w.onb.github = "running";
-    await reload(p);
-    expect(await p.locator("#onb-gh").count() === 0, name + ": the field is gone");
-    release();
-    await p.waitForTimeout(300);
-    expect(await focusId(p) === "step-github", name + ": the focus: " + await focusId(p));
-  });
   // A read that stops with an error does not stay as the next read.
   await check("read-after-a-fault", "#settings/setup", {}, async (p, name) => {
     w.stateDown = true;
@@ -742,14 +669,10 @@ async function sample() {
     await p.evaluate(() => Promise.all([portal.load(), portal.load()]));
     expect((await p.locator(".railfoot").innerText()).includes("The broker works") && await p.locator("#lost").count() === 0, name + ": the next read is good: " + await p.locator(".railfoot").innerText());
   });
-  for (const [size, o] of setupSizes.slice(1, 3)) await check("setup-github-check-" + size, "#settings/setup", { ...o, prep: onb("github", { slow: true }) }, async (p, name) => {
-    await p.fill("#onb-gh", "sample-token-good");
-    await p.click("#onb-save");
-    await p.waitForSelector(".step .turn");
-    const r = row(p, "GitHub token"), t = await r.innerText();
-    expect(t.includes("Runs") && t.includes("Groundcrew checks the token with GitHub.") && await r.locator("input, button").count() === 0, name + ": the row: " + t);
-    expect((await p.locator(".nowbar").innerText()).replace(/\s+/g, " ") === "Runs Groundcrew checks the GitHub token.", name + ": the top line: " + await p.locator(".nowbar").innerText());
-    expect(await focusId(p) === "step-github", name + ": the focus goes to the row with no control: " + await focusId(p));
+  await check("setup-github-check", "#settings/setup", { width: 400, prep: x => { onb("github")(x); x.onb.github = "running"; } }, async (p, name) => {
+    const r = row(p, "GitHub"), t = await r.innerText();
+    expect(t.includes("Runs") && t.includes("Groundcrew checks the token with GitHub.") && await r.locator("input, button, a").count() === 0, name + ": the row: " + t);
+    expect((await p.locator(".nowbar").innerText()).replace(/\s+/g, " ") === "Runs Groundcrew checks GitHub.", name + ": the top line: " + await p.locator(".nowbar").innerText());
     await full(p, name);
     w.onb.github = "done";
     await p.waitForSelector("#onb-run", { timeout: 3500 }); // the page reads again after 2 s
@@ -757,10 +680,9 @@ async function sample() {
   // An action during an active read: the button waits for a read that starts after the action.
   await check("setup-github-active-read", "#settings/setup", { prep: onb("github") }, async (p, name) => {
     const release = await holdRead(p);
-    await p.fill("#onb-gh", "sample-token-good");
-    await p.click("#onb-save");
+    await p.click("#onb-skip");
     await p.waitForTimeout(500);
-    expect(posts().includes("sample-token-good") && await p.locator("#onb-save:enabled").count() === 0, name + ": the old step has an active button");
+    expect(posts().includes('{"skip":true}') && await p.locator("#onb-skip:enabled").count() === 0, name + ": the old step has an active button");
     release();
     await p.waitForSelector("#onb-run");
     await p.waitForTimeout(100);
@@ -871,7 +793,7 @@ async function sample() {
     expect(await flat(need(p, "setup")) === "Setup: 2 steps wait for you Open Setup" && (await p.locator("h1").innerText()).endsWith("1 thing needs you."), name + ": the note: " + await flat(need(p, "setup")));
     await full(p, name);
     await p.click("text=Open Setup");
-    await p.waitForSelector("#onb-gh");
+    await p.waitForSelector("#onb-github");
   });
   await check("setup-no-answer", "#settings/setup", { prep: x => { x.onbDown = true; } }, async (p, name) => {
     expect((await p.locator("#page").innerText()).includes("The broker cannot read the steps: the state is not readable"), name + ": the error");
@@ -1042,7 +964,7 @@ async function sample() {
     // A result that is not good shows at once. A check that takes too long shows also.
     w.onb.github = "failed";
     await reload(p);
-    expect(await p.locator("#onb-gh").count() === 1 && await p.locator("#step-core, #step-macos").count() === 0, name + ": a failed check shows");
+    expect(await p.locator("#onb-skip").count() === 1 && await p.locator("#step-core, #step-macos").count() === 0, name + ": a failed check shows");
   });
   await check("setup-parts-long-check", "#settings/setup", { prep: withParts() }, async (p, name) => {
     w.onb.check = "running";
@@ -1142,7 +1064,7 @@ async function sample() {
   });
   // Agents, artifacts and the command groundcrew gave addresses of the portal before its new design to people.
   await check("navigation-old-addresses", "", {}, async (p, name) => {
-    for (const [old, h, sign] of [["#setup", "Settings", "text=Core is complete"], ["#signins", "Sign-ins and keys", "#login-claude"], ["#keys", "Sign-ins and keys", "#key-github-token"], ["#connectors", "Tools", "text=Linear"], ["#connectors/linear", "Linear", "text=Who can use it"], ["#macs", "Machines", "text=Add a machine"], ["#runs", "Tasks", "text=Add the export button"], ["#start", title.now, "#task-prompt"]]) {
+    for (const [old, h, sign] of [["#setup", "Settings", "text=Core is complete"], ["#signins", "Sign-ins and keys", "#login-claude"], ["#keys", "Sign-ins and keys", ".codes .account"], ["#connectors", "Tools", "text=Linear"], ["#connectors/linear", "Linear", "text=Who can use it"], ["#macs", "Machines", "text=Add a machine"], ["#runs", "Tasks", "text=Add the export button"], ["#start", title.now, "#task-prompt"]]) {
       await p.goto(BASE + "/" + old);
       await p.waitForSelector(sign);
       expect(await p.locator("#page h1").innerText() === h, name + ": " + old + ": " + await p.locator("#page h1").innerText());
@@ -1375,9 +1297,9 @@ async function sample() {
     expect(await flat(need(p, "machine:macos")) === "1 job waits for a Mac mac-1 is not connected. Is the computer on? Open Machines", name + ": a job waits for a Mac that is off: " + await flat(p.locator(".needs")));
   });
   await check("now-key-ends", "#now", { width: 390, prep: x => { x.keysEnding = true; } }, async (p, name) => {
-    expect(await flat(need(p, "key:github-token")) === "The GitHub token ends in 12 days After that, your agents cannot push. Give a new key", name + ": the key: " + await flat(p.locator(".needs")));
+    expect(await flat(need(p, "key:github-token")) === "The GitHub token ends in 12 days After that, your agents cannot push. Open", name + ": the key: " + await flat(p.locator(".needs")));
     await need(p, "key:github-token").locator("a").click();
-    await p.waitForFunction(() => location.hash === "#settings/setup");
+    await p.waitForFunction(() => location.hash === "#access/github");
   });
   // The person asked for less motion: a run that starts is there at once.
   await check("now-calm", "#now", { calm: true, variant: "no-sandboxes" }, async (p, name) => {
@@ -1432,7 +1354,7 @@ async function sample() {
     expect(t.includes("Run it one time on the Docker host. It installs the command groundcrew."), name + ": the text: " + t);
     await looks(p, name);
   });
-  const noToken = "There is no GitHub token: only public repositories, and no push or pull request.";
+  const noToken = "GitHub is not connected: only public repositories, and no push or pull request.";
   for (const [github, shows, more] of [["todo", true], ["skipped", true], ["done", false], ["running", false], ["failed", false], ["skipped", false, { source: "page" }]]) {
     const width = github === "todo" ? { width: 400 } : {};
     await check("start-github-" + github + (more ? "-saved" : ""), "#now/new", { ...width, prep: x => { useSamples["start-ready"](x); Object.assign(x.onb, { github }, more); } }, async (p, name) => {
@@ -1841,16 +1763,14 @@ async function sample() {
 
   // -- Keys --
   for (const [size, o] of sizes) await check("keys-" + size, "#access", o, async (p, name) => {
-    await p.waitForSelector("text=Each thing that you gave to Groundcrew");
+    await p.waitForSelector("text=Each other thing that you gave to Groundcrew");
     await full(p, "page-" + name);
   });
   await check("keys-rows", "#access", {}, async (p, name) => {
-    await p.waitForSelector("text=GitHub token");
+    await p.waitForSelector("text=Each other thing that you gave to Groundcrew");
     const store = (await sec(p, "Where Groundcrew keeps what you gave").innerText()).replace(/\s+/g, " ");
     expect(store.includes("built-in On this computer, encrypted. It answers. 5 secrets. Encrypted"), name + ": the row of the secret store: " + store);
     const row = id => p.locator(`[id="key-${id}"]`);
-    const gh = (await row("github-token").innerText()).replace(/\s+/g, " ");
-    expect(gh.includes("No sandbox has it.") && gh.includes("Kept in the secret store. Ends Feb 25") && gh.includes("Replace GitHub token"), name + ": the row of the GitHub token: " + gh);
     const linear = (await row("connector:linear").innerText()).replace(/\s+/g, " ");
     expect(linear.includes("Kept in OpenConnector. No end that Groundcrew knows"), name + ": the row of a tool: " + linear);
     expect((await row("machine:studio").innerText()).includes("Kept in the machine itself."), name + ": the row of a Mac");
@@ -1862,12 +1782,12 @@ async function sample() {
     // The page Now tells that a key ends soon.
     const need = p.locator("section", { hasText: "Needs you" }).last();
     await need.waitFor();
-    expect((await flat(need)).includes("The GitHub token ends in 12 days After that, your agents cannot push. Give a new key"), name + ": the page Now: " + await flat(need));
+    expect((await flat(need)).includes("The GitHub token ends in 12 days After that, your agents cannot push. Open"), name + ": the page Now: " + await flat(need));
     await full(p, "page-" + name + "-now");
     await goTo(p, "#access");
-    await p.waitForSelector("text=Each thing that you gave to Groundcrew");
-    const gh = (await p.locator('[id="key-github-token"]').innerText()).replace(/\s+/g, " ");
-    expect(gh.includes("Ends in 12 days Replace") && gh.includes("The GitHub token ends in 12 days."), name + ": the row says that the token ends soon: " + gh);
+    await p.waitForSelector("text=Each other thing that you gave to Groundcrew");
+    // The line of the ends has the code accounts too.
+    expect((await flat(p.locator(".ends-line"))).includes("GitHub token"), name + ": the line of the ends: " + await flat(p.locator(".ends-line")));
     const store = (await sec(p, "Where Groundcrew keeps what you gave").innerText()).replace(/\s+/g, " ");
     expect(store.includes("Files that you can delete") && store.includes("claude_oauth_token, gh_pat"), name + ": the files by hand: " + store);
     await full(p, "page-" + name);
@@ -2052,6 +1972,7 @@ async function sample() {
   await mac.checks({ world: () => w, b, check, expect, reload, holdRead, full, focusId, setupTab, onb, cutBoxes, need, flat, job, PORT, OUT });
   await taskPages.checks({ world: () => w, check, expect, reload, full, focusId, flat, currentPlace, job, issue, task, running, OUT });
   await tools.checks({ world: () => w, check, expect, reload, full, focusId, flat, sizes, sec, goTo, posts, BASE, OUT });
+  await code.checks({ world: () => w, check, expect, reload, full, focusId, flat, sizes, posts });
   await cards.checks({ world: () => w, check, expect, reload, full, focusId, flat, setupTab, onb, cutBoxes, OUT });
   await onboardingScreens.checks({ world: () => w, check, expect, reload, focusId, flat, posts, onb, firstRun, mac, multica, OUT });
   // -- Sandboxes of tasks: the task service (with and without the task in the list) and Multica --

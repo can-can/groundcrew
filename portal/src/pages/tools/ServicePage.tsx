@@ -9,6 +9,7 @@ import { href } from "../../lib/route.ts";
 import { ActButton, AskBox, byID, ErrorLine } from "../../ui/actions.tsx";
 import { Empty, Fault, OutLink, Section } from "../../ui/basics.tsx";
 import { BackLink, PageHead } from "../../ui/Page.tsx";
+import { ofService } from "./access.ts";
 import { deleteServer, disconnect, readTools, setLevel, signInAt } from "./connect.ts";
 import { AccountForm, KeyForm, OAuthForm } from "./forms.tsx";
 import { operations, wayOf } from "./names.ts";
@@ -64,7 +65,7 @@ export function ServicePage({ service }: { service: string }) {
           <div className="stack">
             {changes && <ConnectForms service={d} />}
             <Section title="Who can use it">
-              <WhoCanUse service={d} />
+              <WhoCanUse of={ofService(d)} />
               <p className="footnote sub">
                 The broker checks the agent of each call. An agent does not see a service that it cannot use.
               </p>

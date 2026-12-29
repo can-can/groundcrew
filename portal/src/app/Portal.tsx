@@ -92,7 +92,7 @@ function Pages({ d, stepsError, lost }: PagesProps) {
     agents: () => <ToolsPage part="agents" parts={parts} />,
     calls: () => <ToolsPage part="calls" parts={parts} />,
     machines: () => <MachinesPage />,
-    access: () => <AccessPage />,
+    access: () => <AccessPage parts={parts} />,
     settings: () => <SettingsPage asked={isPage(first) ? parts[0] : "setup"} stepsError={stepsError} />,
   };
   return (

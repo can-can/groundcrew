@@ -11,6 +11,7 @@ import { ActButton, byID, ErrorLine } from "../../ui/actions.tsx";
 import { Empty } from "../../ui/basics.tsx";
 import { Drawer } from "../../ui/Drawer.tsx";
 import { FieldBox } from "../../ui/fields.tsx";
+import { ofService } from "./access.ts";
 import { operations } from "./names.ts";
 import { NotRead, notMarked } from "./ServicePage.tsx";
 import { WhoCanUse } from "./WhoCanUse.tsx";
@@ -217,7 +218,7 @@ function Added({ service, onClose }: { service: string; onClose: () => void }) {
       </div>
       <div className="set">
         <h3>Who can use it</h3>
-        <WhoCanUse service={d} />
+        <WhoCanUse of={ofService(d)} />
         <p className="sub">
           {notMarked(d)
             ? "The server does not say which tools only read. So agents can use none of them until you permit it on the page of the service."

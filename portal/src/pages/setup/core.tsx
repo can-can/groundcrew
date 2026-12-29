@@ -1,16 +1,15 @@
-import { useEffect, useRef, useState } from "react";
-import { call, post } from "../../api/client.ts";
+import { useState } from "react";
+import { post } from "../../api/client.ts";
 import type { OnboardingData } from "../../api/queries.ts";
 import { useBroker } from "../../api/queries.ts";
 import type { Step } from "../../api/types.ts";
-import { useBusy } from "../../lib/actions.ts";
 import { cap, programName, seconds } from "../../lib/format.ts";
 import { endText, reposLine } from "../../lib/github.ts";
 import { connected, firstPrograms } from "../../lib/programs.ts";
+import { href } from "../../lib/route.ts";
 import { stepDo } from "../../lib/step-action.ts";
 import { partSteps, stepOf } from "../../lib/steps.ts";
 import { ActButton } from "../../ui/actions.tsx";
-import { Field } from "../../ui/fields.tsx";
 import { CommandBox, numbered, RunLog } from "../../ui/output.tsx";
 import { ProgramChoice } from "../../ui/ProgramChoice.tsx";
 import { StepRow, stepLook } from "../../ui/StepRow.tsx";
@@ -90,64 +89,38 @@ function ConnectRow({ d }: Row) {
   );
 }
 
-/**
- * RemoveToken removes the token that the person gave on the page. The first click only
- * changes its text for 5 seconds: the token can be good also when the step is failed, for
- * example at a fault of GitHub.
- */
-function RemoveToken({ small }: { small?: boolean }) {
-  const id = "onb-remove";
-  const busy = useBusy(id);
-  const [sure, setSure] = useState(false);
-  const timer = useRef(0);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-  const click = () => {
-    window.clearTimeout(timer.current);
-    setSure(!sure);
-    if (!sure) timer.current = window.setTimeout(() => setSure(false), 5000);
-    else void stepDo(id, () => call("api/onboarding/github", { method: "DELETE" }), "The token is removed.");
-  };
-  return (
-    <button type="button" id={id} className={small ? "small" : ""} disabled={busy} onClick={click}>
-      {busy ? "Wait" : sure ? "Remove? Click again" : "Remove the token"}
-    </button>
-  );
-}
-
+/** GitHubRow opens the page of the code accounts: one place connects, changes and removes them. */
 function GitHubRow({ d }: Row) {
-  const [token, setToken] = useState("");
   const st = step(d, "github");
   const open = d.next === st.id && st.state !== "running";
-  // The page forgets the token when it sends it, also when the broker refuses it.
-  const send = (body: { token: string } | { skip: boolean }) => {
-    setToken("");
-    return post("api/onboarding/github", body);
-  };
-  const row = { id: st.id, name: "GitHub token", doer: "You", look: stepLook(st.state, open) };
+  const row = { id: st.id, name: "GitHub", doer: "You", look: stepLook(st.state, open) };
   if (st.state === "running") return <StepRow {...row} subs={[st.detail]} />;
+  const connect = (main: boolean, text = "Connect GitHub") => (
+    <a className={main ? "btn main" : "btn"} id="onb-github" href={href("access", "connect")}>
+      {text}
+    </a>
+  );
   if (st.state === "skipped")
     return (
-      <StepRow {...row} subs={["The agents cannot clone private repositories and cannot push."]} errors={["onb-give"]}>
-        <div className="bar">
-          <ActButton id="onb-give" onClick={() => void stepDo("onb-give", () => send({ skip: false }))}>
-            Give a token
-          </ActButton>
-        </div>
+      <StepRow {...row} subs={["The agents cannot clone private repositories and cannot push."]}>
+        <div className="bar">{connect(false)}</div>
       </StepRow>
     );
-  const saved = st.source === "page"; // the page can remove only its own token
   if (st.state === "done")
     return (
       <StepRow
         {...row}
-        subs={[st.detail || "GitHub accepts the token.", reposLine(d.github), st.detail ? "" : endText(d.github)]}
-        errors={["onb-remove"]}
+        subs={[
+          st.detail || (d.github?.way ? "The GitHub App works." : "GitHub accepts the token."),
+          reposLine(d.github),
+          st.detail ? "" : endText(d.github),
+        ]}
       >
-        {saved && (
-          <div className="bar">
-            <RemoveToken small />
-          </div>
-        )}
+        <div className="bar">
+          <a className="btn small" id="onb-github" href={href("access")}>
+            Open the accounts
+          </a>
+        </div>
       </StepRow>
     );
   const failed = st.state === "failed";
@@ -157,47 +130,37 @@ function GitHubRow({ d }: Row) {
       now={open}
       subs={[
         st.detail ? (
-          <span key="error" className="error">
+          <span key="detail" className={failed ? "error" : ""}>
             {cap(st.detail)}
           </span>
         ) : (
           !open && "You can skip this step."
         ),
       ]}
-      errors={open || failed ? ["onb-save", "onb-skip", "onb-remove"] : []}
+      errors={open || failed ? ["onb-skip"] : []}
     >
       {(open || failed) && (
         <>
           <p className="sub">
-            With a token, the agents can clone and push your repositories. Make a fine-grained token for only the
-            repositories that the agents work on: Contents and Pull requests, read and write.
+            With an account, the agents can clone and push your repositories. You select the repositories on GitHub.
           </p>
           <div className="bar">
-            <Field
-              id="onb-gh"
-              type="password"
-              spellCheck={false}
-              placeholder="GitHub token"
-              aria-label="GitHub token"
-              value={token}
-              onText={setToken}
-            />
-            <ActButton
-              id="onb-save"
-              className="main"
-              onClick={() => void stepDo("onb-save", () => send({ token: token.trim() }), "The token is saved.")}
-            >
-              Save
-            </ActButton>
+            {failed || st.detail ? (
+              <a className="btn main" id="onb-github" href={href("access")}>
+                Open the account
+              </a>
+            ) : (
+              connect(true)
+            )}
             <ActButton
               id="onb-skip"
-              onClick={() => void stepDo("onb-skip", () => send({ skip: true }), "The step is skipped.")}
+              onClick={() =>
+                void stepDo("onb-skip", () => post("api/onboarding/github", { skip: true }), "The step is skipped.")
+              }
             >
               Skip
             </ActButton>
-            {failed && saved && <RemoveToken />}
           </div>
-          <p className="sub">The broker keeps the token. This page does not show it again.</p>
         </>
       )}
     </StepRow>
@@ -268,7 +231,7 @@ function FirstRunRow({ d }: Row) {
 
 /**
  * CoreRow is the core part in one row when it is complete. Its button shows the rows of the
- * steps: to run the first run again, or to change the token.
+ * steps: to run the first run again, or to open the GitHub accounts.
  */
 export function CoreRow({ d, number, rows, onRows }: Row & { number: string; rows: boolean; onRows: () => void }) {
   const run = d.first_run;

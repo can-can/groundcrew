@@ -41,6 +41,7 @@ const (
 	reachMax      = 2000 // answers that are kept
 	codeNeedsMax  = 20
 	codeNeedKeep  = 7 * 24 * time.Hour
+	needsCheck    = time.Minute
 	tryReposMax   = ghReposShown // repositories that the check of a new token asks for
 	codeAccessMsg = "Groundcrew: no code account that this agent can use can push to %s. The owner can connect an account in the portal, on the page Sign-ins and keys.\n"
 	codeGoneMsg   = "Groundcrew: the code account for %s does not work now. The owner can see the cause in the portal, on the page Sign-ins and keys.\n"
@@ -80,6 +81,8 @@ type CodeNeed struct {
 	Owner string    `json:"owner"` // of the repository
 	Agent string    `json:"agent"`
 	At    time.Time `json:"at"`
+	// Account can push there, but the agent cannot use it. The owner can permit it.
+	Account string `json:"account,omitempty"`
 
 	key  key.Key
 	name string // of the agent
@@ -110,7 +113,10 @@ type CodeAccounts struct {
 	list   []CodeAccount
 	reach  map[string]reachResult
 	needs  []CodeNeed
-	apps   appState
+	// settled is the time of the last settleNeeds. A change of the accounts makes it zero.
+	settled  time.Time
+	settling bool
+	apps     appState
 }
 
 func (c *CodeAccounts) now() time.Time {
@@ -169,7 +175,7 @@ func (c *CodeAccounts) save(list []CodeAccount) error {
 			return fmt.Errorf("the broker cannot save the accounts: %w", err)
 		}
 	}
-	c.list = list
+	c.list, c.settled = list, time.Time{}
 	return nil
 }
 
@@ -786,6 +792,52 @@ func (c *CodeAccounts) Needs() []CodeNeed {
 	out := slices.Clone(c.needs)
 	slices.SortStableFunc(out, func(a, b CodeNeed) int { return b.At.Compare(a.At) })
 	return out
+}
+
+// PeekNeeds gives the needs. When their check is old, or an account changed, it looks in
+// the background if they are still there.
+func (c *CodeAccounts) PeekNeeds() []CodeNeed {
+	out := c.Needs()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(out) > 0 && !c.settling && c.now().Sub(c.settled) > needsCheck {
+		c.settling, c.settled = true, c.now()
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*reachTimeout)
+			defer cancel()
+			c.settleNeeds(ctx)
+			c.mu.Lock()
+			c.settling = false
+			c.mu.Unlock()
+		}()
+	}
+	return out
+}
+
+// settleNeeds removes each need for which the agent has an account now. For the others,
+// it looks for an account that can push and that the agent cannot use.
+func (c *CodeAccounts) settleNeeds(ctx context.Context) {
+	for _, n := range c.Needs() {
+		if c.canPush(ctx, n.key, n.name, n.Repo) {
+			_ = c.HideNeed(n.ID)
+			continue
+		}
+		other := ""
+		for _, a := range c.Accounts() {
+			if a.Access.Has(n.key) || a.App != nil && a.App.Installation == 0 {
+				continue
+			}
+			if cd, err := c.cand(a); err == nil && c.reachOf(ctx, cd, n.Repo) == reachPush {
+				other = a.ID
+				break
+			}
+		}
+		c.mu.Lock()
+		if i := slices.IndexFunc(c.needs, func(x CodeNeed) bool { return x.ID == n.ID }); i >= 0 {
+			c.needs[i].Account = other
+		}
+		c.mu.Unlock()
+	}
 }
 
 // HideNeed removes a need.

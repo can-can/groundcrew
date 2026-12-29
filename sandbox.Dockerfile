@@ -139,14 +139,11 @@ RUN npm install -g "playwright-core@${PLAYWRIGHT_VERSION}" \
 # gh is behind a small wrapper. When the broker keeps the GitHub token (the
 # run env has GC_GH_PROXY and GC_GH_CA), the wrapper sends gh through the
 # GitHub proxy of the broker and makes it trust the CA of that proxy. Only gh
-# gets these settings, no other program in the sandbox.
+# gets these settings, no other program in the sandbox. It also tells the proxy
+# the repository, because some requests of gh have no name of it.
 COPY --from=gh /usr/local/bin/gh /usr/local/libexec/gh
-RUN printf '%s\n' '#!/bin/sh' \
-    'if [ -n "${GC_GH_PROXY:-}" ] && [ -n "${GC_GH_CA:-}" ]; then' \
-    '  export HTTPS_PROXY="$GC_GH_PROXY" https_proxy="$GC_GH_PROXY" SSL_CERT_FILE="$GC_GH_CA" NO_PROXY= no_proxy=' \
-    'fi' \
-    'exec /usr/local/libexec/gh "$@"' > /usr/local/bin/gh \
- && chmod 0755 /usr/local/bin/gh
+COPY sandbox/gh-wrapper.sh /usr/local/bin/gh
+RUN chmod 0755 /usr/local/bin/gh
 COPY --from=swiftlint /usr/local/bin/swiftlint /usr/local/bin/swiftlint
 COPY --from=macosrun /out/macos-run /out/web-fetch /out/usage /out/gc-task /out/audio-mcp /out/mobbin-mcp /usr/local/bin/
 COPY LICENSE NOTICE /usr/share/licenses/groundcrew/

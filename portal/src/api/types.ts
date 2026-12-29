@@ -145,6 +145,7 @@ export interface BrokerState {
   backup?: { on: boolean; error: string; backup: BackupResult; restore_test: BackupResult };
   doctor?: { on: boolean; time: string; ok: boolean; problems: string[]; stale: boolean };
   faults: { id: string; at: string; label: Label; text: string }[];
+  code_needs?: CodeNeed[];
   sandboxes: Sandbox[];
   platforms?: Record<string, string>;
   macs: MachineState[];
@@ -233,6 +234,8 @@ export interface Commands {
 
 /** GitHubToken is what GitHub told about the shared GitHub token. It has no token. */
 export interface GitHubToken {
+  /** app: a GitHub App. Not there: a token. */
+  way?: "app";
   login?: string;
   /** The end time of the token. null: no end, or GitHub did not tell it. */
   ends: string | null;
@@ -438,6 +441,53 @@ export interface Access {
   all: boolean;
   scopes: { platform: string; scope: string }[];
   agents: { platform: string; scope?: string; agent: string }[];
+}
+
+/** A repository of a code account. push: can the account push to it. unknown: GitHub did not answer yet. */
+export interface CodeRepo {
+  name: string;
+  push: "yes" | "no" | "unknown";
+  /** The owner selected this account for the repository. */
+  selected: boolean;
+}
+/** One code account (GET api/code-accounts): an account of GitHub with the repositories that it reaches. */
+export interface CodeAccount {
+  id: string;
+  platform: string;
+  way: "token" | "app";
+  /** The user or the organization whose repositories it reaches. */
+  owner: string;
+  login?: string;
+  /** pending: a GitHub App with no repositories yet. */
+  state: "ok" | "pending" | "checking" | "ended" | "fault";
+  detail?: string;
+  /** page: the secret store. file: the token file secrets/gh_pat. agents: the token files of single agents. */
+  source: "page" | "file" | "agents";
+  agents?: string[];
+  ends: string | null;
+  ends_soon: boolean;
+  added: string | null;
+  /** The first ones, 20 at most. */
+  repos: CodeRepo[];
+  repo_count: number;
+  more_repos: boolean;
+  repos_known: boolean;
+  access: Access;
+  app?: { name: string; manage: string; settings: string };
+}
+export interface CodeAccounts {
+  accounts: CodeAccount[];
+  /** Why the last connection of a GitHub App failed. */
+  problem?: string;
+}
+/** A repository to which an agent could not push. account: it can push there, but the agent cannot use it. */
+export interface CodeNeed {
+  id: string;
+  repo: string;
+  owner: string;
+  agent: string;
+  at: string;
+  account?: string;
 }
 
 export interface ConnectorSummary {

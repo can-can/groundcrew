@@ -1,25 +1,74 @@
 import { call, enc, post, statusOf } from "../../api/client.ts";
 import { client, reload } from "../../api/query.ts";
-import type { Access, ConnectorDetail, ConnectorSummary } from "../../api/types.ts";
+import type { Access, CodeAccount, CodeAccounts, ConnectorDetail, ConnectorSummary } from "../../api/types.ts";
 import { clearError, fault } from "../../lib/actions.ts";
 import { say } from "../../lib/message.ts";
 
 type List = { total: number; items: ConnectorSummary[] };
-type Change = (a: Access) => Access;
+export type Change = (a: Access) => Access;
 
-/** show puts the new value in all data of the page before the broker has it. */
-function show(service: string, access: Access) {
-  // The answer to a read that runs now can have the old list.
-  void client.cancelQueries({ queryKey: ["connector", service] });
-  void client.cancelQueries({ queryKey: ["connectors"] });
-  client.setQueryData<ConnectorDetail>(["connector", service], (d) => d && { ...d, access });
-  client.setQueriesData<List>(
-    { queryKey: ["connectors"] },
-    (l) => l && { ...l, items: l.items.map((r) => (r.service === service ? { ...r, access } : r)) },
-  );
+/** Shared is a thing with a list of its agents: a service, or a code account. */
+export interface Shared {
+  id: string;
+  name: string;
+  access: Access;
+  /** The address of the broker that changes the list. */
+  path: string;
+  /** Puts the new list in all data of the page before the broker has it. */
+  show: (a: Access) => void;
+  /** Reads the list that the broker has. */
+  read: () => Promise<Access>;
+  reload: () => Promise<unknown>;
 }
 
-export const accessID = (service: string) => `do:access:${service}`;
+/** ofService gives the list of a service. */
+export function ofService(r: Pick<ConnectorSummary, "service" | "name" | "access">): Shared {
+  const { service, name, access } = r;
+  const at = `api/connectors/${enc(service)}`;
+  return {
+    id: service,
+    name,
+    access,
+    path: `${at}/access`,
+    show: (a) => {
+      // The answer to a read that runs now can have the old list.
+      void client.cancelQueries({ queryKey: ["connector", service] });
+      void client.cancelQueries({ queryKey: ["connectors"] });
+      client.setQueryData<ConnectorDetail>(["connector", service], (d) => d && { ...d, access: a });
+      client.setQueriesData<List>(
+        { queryKey: ["connectors"] },
+        (l) => l && { ...l, items: l.items.map((x) => (x.service === service ? { ...x, access: a } : x)) },
+      );
+    },
+    read: async () => (await call<ConnectorDetail>(at)).access,
+    reload: () => Promise.all([reload("connector", service), reload("connectors")]),
+  };
+}
+/** ofAccount gives the list of a code account. */
+export function ofAccount({ id, owner, access }: CodeAccount): Shared {
+  const key = ["code-accounts"];
+  return {
+    id: `code:${id}`,
+    name: owner || "this account",
+    access,
+    path: `api/code-accounts/${enc(id)}/access`,
+    show: (a) => {
+      void client.cancelQueries({ queryKey: key });
+      client.setQueryData<CodeAccounts>(
+        key,
+        (d) => d && { ...d, accounts: d.accounts.map((x) => (x.id === id ? { ...x, access: a } : x)) },
+      );
+    },
+    read: async () => {
+      const a = (await call<CodeAccounts>("api/code-accounts")).accounts.find((x) => x.id === id);
+      if (!a) throw new Error("This account is not here now.");
+      return a.access;
+    },
+    reload: () => reload("code-accounts"),
+  };
+}
+
+export const accessID = (id: string) => `do:access:${id}`;
 const last = new Map<string, Promise<void>>();
 const known = new Map<string, Access>(); // the list in the broker, while changes are on their way
 
@@ -28,39 +77,38 @@ const known = new Map<string, Access>(); // the list in the broker, while change
  * changed in a different window. Then the change goes onto the new list: an old window
  * must not give an access back.
  */
-async function save(service: string, shown: Access, change: Change) {
-  const at = `api/connectors/${enc(service)}`;
+async function save(of: Shared, change: Change) {
   const send = async (was: Access) => {
     const next = change(was);
-    await post(`${at}/access`, { ...next, was });
-    known.set(service, next);
+    await post(of.path, { ...next, was });
+    known.set(of.id, next);
   };
   try {
-    await send(known.get(service) || shown);
+    await send(known.get(of.id) || of.access);
   } catch (e) {
     if (statusOf(e) !== 409) throw e;
-    await send((await call<ConnectorDetail>(at)).access);
+    await send(await of.read());
     say("The list changed in a different window. Your change is on the new list.");
   }
 }
 
 /**
- * setAccess changes who can use a service. shown is the list on the page. The person can
+ * setAccess changes who can use a service or a code account. The person can
  * select the next agent at once: the requests go one after the other.
  */
-export function setAccess(service: string, shown: Access, change: Change) {
-  const id = accessID(service);
-  show(service, change(shown));
+export function setAccess(of: Shared, change: Change) {
+  const id = accessID(of.id);
+  of.show(change(of.access));
   clearError(id);
-  const mine: Promise<void> = (last.get(service) || Promise.resolve())
-    .then(() => save(service, shown, change))
+  const mine: Promise<void> = (last.get(of.id) || Promise.resolve())
+    .then(() => save(of, change))
     .catch((e) => fault(id, e))
     .then(async () => {
-      if (last.get(service) !== mine) return; // the last request has the last word
-      last.delete(service);
-      known.delete(service);
-      await Promise.all([reload("connector", service), reload("connectors")]);
+      if (last.get(of.id) !== mine) return; // the last request has the last word
+      last.delete(of.id);
+      known.delete(of.id);
+      await of.reload();
     });
-  last.set(service, mine);
+  last.set(of.id, mine);
   return mine;
 }

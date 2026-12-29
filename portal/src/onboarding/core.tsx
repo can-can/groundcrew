@@ -1,13 +1,16 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { post } from "../api/client.ts";
+import { useCodeAccounts } from "../api/queries.ts";
 import type { Step } from "../api/types.ts";
 import { act, useBusy, useError } from "../lib/actions.ts";
+import { isOwnerName, tokenPage } from "../lib/code.ts";
 import { cap, programName, seconds } from "../lib/format.ts";
 import { endText, moreRepos, reposText } from "../lib/github.ts";
 import { say } from "../lib/message.ts";
 import { connected, firstPrograms } from "../lib/programs.ts";
 import { isClosed, stepOf } from "../lib/steps.ts";
 import { OutLink } from "../ui/basics.tsx";
+import { Field } from "../ui/fields.tsx";
 import { CommandBox, numbered, RunLog } from "../ui/output.tsx";
 import { ProgramChoice } from "../ui/ProgramChoice.tsx";
 import { firstProgram, isGood, nextStop, runPhase, signInPhase, stop } from "./flow.ts";
@@ -326,15 +329,6 @@ async function copy(text: string) {
   }
 }
 
-/** The page of GitHub for a new token, with the two permissions. The person selects the repositories. */
-const tokenPage = `https://github.com/settings/personal-access-tokens/new?${new URLSearchParams({
-  name: "Groundcrew",
-  description: "Coding agents in Groundcrew sandboxes",
-  expires_in: "90",
-  contents: "write",
-  pull_requests: "write",
-})}`;
-
 export function GitHub() {
   const { d, s } = useFlow();
   const goOn = useGo();
@@ -343,6 +337,8 @@ export function GitHub() {
   const saves = useBusy(save);
   const refused = useError(save);
   const [opened, setOpened] = useState(false);
+  const [org, setOrg] = useState<string | null>(null); // null: the repositories of the person
+  const accounts = useCodeAccounts();
   const good = st.state === "done";
   const came = useCame(good);
   const next = nextStop(d, s);
@@ -354,9 +350,16 @@ export function GitHub() {
   const view = "cargo";
   const shows = { fuel: true, hose: true, cargo: true };
   const failed = st.state === "failed";
+  const app = d.github?.way === "app";
   if (good)
     return (
-      <Screen key="done" title="GitHub accepts the token" look="good" view={view} shows={{ ...shows, loads: came }}>
+      <Screen
+        key="done"
+        title={app ? "GitHub is connected" : "GitHub accepts the token"}
+        look="good"
+        view={view}
+        shows={{ ...shows, loads: came }}
+      >
         {told && (
           <>
             <p id="onb-repos">{[reposText(told), endText(told)].filter(Boolean).join(" ")}</p>
@@ -371,8 +374,9 @@ export function GitHub() {
               </ul>
             )}
             <Note>
-              The broker keeps the token. The sandbox of a task cannot see it. To change the repositories, make a new
-              token on GitHub.
+              {app
+                ? "The broker keeps the key of the app. The sandbox of a task cannot see it. You can change the repositories on GitHub at any time."
+                : "The broker keeps the token. The sandbox of a task cannot see it. To change the repositories, make a new token on GitHub."}
             </Note>
           </>
         )}
@@ -386,7 +390,7 @@ export function GitHub() {
   if (saves || st.state === "running")
     return (
       <Screen key="check" title={title} view={view} shows={shows}>
-        <Waits>GitHub checks the token</Waits>
+        <Waits>Groundcrew asks GitHub</Waits>
       </Screen>
     );
   const skip = (
@@ -404,6 +408,21 @@ export function GitHub() {
       Skip for now
     </button>
   );
+  // GitHub made the app, and the person did not select the repositories yet.
+  const half = accounts.data?.accounts.find((a) => a.state === "pending" && a.app);
+  if (half?.app && !opened && !refused)
+    return (
+      <Screen key="half" title="Select the repositories" view={view} shows={{ ...shows, cargo: false }}>
+        <p>GitHub made the app. Select the repositories there, then GitHub brings you back.</p>
+        <div className="acts">
+          <a id="onb-finish" className="big" href={half.app.manage}>
+            Continue on GitHub
+          </a>
+          {skip}
+        </div>
+        <ErrorLine id="onb-skip" />
+      </Screen>
+    );
   if (opened || refused || failed)
     return (
       <Screen key="field" title={title} view={view} shows={shows} first={`${save}-in`}>
@@ -416,7 +435,7 @@ export function GitHub() {
           onSend={(token) => void act(save, () => post("api/onboarding/github", { token }))}
         />
         <div className="acts">
-          <OutLink id="onb-open-again" className="lite" href={tokenPage}>
+          <OutLink id="onb-open-again" className="lite" href={tokenPage(org || "")}>
             {failed || refused ? "Create a new token on GitHub" : "Open GitHub again"}
           </OutLink>
           {skip}
@@ -424,32 +443,47 @@ export function GitHub() {
         <ErrorLine id="onb-skip" />
       </Screen>
     );
+  const start = "onb-app";
   return (
     <Screen key="open" title={title} view={view} shows={{ ...shows, cargo: false }}>
-      <p>
-        GitHub opens with the two permissions already selected. Choose the repositories, make the token, and bring it
-        back.
-      </p>
+      <p>Select the repositories on GitHub. Then GitHub brings you back.</p>
+      {org !== null && (
+        <div className="paste">
+          <label htmlFor="onb-org">Name of the organization</label>
+          <Field id="onb-org" className="" placeholder="acme" spellCheck={false} value={org} onText={setOrg} />
+        </div>
+      )}
       <div className="acts">
-        <a
-          id="onb-open"
-          className="big"
-          href={tokenPage}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={() => setOpened(true)}
+        <BigAct
+          id={start}
+          onClick={() =>
+            void act(
+              start,
+              () => {
+                const name = (org || "").trim();
+                if (org !== null && !isOwnerName(name)) throw new Error("Give the name of the organization.");
+                return post<{ url: string }>("api/code-accounts/app", { org: name, from: "onboarding" });
+              },
+              { after: (r) => window.location.assign(r.url) },
+            )
+          }
         >
-          Create the token on GitHub
-        </a>
+          Connect GitHub
+        </BigAct>
+        <Lite id="onb-org-on" onClick={() => setOrg(org === null ? "" : null)}>
+          {org === null ? "For an organization" : "For my own repositories"}
+        </Lite>
         <Lite id="onb-have" onClick={() => setOpened(true)}>
-          I have a token
+          Use a token
         </Lite>
         {skip}
       </div>
+      <ErrorLine id={start} />
       <ErrorLine id="onb-skip" />
+      {accounts.data?.problem && <p className="error">The last try did not succeed: {accounts.data.problem}</p>}
       <Note>
-        If you skip this step, it can read only public repositories, and it cannot push. You can add the token later on
-        the page Setup.
+        If you skip this step, it can read only public repositories, and it cannot push. You can connect GitHub later on
+        the page Sign-ins and keys.
       </Note>
     </Screen>
   );

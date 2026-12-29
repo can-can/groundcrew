@@ -105,12 +105,12 @@ const cardOf = (p: Platform, st: Step) =>
 
 const turns: Record<string, string> = {
   sign_in: "Connect Claude or Codex.",
-  github: "Give a GitHub token, or skip this step.",
+  github: "Connect GitHub, or skip this step.",
   first_run: "Start the first run.",
 };
 const works: Record<string, string> = {
   sandbox_check: "Groundcrew checks the sandbox. There is no step for you.",
-  github: "Groundcrew checks the GitHub token.",
+  github: "Groundcrew checks GitHub.",
   first_run: "The first run works in a sandbox. There is no step for you.",
 };
 const noStep = "There is no step for you.";
@@ -158,7 +158,7 @@ export function nowLine(data: SetupData): Now {
   return {
     kind: "wait",
     word: "Your step",
-    text: st.id === "github" && st.state === "failed" ? "Look at the step GitHub token." : turns[st.id],
+    text: st.id === "github" && st.state === "failed" ? "Look at the step GitHub." : turns[st.id],
   };
 }
 

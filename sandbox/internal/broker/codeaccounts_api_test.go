@@ -202,6 +202,24 @@ func TestTheNeedOfACodeAccountIsInTheState(t *testing.T) {
 	}
 }
 
+// Given an account that can push, but that the agent cannot use. Then the need names it.
+// When the owner permits it, the need goes away.
+func TestANeedNamesTheAccountThatIsClosed(t *testing.T) {
+	p := newCodePage(t)
+	p.hub.login["fresh"], p.hub.push["fresh"] = "ada", []string{"ada/tool"}
+	must(t, p.m.Store.Set(secretGitHubToken, "shared"))
+	p.m.Code.Refused(t.Context(), codeKey("w1", "a"), "Tim", "ada/tool")
+	p.a.State() // looks at the need one time: there is no account
+	var made struct{ ID string }
+	p.call("POST", "/api/code-accounts/token", `{"token":"fresh"}`, 201, &made)
+	waitFor(t, "the need names the account", func() bool {
+		n := p.a.State().CodeNeeds
+		return len(n) == 1 && n[0].Account == made.ID
+	})
+	p.call("POST", "/api/code-accounts/"+made.ID+"/access", `{"scopes":[{"platform":"multica","scope":"w1"}]}`, 204, nil)
+	waitFor(t, "the need is gone", func() bool { return len(p.a.State().CodeNeeds) == 0 })
+}
+
 // Given a GitHub App and no token. Then the page Keys has a row for the app, and the
 // GitHub step of the setup is done.
 func TestAnAppIsAKeyAndEndsTheGitHubStep(t *testing.T) {
@@ -228,7 +246,7 @@ func TestAnAppIsAKeyAndEndsTheGitHubStep(t *testing.T) {
 	if s := o.gitHubStep(false); s.State != stepDone || s.Source != "page" {
 		t.Fatalf("with an app: %+v", s)
 	}
-	if g := o.gitHubView(); g == nil || g.Login != "ada" || g.RepoCount != 1 {
+	if g := o.gitHubView(); g == nil || g.Way != wayApp || g.Login != "ada" || g.RepoCount != 1 {
 		t.Fatalf("what GitHub told: %+v", g)
 	}
 	k := keyOf(t, p.a.Keys(t.Context()), "code-"+id)
@@ -243,5 +261,14 @@ func TestAnAppIsAKeyAndEndsTheGitHubStep(t *testing.T) {
 	}
 	if s := o.gitHubStep(false); s.State != stepFailed {
 		t.Fatalf("after the removal at GitHub: %+v", s)
+	}
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("not in 5 seconds: %s", what)
+		}
 	}
 }

@@ -818,7 +818,7 @@ func (a *Admin) State() AdminState {
 	a.mu.Lock()
 	a.init()
 	st := AdminState{Now: time.Now().UTC(), Started: a.started, Version: a.Version, Image: a.M.cfg.Image, CleanUp: a.clean,
-		Faults: []Fault{}, CodeNeeds: append([]CodeNeed{}, a.M.Code.Needs()...), Audio: []AudioView{}, TestAccounts: []string{}, AudioLimit: AudioLimit, Mobbin: a.Mobbin.view()}
+		Faults: []Fault{}, CodeNeeds: append([]CodeNeed{}, a.M.Code.PeekNeeds()...), Audio: []AudioView{}, TestAccounts: []string{}, AudioLimit: AudioLimit, Mobbin: a.Mobbin.view()}
 	for i := len(a.faults) - 1; i >= 0; i-- {
 		f := a.faults[i]
 		f.Label = a.Platforms.Label(f.key)

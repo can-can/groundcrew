@@ -182,3 +182,14 @@ test("what needs the person: problems first, and a computer that is off only whe
   );
   assert.equal(got[2].text, "mac-1 is not connected. Is the computer on?");
 });
+
+test("a push that no account can do needs the person", () => {
+  const need = { id: "n1", repo: "ada/tool", owner: "ada", agent: "Tim", at: "2026-12-09T08:00:00Z" };
+  const [none, closed] = needsOf(state({ code_needs: [need, { ...need, id: "n2", account: "b1" }] }), [], undefined);
+  assert.equal(none.title, "No account can push to ada/tool");
+  assert.deepEqual(none.to, ["#access/connect/ada", "Connect ada"]);
+  assert.equal(none.hide, "api/code-accounts/needs/n1/hide");
+  // An account can push there, but the owner did not permit it for this agent.
+  assert.equal(closed.title, "Tim cannot use the account for ada/tool");
+  assert.deepEqual(closed.to, ["#access/b1", "Select the agents"]);
+});

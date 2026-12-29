@@ -9,16 +9,21 @@ import { useNow } from "../../rows/labels.tsx";
 import { ProgramUsage } from "../../rows/usage.tsx";
 import { Empty, Fault, Lines, Section, ShortRow, Tag, type TagKind } from "../../ui/basics.tsx";
 import { PageHead } from "../../ui/Page.tsx";
+import { CodeAccountPage } from "./CodeAccountPage.tsx";
+import { CodeAccounts } from "./CodeAccounts.tsx";
 import { LoginRow } from "./LoginRow.tsx";
 
 // The sign-ins of the agent programs, and each key that the owner gave to Groundcrew: who
 // can use it, where it is kept, and when it ends. The broker gives no value of a key.
 
-export function AccessPage() {
+export function AccessPage({ parts }: { parts: string[] }) {
+  const [id, owner] = parts;
+  if (id && id !== "connect") return <CodeAccountPage id={id} />;
   return (
     <>
       <PageHead title="Sign-ins and keys" sub="Each agent program signs in with your own subscription." />
       <Programs />
+      <CodeAccounts asked={id === "connect"} owner={owner || ""} />
       <KeyList />
     </>
   );
@@ -63,15 +68,17 @@ function KeyList() {
         )}
       </Section>
     );
+  // A code account has its own row above. The line of the ends has all of them.
+  const keys = byEnd(d.keys).filter((k) => !k.page.startsWith("access/"));
   return (
     <>
-      <Section title="Keys" sub="Each thing that you gave to Groundcrew, and when it ends">
+      <Section title="Keys" sub="Each other thing that you gave to Groundcrew, and when it ends">
         <Ends keys={d.keys} now={now} />
         {d.tools_error && <Fault className="empty error">{d.tools_error}</Fault>}
-        {byEnd(d.keys).map((k) => (
+        {keys.map((k) => (
           <KeyLine key={k.id} k={k} now={now} />
         ))}
-        {!d.keys.length && <Empty>Groundcrew has no key yet.</Empty>}
+        {!keys.length && <Empty>Groundcrew has no key yet.</Empty>}
       </Section>
       <Store d={d} />
     </>
@@ -122,7 +129,7 @@ function KeyLine({ k, now }: { k: KeyRow; now: string }) {
       {/* A sign-in has its button above. */}
       {k.page !== "access" && (
         <a className="btn" href={href(...k.page.split("/"))}>
-          {/^(tools|settings\/(setup|platform))/.test(k.page) ? "Replace" : "Open"}
+          {/^(tools|settings\/platform)/.test(k.page) ? "Replace" : "Open"}
           <span className="heard"> {k.title}</span>
         </a>
       )}
