@@ -1,21 +1,54 @@
 // Browser check of the portal (make -C sandbox page-check). It serves the
 // page files (page/dist, made by "make portal") with a sample state, clicks the controls, and saves screenshots
-// to pagecheck/shots for the owner. It runs in the Playwright container; it
-// does not connect to the broker.
+// to pagecheck/shots for the owner. It runs in the sandbox or the Playwright
+// container and does not connect to the broker.
 //
 // With PORTAL_URL it does a second job: it opens the portal of a real broker
 // and only reads (see real() at the end of the file).
 const http = require("http"), fs = require("fs"), path = require("path");
-const { chromium } = require("playwright");
-const PAGE = "/page", OUT = "/out";
+// Docker copies this file to /tmp and mounts the other checks at /check.
+// In a checkout, use the sandbox browser and build the portal once for all parts.
+const local = !process.env.PORTAL_URL && fs.existsSync(path.resolve(__dirname, "../../portal/package.json"));
+const CHECK = local ? __dirname : "/check";
+const PAGE = local ? path.resolve(__dirname, "../internal/broker/page/dist") : "/page";
+const OUT = local ? path.join(__dirname, "shots") : "/out";
+
+function sandboxChrome() {
+  for (const name of ["chromium", "google-chrome", "chromium-browser", "google-chrome-stable"]) {
+    for (const dir of (process.env.PATH || "").split(path.delimiter)) {
+      const file = path.resolve(dir, name);
+      try { fs.accessSync(file, fs.constants.X_OK); return file; } catch {}
+    }
+  }
+  console.error("Page checks need Chrome or Chromium on PATH.");
+  process.exit(1);
+}
+const executablePath = local ? sandboxChrome() : undefined;
+if (local) process.env.PLAYWRIGHT_BROWSERS_PATH ||= "/opt/playwright";
+// The sandbox installs playwright-core next to npm, also when NODE_PATH is empty.
+const { chromium } = local
+  ? require(require.resolve("playwright-core", { paths: [path.resolve(process.execPath, "../../lib")] }))
+  : require("playwright");
+
+if (local && !process.env.PART) {
+  const cwd = path.resolve(__dirname, "../../portal");
+  for (const args of [["ci", "--ignore-scripts", "--no-audit", "--no-fund"], ["run", "build"]]) {
+    const result = require("child_process").spawnSync("npm", args, { cwd, stdio: "inherit" });
+    if (result.error) throw result.error;
+    if (result.status !== 0) process.exit(result.status || 1);
+  }
+  fs.mkdirSync(OUT, { recursive: true });
+  console.log("Screenshots: " + OUT);
+}
+
 // The checks of Multica and of the Macs, and the fake answers for them (not for a real portal).
-const multica = process.env.PORTAL_URL ? null : require("/check/multica.js");
-const mac = process.env.PORTAL_URL ? null : require("/check/mac.js");
-const tools = process.env.PORTAL_URL ? null : require("/check/tools.js");
-const code = process.env.PORTAL_URL ? null : require("/check/code.js");
-const taskPages = process.env.PORTAL_URL ? null : require("/check/tasks.js");
-const cards = process.env.PORTAL_URL ? null : require("/check/cards.js");
-const onboardingScreens = process.env.PORTAL_URL ? null : require("/check/onboarding.js");
+const multica = process.env.PORTAL_URL ? null : require(CHECK + "/multica.js");
+const mac = process.env.PORTAL_URL ? null : require(CHECK + "/mac.js");
+const tools = process.env.PORTAL_URL ? null : require(CHECK + "/tools.js");
+const code = process.env.PORTAL_URL ? null : require(CHECK + "/code.js");
+const taskPages = process.env.PORTAL_URL ? null : require(CHECK + "/tasks.js");
+const cards = process.env.PORTAL_URL ? null : require(CHECK + "/cards.js");
+const onboardingScreens = process.env.PORTAL_URL ? null : require(CHECK + "/onboarding.js");
 // Chromium says "request failed, ERR_ABORTED" for a fetch that got the answer
 // 204 (no content). That is not a failure: the page got the answer.
 const gave204 = async r => { const a = await r.response().catch(() => null); return !!a && a.status() === 204; };
@@ -108,9 +141,8 @@ async function real(base) {
 
 // ---- The sample data ----
 // The checks run in some parts at the same time (see the end of the file). Each part has its own port.
-const PART = Number(process.env.PART || 0), PARTS = Number(process.env.PARTS || 6);
-const PORT = 8099 + PART;
-const BASE = "http://localhost:" + PORT;
+const PART = Number(process.env.PART || 0);
+const PARTS = Number(process.env.PARTS || (local ? Math.min(6, require("os").availableParallelism()) : 6));
 const now = new Date("2026-12-09T08:00:00Z");
 const ago = h => new Date(now - h * 3600e3).toISOString();
 const later = h => new Date(+now + h * 3600e3).toISOString();
@@ -441,7 +473,16 @@ const srv = http.createServer((q, r) => {
 
 // ---- The checks ----
 async function sample() {
-  const b = await chromium.launch();
+  const PORT = srv.address().port;
+  const BASE = "http://localhost:" + PORT;
+  // Match the Docker browser. Chromium 156 otherwise keeps focus on a button
+  // that the form disables and enables again in the same validation step.
+  const b = await chromium.launch(local ? {
+    executablePath,
+    // Use full font hinting so that the same long names fit at phone width.
+    env: { ...process.env, FONTCONFIG_FILE: path.join(__dirname, "fonts.conf") },
+    args: ["--disable-blink-features=AvoidSynchronousBlurOnDisabledAttributeChange"],
+  } : {});
   // A failure shows at once: a run of all checks takes some minutes.
   const fails = { all: [], push(m) { this.all.push(m); console.log("FAIL " + m); } };
   const expect = (c, m) => { if (!c) fails.push(m); };
@@ -1972,7 +2013,7 @@ async function sample() {
   await mac.checks({ world: () => w, b, check, expect, reload, holdRead, full, focusId, setupTab, onb, cutBoxes, need, flat, job, PORT, OUT });
   await taskPages.checks({ world: () => w, check, expect, reload, full, focusId, flat, currentPlace, job, issue, task, running, OUT });
   await tools.checks({ world: () => w, check, expect, reload, full, focusId, flat, sizes, sec, goTo, posts, BASE, OUT });
-  await code.checks({ world: () => w, check, expect, reload, full, focusId, flat, sizes, posts });
+  await code.checks({ world: () => w, check, expect, reload, full, focusId, flat, sizes, posts, OUT });
   await cards.checks({ world: () => w, check, expect, reload, full, focusId, flat, setupTab, onb, cutBoxes, OUT });
   await onboardingScreens.checks({ world: () => w, check, expect, reload, focusId, flat, posts, onb, firstRun, mac, multica, OUT });
   // -- Sandboxes of tasks: the task service (with and without the task in the list) and Multica --
@@ -2004,7 +2045,7 @@ async function sample() {
 }
 
 if (process.env.PORTAL_URL) real(process.env.PORTAL_URL.replace(/\/$/, "")).catch(e => { console.log("FAIL " + e.stack); process.exit(1); });
-else if (process.env.PART) srv.listen(PORT, () => sample().catch(e => { console.log("FAIL " + e.stack); process.exit(1); }));
+else if (process.env.PART) srv.listen(local ? 0 : 8099 + PART, () => sample().catch(e => { console.log("FAIL " + e.stack); process.exit(1); }));
 else Promise.all(Array.from({ length: PARTS }, (x, i) => new Promise(done => {
   require("child_process").spawn(process.execPath, [__filename], { env: { ...process.env, PART: String(i), PARTS: String(PARTS) }, stdio: "inherit" }).on("exit", done);
 }))).then(codes => {
