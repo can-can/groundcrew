@@ -178,7 +178,7 @@ Before the program starts, the sandbox does these steps in `cwd`:
 
 When the clone or the check-out fails, the program does not start and the exit
 code is `128`. For a clone that fails, stderr has
-`The sandbox could not clone <name>. Give a GitHub token on the Setup page, or check the name.`
+`The sandbox could not clone <name>. Connect its account on the page Sign-ins and keys, or check the name.`
 For a `ref` that is not there, it has
 `The sandbox could not find <ref> in <name>.`
 
@@ -1093,10 +1093,11 @@ curl -sS "$GC_JOBS_URL/v1/connector/v1/actions/search?q=issue" \
 
 Code: `ghproxy.go` (`GitHubProxy`), `manager.go` (`githubProxyEnv`).
 
-When the GitHub proxy is on for a run, the sandbox does not get the GitHub
+When the GitHub proxy is on for a run, the sandbox does not get a GitHub
 token. `GH_TOKEN` is the placeholder `gc-github-proxy`, which GitHub
-refuses. `gh` and `git` send their requests through the proxy, and the proxy
-adds the token of the owner.
+refuses. `gh` and `git` send their requests through the proxy. For each request
+the proxy selects a code account of the agent and adds its token
+(`codeaccounts.go`, `Pick`).
 
 The proxy is an HTTP `CONNECT` proxy on the same port as the sandbox API. A
 `CONNECT` request goes to the proxy; each other method goes to the routes
@@ -1105,7 +1106,7 @@ above (`WithGitHubProxy`).
 | Thing | Value |
 |---|---|
 | Proxy address in the sandbox | `GC_GH_PROXY`: `http://x:<proxy token>@<gateway>:18081` |
-| Authentication | `Proxy-Authorization: Basic`, the password is the proxy token. One token for each run (64 hexadecimal characters). It ends with the run; it stays good after a broker start while the run continues. |
+| Authentication | `Proxy-Authorization: Basic`, the password is the proxy token. The user name can be the repository of the command, as `owner%2Fname` in the address: the wrapper of `gh` puts it there (`sandbox/gh-wrapper.sh`). Each other user name has no meaning. One token for each run (64 hexadecimal characters). It ends with the run; it stays good after a broker start while the run continues. |
 | CA certificate in the sandbox | `GC_GH_CA`: `/home/sandbox/.gc/github-ca.pem` |
 | Who uses it in the sandbox | `gh`, through a wrapper in the sandbox image; and `git` for `https://github.com/` only, through the `GIT_CONFIG_*` values. No other program uses it. |
 
@@ -1118,10 +1119,28 @@ request, sets the `Authorization` header and sends the request to GitHub.
 | `api.github.com`, `uploads.github.com` | `Authorization: Bearer <token>` |
 | `codeload.github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, `results-receiver.actions.githubusercontent.com`, `pipelines.actions.githubusercontent.com`, `productionresultssa0.blob.core.windows.net` to `productionresultssa31.blob.core.windows.net` | Nothing. These are download hosts. |
 
+**The account of a request.** The repository comes from the path (git, `/repos/<owner>/<name>`)
+or from a GraphQL request that names it, else from the user name of the proxy address, else it
+is the last repository of the run. The accounts of the agent are its token file, and each
+account whose list "Who can use it" has the agent. With more than one, the proxy takes:
+
+1. the account that the owner selected for the repository;
+2. the first one that can push: GitHub answers `200` to `GET /<owner>/<name>.git/info/refs?service=git-receive-pack`,
+   the first request of a push, which changes nothing. The API of GitHub is not good for this
+   question: it says `push` also for a token that cannot push;
+3. the first one that can read, and then the first one.
+
+The broker keeps an answer of GitHub for 10 minutes. After a change of the accounts, or after a
+push that GitHub refused, it asks again.
+
+When GitHub refuses the start of a push, `git` shows
+`Groundcrew: no code account that this agent can use can push to <owner>/<name>.` and what the
+owner can do, and the page Now shows it (`code_needs` in `GET /api/state`).
+
 | Status | When |
 |---|---|
 | `407` | The proxy token is not valid (the run ended) |
-| `403` | The host is not in the list, or the port is not 443; or, for a request in an open connection, the run ended |
+| `403` | The host is not in the list, or the port is not 443; or, for a request in an open connection, the run ended; or the code account does not work now |
 | `502` | The proxy cannot reach the GitHub host |
 
 The CA (`NewGitHubProxy`):
@@ -1139,8 +1158,8 @@ The CA (`NewGitHubProxy`):
 - The sandbox trusts the CA only in `gh` and in `git` for
   `https://github.com/`. It is not in the system trust store of the sandbox.
 
-The proxy has no rule for repositories, branches or types of request. Each
-request to a host with a token gets the full rights of the token. The broker
+The proxy has no rule for branches or types of request. Each
+request to a host with a token gets the full rights of the account. The broker
 writes one log line for each request: key ID, method, host, path and status.
 
 ```sh
@@ -1597,7 +1616,7 @@ It has names, places and times, and no value of a key.
 | Field | Content |
 |---|---|
 | `store` | The secret store of the installation: `title` (`Built-in store`), `place` (a sentence), `encrypted`, `count` (the secrets in it), and `error` when the store does not answer |
-| `keys` | One row for each key, in this order: the sign-in of each agent program, the shared GitHub token, the GitHub token files of one agent, the Mobbin sign-in, the ElevenLabs key, the two certificate keys of the broker, the key of each connected tool, the tokens of each task platform, each Mac and Linux machine |
+| `keys` | One row for each key, in this order: the sign-in of each agent program, the code accounts, the GitHub token files of one agent, the Mobbin sign-in, the ElevenLabs key, the two certificate keys of the broker, the key of each connected tool, the tokens of each task platform, each Mac and Linux machine |
 | `hand_files` | The names of the files in `secrets/` that a person made and that the secret store has taken. The person can delete them |
 | `tools_error` | Why the keys of the tools are not in the list: OpenConnector did not answer in 5 seconds, or it gave a fault. Not there when they are in the list |
 
@@ -1605,17 +1624,60 @@ A row of `keys`:
 
 | Field | Content |
 |---|---|
-| `id` | The name of the row: the name of the secret in the store (`signin-claude`, `github-token`, `mobbin-signin`, `elevenlabs-key`, `github-proxy-ca`, `machines-cert`), or `file:<name>`, `connector:<service>`, `adapter:<platform>`, `machine:<name>` |
+| `id` | The name of the row: the name of the secret in the store (`signin-claude`, `github-token` for the first code account, `code-<ID>` for each other one, `mobbin-signin`, `elevenlabs-key`, `github-proxy-ca`, `machines-cert`), or `file:<name>`, `connector:<service>`, `adapter:<platform>`, `machine:<name>` |
 | `title`, `who` | The name for the person, and a sentence that says who can use the key |
 | `kept` | `store` (the secret store), `connector` (OpenConnector), `adapter` (the adapter of the task platform), `machine` (the machine itself) or `file` (a file in `secrets/`) |
 | `state` | `ok`, `ending` (it ends soon), `ended`, or `fault` (the broker cannot read it, or its check failed) |
 | `ends`, `ends_text` | The end time, or `null` with a text that says why there is none |
 | `since` | The time when Groundcrew got it, or `null` |
 | `warn` | A sentence for the person when the key needs them. The page Now shows it in "Needs you" |
-| `page` | The page of the portal where the person changes it, for example `settings/setup` or `tools/linear` |
+| `page` | The page of the portal where the person changes it, for example `access/github` (a code account) or `tools/linear` |
 
-The GitHub token is `ending` in its last 14 days. The sign-in of Claude is
+A GitHub token is `ending` in its last 14 days. A GitHub App has no end. The sign-in of Claude is
 `ending` as on the page "Sign-ins and usage".
+
+### Routes of the code accounts
+
+These routes are in `codeaccounts_api.go`. They need the session. The file
+`code-accounts.json` in the folder of `onboarding.json` has the accounts with no secret.
+
+| Method | Path | What it does |
+|---|---|---|
+| `GET` | `/api/code-accounts` | `200` with `accounts` (below) and `problem`: why the last connection of a GitHub App failed, not there when it did not fail |
+| `POST` | `/api/code-accounts/token` | Body `{"token":"...","read_only":false}`. The broker saves the token only after GitHub accepted it. `201` with `{"id":"..."}`. `422` with `{"error":"...","code":"cannot_push","repo":"owner/name"}` when the token can push to none of its repositories; `"read_only":true` saves it also then. `400` with the reason in each other case. The first account is for all agents, each other one for nobody. With `access` (as below) in the body, this list is used |
+| `POST` | `/api/code-accounts/app` | Body `{"org":"","from":""}`: starts the connection of a GitHub App for the organization `org` (empty: the account of the owner). `from` is `onboarding` or empty: where the browser comes back to. `200` with `{"url":"/github/app/new?state=..."}`: open it in the browser |
+| `POST` | `/api/code-accounts/{id}/token` | Body as for a new token. Replaces the token. `204` |
+| `POST` | `/api/code-accounts/{id}/access` | Body `{"all":false,"scopes":[...],"agents":[...],"was":{...}}`, as for [a service](#who-can-use-a-service). `204`, or `409` when `was` is not the list of now |
+| `POST` | `/api/code-accounts/{id}/repo` | Body `{"repo":"owner/name","on":true}`: this account is for the repository, before all others. `false` takes this away. `204` |
+| `POST` | `/api/code-accounts/{id}/check` | Asks GitHub now. `200` with the account |
+| `DELETE` | `/api/code-accounts/{id}` | Deletes the account and its secret. `204`. A GitHub App stays on GitHub until the owner deletes it there. `400` when the token is the content of `secrets/gh_pat` |
+| `POST` | `/api/code-accounts/needs/{need}/hide` | Hides a line of `code_needs`. `204` |
+
+An account:
+
+| Field | Content |
+|---|---|
+| `id`, `platform`, `way` | The ID (`github` for the first token), `github`, and `token` or `app` |
+| `owner`, `login` | Whose repositories it reaches, and the GitHub user of a token |
+| `state`, `detail` | `ok`, `pending` (the app has no repositories yet), `checking`, `ended` (GitHub refuses it) or `fault` (the broker cannot read it), and the reason |
+| `source`, `agents` | `page`, `file` (`secrets/gh_pat`) or `agents` (token files of agents: `agents` has their names, and the page cannot change them) |
+| `ends`, `ends_soon`, `added` | The end of a token (`null`: none, or GitHub did not tell it), `true` in the last 14 days, and the time of the connection |
+| `repos`, `repo_count`, `more_repos`, `repos_known` | The first 20 repositories with `name`, `push` (`yes`, `no`, `unknown`) and `selected`; how many there are; and if GitHub gave the list |
+| `access` | Who can use it: `all`, `scopes`, `agents` |
+| `app` | For an app: `name`, `manage` (the page of GitHub for the repositories) and `settings` (the page of the app) |
+
+A line of `code_needs` in `GET /api/state` has `id`, `repo`, `owner`, `agent`, `at`, and
+`account`: the ID of an account that can push there and that the agent cannot use. It goes away
+when an account of the agent can push there, and after 7 days.
+
+Three pages are for the way to GitHub and back. They have no session check: the browser
+does not send the session cookie on the way back from a different site.
+
+| Page | What it does |
+|---|---|
+| `GET /github/app/new?state=` | Sends the form of the new app to GitHub (its "manifest") |
+| `GET /github/app/created?state=&code=` | GitHub made the app. The broker gets its key with the code and sends the browser to the selection of the repositories. The `state` is good for one hour and one time |
+| `GET /github/app/installed` | The owner selected the repositories. The broker asks GitHub about its own apps, and sends the browser to the page of the account. It takes no data from the address but the number of the installation |
 
 ### Routes of the onboarding
 
@@ -1654,7 +1716,7 @@ The view:
 | `client` | The last [client report](#post-v1client): `cli`, `skill`, `skill_current`, `seen`; `null` before the first report |
 | `addresses` | The LAN addresses of the Docker host, for the join of a Mac |
 | `mac` | `name` and `film` of the Mac whose steps the view shows; `null` with no Mac |
-| `github` | What GitHub told about the shared token at the last good check; `null` with no good token. `login` (the GitHub user), `ends` (the end time, or `null`: the token has no end, or GitHub did not tell it), `ends_soon` (`true` in the last 14 days), `repos_known` (`true` when GitHub gave the list of the repositories), `repos` (the first 20 names, as `owner/name`), `repo_count` (the repositories on the first page of GitHub, 100 at most) and `more_repos` (`true` when GitHub has more). The broker reads the end time from the answer header `GitHub-Authentication-Token-Expiration`, and the list from `GET /user/repos`. Not verified with a real token. |
+| `github` | What GitHub told about the first code account at the last good check; `null` with no good token. `way` (`token` or `app`), `login` (the GitHub user), `ends` (the end time, or `null`: the token has no end, or GitHub did not tell it), `ends_soon` (`true` in the last 14 days), `repos_known` (`true` when GitHub gave the list of the repositories), `repos` (the first 20 names, as `owner/name`), `repo_count` (the repositories on the first page of GitHub, 100 at most) and `more_repos` (`true` when GitHub has more). The broker reads the end time from the answer header `GitHub-Authentication-Token-Expiration`, and the list from `GET /user/repos`. Not verified with a real token. |
 | `download` | The download of the sandbox image: `percent` and `state` (`running`, or `stopped`: the person must continue it with the command `install`). `null` when there is none. See [the download of the sandbox](#the-download-of-the-sandbox) |
 | `commands` | The commands of the Docker host for the texts of the page: `install`, `update`, `open` (makes a one-time link) and `cli` (installs the command `groundcrew` on the Docker host; empty in a release, which has it already; with all of Groundcrew in one container it is the `curl` line of the install). `folder` is `true` when they run in the repository folder. The flag `--command` of the broker tells how a person calls the command `groundcrew` in a release (`GC_COMMAND` in `.env`: `groundcrew`, `docker exec NAME groundcrew`, or `sh ~/FOLDER/scripts/groundcrew` for the folder of a repository); with an empty flag they are the scripts of the repository, and they work only in its folder. The page for the sign-in has no session, so the broker writes `open` in the page itself (`data-open`). |
 

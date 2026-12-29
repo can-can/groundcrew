@@ -19,11 +19,11 @@ its answer is a comment on the issue.
    **Issues: Read and write**. Copy it into the form, and write the names of the
    repositories, 25 at most. Groundcrew makes the labels `agent:claude` and `agent:codex` there.
 
-The agent does not get this token. It works on the code with the GitHub token of the
-broker (portal, page Setup, or `secrets/gh_pat`), or with a token file of its own
+The agent does not get this token. It works on the code with the code accounts
+of the broker (portal, page Sign-ins and keys), or with a token file of its own
 (`secrets/gh_pat_github-issues.claude` and `secrets/gh_pat_github-issues.codex`). To
-push a branch and to open a pull request, that token needs Contents and Pull requests,
-read and write.
+push a branch and to open a pull request, a token needs Contents and Pull requests,
+read and write. A GitHub App of Groundcrew has these permissions.
 
 ## Use it
 

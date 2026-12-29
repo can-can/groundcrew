@@ -30,9 +30,10 @@ broker and one web portal, with minimal configuration:
   Antigravity from the portal using their official sign-in commands. Only the
   unmodified official programs talk to model providers; the broker never sends
   requests to a model provider directly.
-- **GitHub proxy**: add one GitHub token in the portal. Sandboxes do not get
-  the token — `gh` and `git` talk through the broker proxy, which attaches the
-  token only for GitHub hosts.
+- **GitHub accounts**: connect your own account and your organizations in the
+  portal, with a GitHub App or with a token, and select who can use each one.
+  Sandboxes do not get a token — `gh` and `git` talk through the broker proxy,
+  which selects the account that can push to the repository.
 - **Tools** ([OpenConnector](https://github.com/oomol-lab/open-connector), MCP
   servers, GitHub, Mobbin, ElevenLabs): connect a service once, choose which
   agents can use it and at what level (`read`, `write`, `all`), and review
@@ -97,7 +98,7 @@ You can also hand installation to your own coding agent:
 > "Install Groundcrew from this repository. Follow `ONBOARD.md`."
 
 On first open, the portal walks you through onboarding one step per screen:
-sign in to an agent program, add a GitHub token, and run a first task.
+sign in to an agent program, connect GitHub, and run a first task.
 
 See [`docs/install.md`](docs/install.md) for full details, manual step-by-step
 commands, and standalone container options.
@@ -135,8 +136,8 @@ so the sandbox and broker proxies are the security boundary.
 - Sandboxes are Docker containers, not virtual machines.
 - Connected service credentials, the owner key, and the Docker socket never
   enter task sandboxes.
-- The GitHub token stays in the broker. An agent can use it through a proxy
-  during its run, with all rights of the token, but cannot copy it. Two
+- GitHub tokens and the keys of GitHub Apps stay in the broker. An agent can use
+  its accounts through a proxy during its run, with all their rights, but cannot copy a token. Two
   exceptions: a macOS or Linux job gets the token itself, and so does a sandbox
   when you turn the proxy off. Use a fine-grained token with few repositories.
 - Refresh tokens for Codex and Grok stay in the broker's encrypted secret store

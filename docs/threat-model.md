@@ -16,9 +16,9 @@ tested it.
   safety boundary. A sandbox is a Docker container, not a virtual machine.
 - An agent in a sandbox **can read the model sign-in** of its program. The
   owner decided this.
-- An agent in a sandbox **cannot read the GitHub token** when the GitHub
-  proxy is on. But the agent can **use** the token for each request to
-  GitHub, with all the rights of the token.
+- An agent in a sandbox **cannot read a GitHub token** when the GitHub
+  proxy is on. But the agent can **use** each code account that the owner permits
+  it, with all the rights of the account.
 - OpenSandbox and the setup helper have the Docker socket. A person who controls
   OpenSandbox, or the broker, controls the Docker engine.
 - An agent runs only read actions of a connected service, until the owner
@@ -80,14 +80,15 @@ of the default bridge, in the range 40000 to 60000
 | **Claude sign-in**: a token from `claude setup-token`. The code takes its life as 365 days (`admin.go`, `claudeTokenLife`). | The secret store, name `signin-claude`. A file `secrets/claude_oauth_token` that a person made goes into the store when it is new or changed (`secrets.go`, `takeHand`). | The broker. **Each `claude` run**: it is the environment value `CLAUDE_CODE_OAUTH_TOKEN` (`manager.go`, `envFileFor`). |
 | **Codex and Grok sign-in**: a sign-in file with a refresh token | The secret store, names `signin-codex` and `signin-grok`. A file `secrets/codex_auth.json` or `secrets/grok_auth.json` that a person made is the first version of the sign-in (`loginservice.go`). | The broker has the full file. The sandbox of a renewal gets it for one renewal (`renew.go`). **Each run of that program** gets a copy with no refresh token (`logincodec.go`, `codexCodec.Access`, `grokCodec.Access`), in `/home/sandbox/.codex/auth.json` or `/home/sandbox/.grok/auth.json`. |
 | **Antigravity sign-in**: a sign-in file with a refresh token | The secret store, name `signin-agy`. A file `secrets/agy_auth.json` that a person made goes into the store when it is new or changed. | The broker. **Each `agy` run gets the full file, with the refresh token** (`login.go`, `loginData`, `readLogin`). |
-| **GitHub token** | The shared token: the secret store, name `github-token`. A file `secrets/gh_pat` that a person made goes into the store when the store has no token, or when the file changes after that. The token of one agent, `secrets/gh_pat_<agent>`, is a file and not in the store. | The broker. A sandbox only when the GitHub proxy is off for that run. A macOS build VM during a job (`jobs_vm.go`). |
+| **GitHub token** of the first code account | The secret store, name `github-token`. A file `secrets/gh_pat` that a person made goes into the store when the store has no token, or when the file changes after that. The token of one agent, `secrets/gh_pat_<agent>`, is a file and not in the store. | The broker. A sandbox only when the GitHub proxy is off for that run. A build VM or a Linux machine during a job (`jobs_vm.go`). |
+| **Tokens of the other code accounts, and keys of the GitHub Apps** | The secret store, names `code-<ID>`. The file `code-accounts.json` in the settings folder has the names and who can use each account, with no secret. | As above. The key of an app never leaves the broker: the broker makes a token of one hour with it. The token for a job is only for the repository of the job. |
 | **Multica tokens** (optional): two personal access tokens, one for the daemon and one for the broker | `secrets/multica_token` and `secrets/bot_multica_pat`, or, when the owner gave them on the page, in the volume `groundcrew_multica_data` (mode 0600) | The container `multica-adapter`. **The broker does not have them**: it only passes the values of the page to the adapter, one time, when the owner saves them. The container `multica-agent` gets the token for the daemon from the adapter (`GET /v1/multica/daemon`, only with the token of the adapter). No sandbox gets one of the two from Groundcrew. |
 | **The token of a Multica run** (`mat_...`): Multica makes it for one run, and it has the rights of the agent in its workspace for 24 hours | With [`gc-task`](multica.md#agents-use-gc-task): `/data/runs/` in the volume `groundcrew_multica_data` (mode 0600), until the run ends (24 hours at most). Without it: the environment of the run. | With `gc-task`: `multica-agent` and `multica-adapter`. The broker and the sandbox do not have it. Without `gc-task`: also the broker, which passes it on, and the sandbox. |
 | **The GitHub token of the adapter for GitHub issues** (optional) | The volume `groundcrew_github_issues_data` | The container `github-issues-adapter` |
 | **Connector accounts**: the tokens of outside services | In OpenConnector, volume `groundcrew_connector_data`. The keys of the connector are in `secrets/connector.env`. | OpenConnector. No sandbox. The broker has the admin token and the runtime token of the connector, not the tokens of the services. |
 | **The Docker socket** | Mounted in `opensandbox-server` (`compose.yml`), in `groundcrew-agent-update` while an update of the Multica daemon waits (`adapters/multica/update.sh`), in `groundcrew-helper` ([B4](#b4-broker-to-opensandbox)), and in the container `groundcrew-setup` while an install or update from a release runs ([B8](#b8-the-install-and-the-update-of-a-release)) | OpenSandbox. This is the place with the most power: the socket gives control of the Docker engine, and usually of the computer. |
 | **The Mac hosts** (optional module) | Each Mac runs the host agent `gc-host` | The broker can make, start, stop and delete build VMs and run commands in them. See `docs/macos.md`. |
-| **The code of the owner** | Volume `groundcrew-work` (`/work/ws/...`), and on GitHub | A sandbox reads and writes the work folders that its run names. Through the GitHub proxy an agent reaches each repository that the token can reach. |
+| **The code of the owner** | Volume `groundcrew-work` (`/work/ws/...`), and on GitHub | A sandbox reads and writes the work folders that its run names. Through the GitHub proxy an agent reaches each repository that its code accounts can reach. |
 | **Owner key, broker token, OpenSandbox API key** | `secrets/broker_admin_key`, `secrets/broker_token`, `secrets/opensandbox.env` | Plain files on the host. The broker container has the full `secrets/` folder, read-only. |
 | **The key of the secret store** | `secrets/store_key`: 32 random bytes as 64 hexadecimal characters (`scripts/setup.sh`) | A plain file on the host. The broker reads it at its start (`secretstore/builtin.go`, `ReadKey`). It opens each secret of the built-in store. |
 | **The sessions of the portal** | `/work/home/.settings/sessions.json` in the volume `groundcrew-key-homes` (`sessions.go`) | The broker. The file has the SHA-256 of the token of each session, the name of the browser and three times. It has no value that signs a browser in. |
@@ -213,13 +214,12 @@ so this person can make the agents work with a different account. On the
 page Tools this person can also add and remove connections and MCP servers,
 select the agents of a service and permit write actions. In Settings this person can add and
 remove the adapter of a task platform. On the page Settings this person can add hosts to the
-network rules of new sandboxes. This person can also replace the GitHub token
-of the page Setup, so the agents
+network rules of new sandboxes. This person can also connect, replace and
+remove code accounts, and select who can use them, so the agents
 then work with a different GitHub account. This person also sees the page
-"Sign-ins and keys": the names of all keys, their end times, and the number of the
-repositories of the GitHub token. The page Setup has the names of 20 of
-these repositories. No page has the value of a key (`keys.go`,
-`onboarding.go`, `gitHubView`). And this person can start a run
+"Sign-ins and keys": the names of all keys, their end times, and the names of 20
+repositories of each code account. No page has the value of a key (`keys.go`,
+`codeaccounts_api.go`, `onboarding.go`, `gitHubView`). And this person can start a run
 (the first run on the page Setup, and a task with its own text from "New
 task"). Such a run uses the model sign-in and the GitHub token of the owner.
 
@@ -265,10 +265,10 @@ What does not protect it:
 - **The broker token also reads all tasks.** `GET /v1/tasks` gives the prompts
   and the output of all tasks, with no secret values that the broker knows by
   their form (`redact.go`), and the token can stop or continue each task.
-- **The request selects the GitHub token.** The broker reads the `agent_name`
+- **The request selects the code accounts.** The broker reads the `agent_name`
   of the request, and then the agent ID of the key, to select
-  `secrets/gh_pat_<name>`; if there is no such file it uses the shared
-  `secrets/gh_pat` (`Manager.ghToken`). For a key of the platform `multica` with no
+  `secrets/gh_pat_<name>`. It adds the accounts that the owner permits for the
+  key of the request (`CodeAccounts.candidates`). For a key of the platform `multica` with no
   `agent_name`, the broker takes `MULTICA_AGENT_NAME` of the request environment
   (`wire.RunRequest.FillLegacy`). In these files and in all lists of agents, an
   agent of another platform has the name of its platform (`rights.go`), so the
@@ -458,22 +458,41 @@ What protects it:
 
 What does not protect it:
 
-- **The proxy adds the token to each request.** There is no rule for
-  repositories, no rule for branches and no rule for the type of request.
-  During its run, an agent can do all that the token can do on GitHub: read
-  each private repository that the token reaches, push to each branch,
+- **The proxy adds a token to each request.** The owner selects which agents can
+  use an account (`Access` in `codeaccounts.go`), but in an account there is no
+  rule for repositories, no rule for branches and no rule for the type of request.
+  During its run, an agent can do all that its accounts can do on GitHub: read
+  each private repository that they reach, push to each branch,
   delete a branch, merge, change settings, make a gist. To protect a branch, use
   the branch rules of GitHub.
-- So the scope of the token is the real limit. Use a fine-grained token with
-  the least rights and the fewest repositories.
+- So the scope of the account is the real limit. A GitHub App has only the
+  permissions that the broker asks for (`AppForm`: code and pull requests; it
+  reads checks and actions) and the repositories that the owner selected. For a
+  token, use a fine-grained one with the least rights and the fewest repositories.
+- **The agent can name the repository.** The proxy finds the account by the
+  repository of the request. When a request has no name (some requests of `gh`), it
+  takes the user name of the proxy address, which the agent can write, or the last
+  repository of the run. This changes only which of the accounts of **that agent**
+  is used.
 - **With the proxy off, the sandbox has the token.** This is so when
   `GC_GITHUB_PROXY_AGENTS` does not name the agent, or `--jobs-url` is empty.
-- **A macOS or Linux job has the token.** The broker gives the real token to the
-  build VM or the Linux machine as `GH_TOKEN` (`jobs_vm.go`). An agent that can send
+- **A macOS or Linux job has a token.** The broker gives a real token to the
+  build VM or the Linux machine as `GH_TOKEN` (`jobs_vm.go`). With a GitHub App it is
+  good for one hour and only for the repository of the job. An agent that can send
   jobs selects the command of the job, so it can read the token there.
 - The proxy was tested with unit tests, with the real `gh` and `git` in
   containers, and in real runs.
 - **The request selects the token file**, see B2.
+
+**The connection of a GitHub App** (`githubapp.go`). The portal sends the browser to
+GitHub with a random `state` value that is good for one hour and one time. GitHub sends the
+browser back with a code, and the broker gets the key of the app with it. These pages
+of the return have no session check, because the session cookie does not come with a
+request from a different site; a return with a different `state` makes no account. The page after the selection of
+the repositories has no `state`: it only makes the broker ask GitHub about its own apps, at most
+each 2 seconds. The page
+that opens GitHub is the only one of the portal that can send a form to `github.com`. This
+was verified with a fake GitHub only.
 
 #### B3f. Connector tokens never enter a sandbox
 
@@ -841,7 +860,7 @@ Secrets at rest:
   the broker does not need (`connector_encryption_key`, `mac_<name>.join`).
 - **The secret store** (`secretstore/store.go`, `Store`) is one interface
   with five operations: get, put, delete, list and describe. The sign-ins of
-  the programs, the shared GitHub token, the Mobbin sign-in, the ElevenLabs
+  the programs, the tokens and app keys of the code accounts, the Mobbin sign-in, the ElevenLabs
   key, the key of the CA of the GitHub proxy and the certificate for the
   Macs go through it (`broker/secrets.go`). The broker has one store. A
   different store is a different implementation of the interface; only the
@@ -902,8 +921,8 @@ Each item was checked in the code.
 - **No real connection of a connector service was made.** The write rule
   was verified from a real sandbox with a service that is not connected; a
   connection with an API key or an OAuth app is not verified.
-- **No rule in the GitHub proxy** for repositories, branches or types of
-  request (`ghproxy.go`, `forward`).
+- **No rule in the GitHub proxy** for branches or types of request, and none for
+  the repositories of an account (`ghproxy.go`, `forward`).
 - **The model sign-in is in the sandbox** (decision of the owner, "for
   now").
 - **The renewal of the Codex and Grok sign-ins needs functions of the
@@ -972,8 +991,9 @@ Each item was checked in the code.
   shared LAN. Then set `GC_PAGE_URL` in `.env` to the address that the
   browser uses.
 - Add a host on the Settings page only when a task needs it.
-- Use a fine-grained GitHub token: only the repositories of the tasks, only
-  the rights that are necessary. Protect the main branch on GitHub.
+- Connect GitHub with a GitHub App, or with a fine-grained token: only the
+  repositories of the tasks, only the rights that are necessary. Permit an account
+  only for the agents that need it. Protect the main branch on GitHub.
 - Keep each connected service at the level `read`, unless a task needs
   more. To turn the connector off for agents, set `GC_CONNECTOR_AGENTS` in `.env` to a value that names no
   agent, for example `none`. An empty value does not work: the compose file

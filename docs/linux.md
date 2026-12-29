@@ -69,8 +69,8 @@ run the new command on the machine. The jobs continue.
 1. It gets the repository at the base commit and applies the changes of the agent,
    as a macOS job does. The folder is `~/gc-jobs/work/<repository>/<task>`; the next
    job of the task uses it again.
-2. It runs the command with `bash` in this folder. `$GH_TOKEN` has the GitHub token
-   of the run, and `git` uses it for `https://github.com`.
+2. It runs the command with `bash` in this folder. `$GH_TOKEN` has a GitHub token
+   for the repository (with a GitHub App it ends after one hour), and `git` uses it for `https://github.com`.
 3. It removes the containers and the networks that the command left. It does this
    only when no other job runs on the machine, because a new container can be of
    that job. Images and volumes with a name stay.

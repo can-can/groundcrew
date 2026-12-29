@@ -32,9 +32,10 @@ for what is protected and what is explicitly outside the boundary:
   are only mounted into isolated, short-lived renewal sandboxes.
 - **Protected from task sandboxes:** the owner portal key, the Docker socket,
   and connected tool credentials (OpenConnector).
-- **GitHub token:** with the GitHub proxy (on by default), an agent can use the
-  token during its run but cannot read it. A macOS or Linux job gets the token
-  itself, and the agent selects the command of the job.
+- **GitHub accounts:** with the GitHub proxy (on by default), an agent can use the
+  accounts that the owner permits it during its run, but cannot read a token. A macOS
+  or Linux job gets the token itself, and the agent selects the command of the job.
+  With a GitHub App this token is good for one hour and for one repository.
 - **All-in-one setup container (`--privileged`):** required only for the
   all-in-one Docker-in-Docker mode because OpenSandbox manages task containers
   inside that engine.

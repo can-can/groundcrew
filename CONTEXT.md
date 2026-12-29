@@ -13,7 +13,7 @@ your answers. One thing has one name.
 | **agent** | A coding agent with a name and a role | bot, worker |
 | **agent program** | The official program that an agent runs: Claude, Codex, Grok, Antigravity | model, CLI |
 | **sign-in** | The login of an agent program, made with the subscription of the owner | account, API key |
-| **secret store** | The part of the broker that keeps what the owner gave: the sign-ins, the GitHub token. An installation has one. The built-in store keeps them in encrypted files | vault, keychain, login store |
+| **secret store** | The part of the broker that keeps what the owner gave: the sign-ins, the tokens and the keys of the code accounts. An installation has one. The built-in store keeps them in encrypted files | vault, keychain, login store |
 | **store service** | The program that connects a different secret store, for example of a cloud, to the broker. It is not built | plugin, provider |
 | **task** | What a person asks for. In Multica it is an **issue** | ticket |
 | **run** | One start of an agent program for a task. A task can have many runs | session, execution |
@@ -28,6 +28,8 @@ your answers. One thing has one name.
 | **Linux machine** | A computer or a virtual machine with Docker that takes Linux jobs | runner, node |
 | **host agent** | The program `gc-host` on a Mac or on a Linux machine | daemon |
 | **build VM** | The one macOS virtual machine on a Mac in which its jobs run | sandbox |
+| **code platform** | A program that has repositories: GitHub | git host, forge |
+| **code account** | A user or an organization on a code platform that the owner connected, with a GitHub App or with a token. An installation can have many. The broker selects one for each request of an agent, by the repository | GitHub login, integration |
 | **task platform** | A program with the tasks of a person: Multica, GitHub Issues. Its tasks start agents in Groundcrew | integration, backend |
 | **adapter** | The program that connects one task platform to the broker | plugin, bridge |
 | **setup helper** | The container that adds or removes an adapter when the owner clicks in the portal. It can do only this | installer, updater |

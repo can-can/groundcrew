@@ -351,8 +351,9 @@ A build VM cannot read the files of the Mac: no folder of the Mac is shared
 with it.
 
 **What a job has in the VM.** The code of the repository, the patch of the
-agent, and the GitHub token of that agent for the time of the job (in the
-environment of the job, as `GH_TOKEN`; the job gets the repository with it).
+agent, and a GitHub token of that agent for the time of the job (in the
+environment of the job, as `GH_TOKEN`; the job gets the repository with it). With a
+GitHub App, this token is only for the repository of the job and ends after one hour.
 A job does not get the model token of the agent, and the VM image has no key
 and no token. The agent decides the command of the job, so think of the
 build VM as a place where code that you did not read can run. Do not put

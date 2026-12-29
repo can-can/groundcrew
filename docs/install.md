@@ -12,7 +12,7 @@ Contents:
 2. [Install](#2-install)
 3. [Open the portal](#3-open-the-portal)
 4. [Sign in a program](#4-sign-in-a-program)
-5. [Add a GitHub token](#5-add-a-github-token)
+5. [Connect GitHub](#5-connect-github)
 6. [Connect a service](#6-connect-a-service)
 7. [Run a task](#7-run-a-task)
 8. [Stop, update, back up](#8-stop-update-back-up)
@@ -247,7 +247,7 @@ the gateway address of that bridge. It prints no key.
 | `.env` | `GC_GATEWAY=<gateway address>`. If the line is there, the script changes its value. |
 | `secrets/broker_token` | The token of the run API. 32 random bytes as 64 hexadecimal characters. |
 | `secrets/broker_admin_key` | The **owner key** of the portal. 32 random bytes. |
-| `secrets/store_key` | The key of the **secret store** of the broker. 32 random bytes as 64 hexadecimal characters. The broker encrypts with it what you give in the portal: the sign-ins and the GitHub token. Do not change it: the store then cannot read what it has, and you sign in again. |
+| `secrets/store_key` | The key of the **secret store** of the broker. 32 random bytes as 64 hexadecimal characters. The broker encrypts with it what you give in the portal: the sign-ins, the GitHub tokens and the keys of the GitHub Apps. Do not change it: the store then cannot read what it has, and you sign in again. |
 | `secrets/opensandbox.env` | `OPENSANDBOX_SERVER_API_KEY=<32 random bytes>` |
 | `secrets/connector_runtime_token`, `secrets/connector_admin_token` | Two tokens of OpenConnector, 24 random bytes each |
 | `secrets/connector_encryption_key` | The encryption key of OpenConnector, 32 random bytes |
@@ -453,56 +453,73 @@ The broker lets the programs renew the Codex and Grok sign-ins in time and
 keeps the new version in the secret store. The file in `secrets/` is then old. The
 broker reads a file in `secrets/` again only when its content changes.
 
-## 5. Add a GitHub token
+## 5. Connect GitHub
 
-Without a GitHub token, an agent can read public repositories and cannot
-push.
+With no account, an agent can read public repositories and cannot push. Connect one or
+more **code accounts**: your own GitHub account, and each organization whose
+repositories the agents use.
 
-Make a token on GitHub first. Use a fine-grained token with only the
-repositories and the rights that the tasks need. An agent can use **all**
-rights of the token (see `docs/threat-model.md`, B3e). Then give it to the
-broker with one of these two methods.
+Open the page **Sign-ins and keys** of the portal, and select **Connect an account**.
+The onboarding has the same step. There are two ways.
 
-**Method 1: the page Setup of the portal (the first method).** In the GitHub
-step, paste the token. The broker saves it only when GitHub accepts it, and
-keeps it in its secret store. The page then shows the repositories that
-GitHub lists for the token, and its end date when GitHub tells one. In the
-last 14 days before the end, the page Now says so in "Needs you".
+**Way 1: a GitHub App (the first way).** You copy nothing, and it has no end date.
 
-To remove the token, select `Remove the token`. After that, the broker takes
-the file `secrets/gh_pat` again when the file is there.
+1. Select "My own" or "An organization" (give its name), and then **Continue on GitHub**.
+2. GitHub shows a form that is filled in. Confirm it. The app is in your GitHub account,
+   it is private, and only your Groundcrew has its key.
+3. Select the repositories, and select **Install**. GitHub brings you back to the portal.
 
-**Method 2: the file `secrets/gh_pat`,** with nothing more than the token in
-it. Run this command, paste the token, press Enter, then press Ctrl-D:
+The app can read and write code and pull requests, and it can read the results of checks
+and actions. It cannot change the files in `.github/workflows`: GitHub refuses such a
+push. To make an app for an organization, you must be an owner of it. You change the
+repositories on GitHub at any time; the page of the account has the link.
 
-```sh
-docker run --rm -i -v "$PWD/secrets":/s alpine:3 \
-  sh -c 'umask 077; cat > /s/gh_pat; chown 1000:1000 /s/gh_pat'
-```
+> **Verified with a fake GitHub only**, not with a real GitHub App.
 
-The broker looks at the file at each run start. A restart is not necessary.
-It takes the token into the secret store when the store has no token, and
-when the content of the file changes after that. The newest of your two
-actions is used: a token that you paste on the page after it replaces the
-token of the file, and a change of the file after that replaces the token of
-the page. At the first start of a version with the secret store, a token
-from the page stays before a file that is there already.
+**Way 2: a token.** Select **Use a token**. Make a fine-grained token on GitHub with only
+the repositories of your tasks, and with **Contents** and **Pull requests** at "Read and
+write". The broker asks GitHub if the token can push before it saves it. When it cannot
+push, the page tells you which permission to change; you can also connect it to read only.
+In the last 14 days before its end, the page Now says so in "Needs you".
 
-With the default settings the sandbox does not get the token. `gh` and `git`
-in the sandbox send their requests through the GitHub proxy of the broker,
-and the proxy adds the token.
+**Who can use an account.** The first account is for all agents. For each other account,
+select the agents or the workspaces on its page; before that, nobody can use it.
 
-**A token for one agent: `secrets/gh_pat_<agent>`.** The broker looks for
-the token file in this sequence and uses the first one that is there and
-not empty:
+**Which account a request uses.** An agent does not select an account. For each request the
+broker looks at the repository, and takes from the accounts of that agent:
 
-1. `secrets/gh_pat_<agent>`, where the agent is the `agent_name` of the
-   request. The Multica adapter sends the name of the agent in Multica.
-2. `secrets/gh_pat_<agent>`, where the agent is the agent ID of the key
-   (`key.agent_id`). For the `groundcrew` command, this is the value of
-   `--agent`; the default is the program name (`claude` or `codex`).
-3. The shared token of the secret store: the token from the page Setup,
-   or the content of `secrets/gh_pat`.
+1. the account that you selected for this repository (button "Use this account");
+2. the first account that can push there;
+3. the first account that can read there.
+
+When no account of the agent can push, the push fails with a text that says so, and the
+page Now shows it in "Needs you". After you connect an account, the next push uses it. You
+do not start anything again.
+
+With the default settings no sandbox gets a token or a key. `gh` and `git` in the sandbox
+send their requests through the GitHub proxy of the broker, and the proxy adds the token.
+An agent can use **all** rights of its accounts (see `docs/threat-model.md`, B3e).
+
+**With files.** The two files below also work, for an installation with no portal.
+
+- `secrets/gh_pat`: a token with nothing more in the file. It is the first account. Run this
+  command, paste the token, press Enter, then press Ctrl-D:
+
+  ```sh
+  docker run --rm -i -v "$PWD/secrets":/s alpine:3 \
+    sh -c 'umask 077; cat > /s/gh_pat; chown 1000:1000 /s/gh_pat'
+  ```
+
+  The broker looks at the file at each run start. It takes the token into the secret store
+  when the store has no token, and when the content of the file changes after that. The
+  newest of your two actions is used: a token that you give on the page replaces the token
+  of the file, and a change of the file after that replaces the token of the page.
+- `secrets/gh_pat_<agent>`: a token for one agent. The broker looks for the `agent_name` of
+  the request (the Multica adapter sends the name of the agent in Multica), and then for the
+  agent ID of the key (for the `groundcrew` command the value of `--agent`; the default is
+  the program name). An agent with such a file uses it before all other accounts, and it does
+  not get the account of `secrets/gh_pat` until you select who can use that account. The page
+  shows these files, and you change them only on the computer.
 
 `<agent>` is the name in lower case, with `-` for each group of other
 characters than `a-z` and `0-9`. For an agent of a task platform that is not
@@ -849,7 +866,7 @@ The state is in three files or folders, five volumes, and the volumes of the ada
 | `opensandbox/sandbox.toml.local` | Repository folder | Made by `setup.sh` | `setup.sh` writes it again. |
 | `groundcrew-work` | Volume | The work folders of all tasks (`ws/`), with the config folder and the sessions of the program in each task folder of `ws/local/`, the config folders of Claude for the other runs (`claude/`), and the files of the artifacts (`artifacts/`) | The work that was not pushed is lost, and the artifacts. |
 | `groundcrew-key-homes` | Volume | The home folder of each key (with the sign-in copies of the sandboxes), the usage limit state (`.limits/state.json`), the levels and the call log of the connectors (`.connectors/state.json`), who can use each service (`.connectors/state-access.json`), and in `.settings/`: the added hosts (`settings.json`), the browsers that are signed in to the portal (`sessions.json`: only a hash of each session), the last 50 tasks with their prompts and output (`tasks.json`), the state of the page Setup with the results of the check of each Mac (`onboarding.json`), the Macs that are not in `.env` (`macs.json`), and the film of the check of each Mac (`mac-checks/<name>/film.mp4`). In `.adapters/<name>/`: the events that wait for an adapter | The broker makes new homes. Caches and program settings in the homes are lost. All services go back to the level `read`, and each connected service is for all agents. Add the hosts and the Macs again. The list of tasks is empty, and an old task cannot continue. The page Setup asks for the first run again, and Groundcrew checks each Mac again. |
-| `groundcrew-login-store` | Volume | The secret store of the broker (`store/`), encrypted with `secrets/store_key`: the sign-ins, the GitHub token, the Mobbin sign-in, the key of the certificate of the GitHub proxy and the certificate for the Macs | Sign in again, and give the token again. Each Mac of the portal must join again. The same when you lose `secrets/store_key` and keep this volume. |
+| `groundcrew-login-store` | Volume | The secret store of the broker (`store/`), encrypted with `secrets/store_key`: the sign-ins, the GitHub tokens, the keys of the GitHub Apps, the Mobbin sign-in, the key of the certificate of the GitHub proxy and the certificate for the Macs | Sign in again, and give the token again. Each Mac of the portal must join again. The same when you lose `secrets/store_key` and keep this volume. |
 | `groundcrew_connector_data` | Volume | The data of OpenConnector: the connected accounts | Connect the services again. |
 | `groundcrew_artifacts_data` | Volume | The list of the artifacts, with their comments and versions | The files stay in `groundcrew-work`, but the tab "Artifacts" is empty. |
 | `groundcrew_opensandbox_data` | Volume | The database of OpenSandbox: its list of sandboxes | Not verified. The sandboxes are containers that you can remove. |
