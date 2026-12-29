@@ -78,6 +78,9 @@ echo "== The images of $version for $platforms =="
 mkdir "$tmp/execd"
 sh scripts/build-execd.sh --source > "$tmp/execd.tar"
 tar -x -C "$tmp/execd" -f "$tmp/execd.tar"
+# build-execd.sh gives the same source to Docker as a tar stream, and Docker does not read
+# this file then. It keeps the license files out of the build.
+rm "$tmp/execd/components/execd/Dockerfile.dockerignore"
 part publish_changed groundcrew-execd scripts/build-execd.sh -f "$tmp/execd/components/execd/Dockerfile" "$tmp/execd"
 part publish_changed groundcrew-relay scripts/build-relay.sh -f relay.Dockerfile .
 part publish groundcrew-broker --build-arg "BROKER_VERSION=$version" -f broker.Dockerfile .
