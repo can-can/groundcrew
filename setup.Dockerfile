@@ -8,7 +8,7 @@
 # Build: sh scripts/release.sh VERSION. The folder tree/ comes from that script.
 
 # docker:29-dind
-FROM docker@sha256:ff6bd2b68a433ad63bb88db1db2087d0e6d1a5a913b3ca42dfe3cb3bd6475881 AS engine
+FROM docker:29-dind@sha256:ff6bd2b68a433ad63bb88db1db2087d0e6d1a5a913b3ca42dfe3cb3bd6475881 AS engine
 RUN apk add --no-cache curl jq && rm -rf /certs
 
 # The image docker:dind makes a volume with no name for its data at each start. With

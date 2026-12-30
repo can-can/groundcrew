@@ -1,0 +1,25 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": ["npm", "gomod", "dockerfile", "docker-compose", "custom.regex"],
+  "minimumReleaseAge": "3 days",
+  "automerge": false,
+  "prConcurrentLimit": 1,
+  "vulnerabilityAlerts": { "minimumReleaseAge": "0 days" },
+  "packageRules": [
+    { "matchPackageNames": ["*"], "groupName": "weekly dependencies" }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/Dockerfile$/", "/^sandbox/Makefile$/", "/^scripts/test/suites.sh$/"],
+      "matchStrings": ["# renovate: datasource=(?<datasource>[^ ]+) depName=(?<depName>[^\\s]+)\\s+(?:ARG )?[A-Z_]+[ :=]+(?<currentValue>[0-9.]+)"],
+      "extractVersionTemplate": "^v?(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^opensandbox/sandbox.toml$/", "/^scripts/lib.*\\.sh$/"],
+      "matchStrings": ["(?<depName>[a-z0-9./-]+):(?<currentValue>[a-z0-9.-]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "datasourceTemplate": "docker"
+    }
+  ]
+}

@@ -186,4 +186,9 @@ printf 'GC_VERSION=%s\nGC_SETUP_IMAGE=%s\n' "$version" "$address/groundcrew@$(di
 cp install/install.sh install/agent.md "$out/"
 cp -R tree "$out/tree"
 echo "Version $version is in the registry. The files for the website: $out"
+if [ -n "${GC_RELEASE_NOTE:-}" ]; then printf 'GC_NOTE=%s\n' "$(printf %s "$GC_RELEASE_NOTE" | tr '\r\n' ' ' | cut -c 1-160)" >> "$out/release.env"; fi
+if [ -n "${GC_FIXED:-}" ]; then
+  printf '%s\n' "$GC_FIXED" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' || exit 1
+  echo "GC_FIXED=$GC_FIXED" >> "$out/release.env"
+fi
 echo "To make it the newest one, publish the files, and run: docker buildx imagetools create -t $registry/groundcrew:latest $registry/groundcrew:$version"

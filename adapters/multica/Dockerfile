@@ -11,6 +11,7 @@
 
 # ---- Stage 1: fetch the pinned Multica CLI binary and verify its SHA-256 ----
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS multica
+# renovate: datasource=github-releases depName=multica-ai/multica
 ARG MULTICA_CLI_VERSION=0.17.1
 ARG TARGETARCH
 RUN apt-get update \
@@ -31,7 +32,7 @@ RUN set -eu; \
     chmod 0755 /usr/local/bin/multica
 
 # golang:1.26.12
-FROM golang@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
+FROM golang:1.26.12@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
 WORKDIR /src
 COPY sandbox/go.mod sandbox/go.sum ./
 RUN go mod download
@@ -57,7 +58,7 @@ COPY --from=build /out/claude-shim /out/multica-supervisor /agent/usr/local/bin/
 COPY adapters/multica/codex.toml /agent/opt/multica-codex/config.toml
 
 # gcr.io/distroless/static-debian12:nonroot
-FROM gcr.io/distroless/static-debian12@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=build /out/multica-adapter /usr/local/bin/
 COPY LICENSE NOTICE /usr/share/licenses/groundcrew/
 COPY --from=build /licenses/ /usr/share/licenses/

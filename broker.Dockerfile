@@ -5,7 +5,7 @@
 # ---- Stage 1: the portal ----
 # node:22.23.5-bookworm-slim. The build result is the same for each type of
 # computer, so this stage runs on the type of the computer that builds.
-FROM --platform=$BUILDPLATFORM node@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS portal
+FROM --platform=$BUILDPLATFORM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS portal
 WORKDIR /src/portal
 COPY portal/package.json portal/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
@@ -16,7 +16,7 @@ RUN sh /licenses.sh npm /licenses/portal.txt --omit=dev
 
 # ---- Stage 2: the programs ----
 # golang:1.26.12. TARGETARCH is the type of the computer for the image.
-FROM --platform=$BUILDPLATFORM golang@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
 ARG TARGETARCH
 WORKDIR /src
 COPY sandbox/go.mod sandbox/go.sum ./
@@ -35,7 +35,7 @@ RUN sh /licenses.sh go /licenses/go.txt ./cmd/sandbox-broker ./cmd/groundcrew ./
 
 # ---- Stage 3: runtime ----
 # gcr.io/distroless/static-debian12:nonroot (no shell, no package manager)
-FROM gcr.io/distroless/static-debian12@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 ARG BROKER_VERSION=dev
 LABEL org.opencontainers.image.revision=$BROKER_VERSION
 COPY --from=build /out/sandbox-broker /usr/local/bin/sandbox-broker

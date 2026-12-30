@@ -30,6 +30,7 @@ type offer struct {
 	Version string `json:"version"`
 	Note    string `json:"note,omitempty"`
 	Fixed   string `json:"fixed,omitempty"`
+	Pending string `json:"pending,omitempty"`
 	Wait    string `json:"wait,omitempty"`
 }
 type programStatus struct {
@@ -108,10 +109,13 @@ func parsePins(body, arch string) (map[string]offer, string) {
 			if n, e := strconv.ParseUint(f[4], 10, 34); e != nil || n == 0 {
 				return nil, "Invalid download size for " + p + "."
 			}
-			out[p] = offer{Version: f[3]}
+			out[p] = offer{Version: f[3], Pending: out[p].Pending, Wait: out[p].Wait}
 		case "pending":
-			if len(f) == 5 && validPin(f[3]) && out[p].Version == "" {
-				out[p] = offer{Version: f[3], Wait: safetext.Cut(f[4], 10)}
+			if len(f) >= 5 && validPin(f[3]) {
+				v := out[p]
+				v.Pending = f[3]
+				v.Wait = safetext.Cut(f[4], 10)
+				out[p] = v
 			}
 		case "note":
 			v := out[p]
@@ -219,7 +223,7 @@ func (h *Helper) saveUpdates() {
 }
 func (h *Helper) available() (gc bool, programs int) {
 	for p, v := range h.upgrades.Offers {
-		if v.Wait != "" {
+		if v.Version == "" {
 			continue
 		}
 		if p == "groundcrew" {
@@ -245,6 +249,12 @@ func (h *Helper) viewUpdates() *upgradeView {
 		if p == "groundcrew" {
 			cur = h.A.Version
 		}
+		if higherPin(o.Pending, cur) && !higherPin(o.Version, cur) {
+			v.Offers[p] = offer{Version: o.Pending, Wait: o.Wait}
+			continue
+		}
+		o.Wait = ""
+		v.Offers[p] = o
 		if validPin(cur) && !higherPin(o.Version, cur) {
 			delete(v.Offers, p)
 			continue

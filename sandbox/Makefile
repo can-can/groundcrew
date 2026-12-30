@@ -41,6 +41,7 @@ portal-check:
 
 # Browser check of the portal with a sample state, at computer and phone width,
 # light and dark. The screenshots go to pagecheck/shots (not in git).
+# renovate: datasource=npm depName=playwright
 PLAYWRIGHT := 1.57.0
 page-check: portal
 	mkdir -p pagecheck/shots
