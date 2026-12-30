@@ -74,17 +74,18 @@ func (e *BadRequestError) Unwrap() error { return e.Err }
 
 // Run is a started run, ready to stream.
 type Run struct {
-	ID            string
-	KeyID         string
-	Key           key.Key
-	SandboxID     string
-	Program       string
-	Command       string
-	Endpoint      Endpoint
-	NoWait        bool // see wire.RunRequest
-	ExternalRunID string
-	TaskTool      bool
-	Skills        []string // the skills of the tools that the broker put into the sandbox
+	currentProgram bool
+	ID             string
+	KeyID          string
+	Key            key.Key
+	SandboxID      string
+	Program        string
+	Command        string
+	Endpoint       Endpoint
+	NoWait         bool // see wire.RunRequest
+	ExternalRunID  string
+	TaskTool       bool
+	Skills         []string // the skills of the tools that the broker put into the sandbox
 	// Session is the execd session of a run that a client can connect to again
 	// ("": none, see runlist.go).
 	Session string
@@ -334,15 +335,16 @@ func (m *Manager) startRun(ctx context.Context, req wire.RunRequest, need []Moun
 	ks.mu.Unlock()
 
 	run := Run{
-		ID:            runID,
-		KeyID:         keyID,
-		Key:           req.Key,
-		SandboxID:     sb.id,
-		Program:       prog,
-		NoWait:        req.NoWait,
-		ExternalRunID: req.ExternalRunID,
-		TaskTool:      req.TaskTool,
-		Started:       time.Now().UTC(),
+		currentProgram: jobs && sb.spec == specID(m.imageSpec(), m.networkPolicy(req), m.toolsVolume(req)),
+		ID:             runID,
+		KeyID:          keyID,
+		Key:            req.Key,
+		SandboxID:      sb.id,
+		Program:        prog,
+		NoWait:         req.NoWait,
+		ExternalRunID:  req.ExternalRunID,
+		TaskTool:       req.TaskTool,
+		Started:        time.Now().UTC(),
 	}
 	var prep string
 	if req.Repo != nil {

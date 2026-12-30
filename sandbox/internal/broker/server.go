@@ -42,9 +42,10 @@ type RunService interface {
 }
 
 type Server struct {
-	runs  RunService
-	token string
-	HTTP  *http.Client
+	Updates *Helper
+	runs    RunService
+	token   string
+	HTTP    *http.Client
 	// KillWait bounds how long the relay waits for execd's exit frame after
 	// it sent SIGTERM because the shim went away.
 	KillWait time.Duration
@@ -619,6 +620,7 @@ func (s *Server) relay(run Run, shim, execd *lockedConn) int {
 	}()
 
 	watch := s.newRunWatch(run, 0)
+	watch.beginTrial()
 	var stdout, stderr int64 // the output that the watch has
 	exitCode := 0
 	haveExit := false
@@ -694,6 +696,7 @@ func (s *Server) relay(run Run, shim, execd *lockedConn) int {
 	killWg.Wait()
 
 	watch.limit(haveExit && exitCode != 0)
+	watch.endTrial(&exitCode, !haveCode || cutShort.Load())
 	if !haveExit {
 		s.noExit(run)
 	}

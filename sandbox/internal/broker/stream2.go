@@ -321,6 +321,9 @@ func (s *Server) stream2(w http.ResponseWriter, r *http.Request) {
 	}
 	shim := &lockedConn{Conn: sc}
 	lr.mu.Lock()
+	if lr.gen == 0 {
+		lr.watch.beginTrial()
+	}
 	lr.gen++
 	gen := lr.gen
 	oldShim := lr.shim
@@ -627,6 +630,7 @@ func (s *Server) dialToStop(run Run) (*lockedConn, wire.StreamFrame, error) {
 // finish ends a run, one time.
 func (s *Server) finish(lr *liveRun, code *int, cut bool) {
 	lr.mu.Lock()
+	cancelled := lr.signaled || lr.ending || cut
 	lr.ending = true
 	run := lr.run
 	lr.mu.Unlock()
@@ -648,6 +652,7 @@ func (s *Server) finish(lr *liveRun, code *int, cut bool) {
 	s.mu.Unlock()
 
 	lr.watch.limit(code != nil && *code != 0)
+	lr.watch.endTrial(code, cancelled)
 	if code == nil {
 		s.noExit(run)
 	}
@@ -767,15 +772,17 @@ type runWatch struct {
 	run      Run
 	restored bool // it does not have the output from before the broker start
 
-	mu         sync.Mutex
-	usage      *RateLimitWatcher
-	guard      *CacheGuard
-	lines      lineScanner // for the steps
-	step       string      // the last one
-	seen       [2]int64    // stdout and stderr; -1: from the first connection
-	tripped    bool
-	limitDone  bool
-	limitFrame []byte
+	mu                           sync.Mutex
+	usage                        *RateLimitWatcher
+	guard                        *CacheGuard
+	lines                        lineScanner // for the steps
+	step                         string      // the last one
+	seen                         [2]int64    // stdout and stderr; -1: from the first connection
+	tripped                      bool
+	limitDone                    bool
+	limitFrame                   []byte
+	trial                        *trialCount
+	output, structured, answered bool
 }
 
 func (s *Server) newRunWatch(run Run, seen int64) *runWatch {
@@ -827,7 +834,8 @@ func (w *runWatch) feed(kind byte, pos int64, b []byte) (stop string) {
 		return ""
 	}
 	w.usage.FeedStdout(b)
-	if w.s.OnStep != nil {
+	w.output = w.output || len(b) > 0
+	if w.s.OnStep != nil || w.trial != nil {
 		w.lines.feed(b, w.stepOf)
 	}
 	if w.guard == nil {
@@ -843,6 +851,10 @@ func (w *runWatch) feed(kind byte, pos int64, b []byte) (stop string) {
 
 // stepOf tells the page what the agent does now. w.mu is held.
 func (w *runWatch) stepOf(line []byte) {
+	w.answerLine(line)
+	if w.s.OnStep == nil {
+		return
+	}
 	if step := agentstep.Of(line, stepMax); step != "" && step != w.step {
 		w.step = step
 		w.s.OnStep(w.run.ID, step)
