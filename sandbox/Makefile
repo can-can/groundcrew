@@ -22,7 +22,9 @@ host-agent:
 # The quality gate before a commit: format, vet, static analysis, known
 # vulnerabilities, and all tests with the race detector. The tool versions
 # are pinned, so the result does not change by itself.
+# renovate: datasource=go depName=honnef.co/go/tools
 STATICCHECK := honnef.co/go/tools/cmd/staticcheck@v0.8.2
+# renovate: datasource=go depName=golang.org/x/vuln
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
 check:
 	$(RUN) sh -c 'test -z "$$(gofmt -l .)" || { echo "gofmt: these files need a format:"; gofmt -l .; exit 1; }; \

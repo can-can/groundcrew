@@ -9,16 +9,27 @@
   ],
   "minimumReleaseAge": "3 days",
   "automerge": false,
-  "prConcurrentLimit": 1,
+  "prConcurrentLimit": 10,
+  "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
     "minimumReleaseAge": "0 days"
   },
   "packageRules": [
     {
       "matchPackageNames": [
-        "*"
+        "playwright",
+        "playwright-core"
       ],
-      "groupName": "weekly dependencies"
+      "groupName": "playwright"
+    },
+    {
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchUpdateTypes": [
+        "digest"
+      ],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
     }
   ],
   "customManagers": [
@@ -30,7 +41,7 @@
         "/^scripts/test/suites.sh$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>[^ ]+) depName=(?<depName>[^\\s]+)\\s+(?:ARG )?[A-Z_]+[ :=]+(?<currentValue>[0-9.]+)"
+        "# renovate: datasource=(?<datasource>[^ ]+) depName=(?<depName>[^\\s]+)\\s+(?:ARG )?[A-Z_]+[ :=]+(?:[^@\\s]+@v)?(?<currentValue>[0-9.]+)"
       ],
       "extractVersionTemplate": "^v?(?<version>.*)$"
     },
