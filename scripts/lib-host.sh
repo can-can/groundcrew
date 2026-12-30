@@ -65,6 +65,10 @@ bars() {
         fi ;;
     esac
     [ "$bar" = 0 ] || { echo; bar=0; }
+    case "$line" in
+      http://*"#link="* | https://*"#link="*)
+        [ -z "${GC_LINK_FILE:-}" ] || printf '%s\n' "$line" > "$GC_LINK_FILE" ;;
+    esac
     printf '%s\n' "$line"
   done
 }
@@ -74,16 +78,18 @@ bars() {
 follow_setup() {
   what="$1"
   codes="$(mktemp "${TMPDIR:-/tmp}/groundcrew.XXXXXX")"
+  installed_link_file="$(mktemp "${TMPDIR:-/tmp}/groundcrew-link.XXXXXX")"
   # From here on, so that the code is known also when a different terminal removes
   # the container.
   docker wait "$setup" > "$codes" 2>/dev/null &
   waiter=$!
-  trap 'echo; echo "The $what continues. To see it again: groundcrew $what"; rm -f "$codes"; exit 130' INT
-  docker logs -f "$setup" 2>&1 | bars
+  trap 'echo; echo "The $what continues. To see it again: groundcrew $what"; rm -f "$codes" "$installed_link_file"; exit 130' INT
+  docker logs -f "$setup" 2>&1 | GC_LINK_FILE="$installed_link_file" bars
   wait "$waiter" || true
   trap - INT
   code="$(cat "$codes")"
-  rm -f "$codes"
+  installed_link="$(cat "$installed_link_file" 2>/dev/null || true)"
+  rm -f "$codes" "$installed_link_file"
   docker rm "$setup" >/dev/null 2>&1 || true
   case "$code" in
     ""|*[!0-9]*)
@@ -135,6 +141,7 @@ host_install() {
     exit "$code"
   fi
   is_one || install_launcher
+  installed_link=""
   if follow_other install; then
     :
   elif [ -z "$(setup_image)" ]; then
@@ -143,6 +150,9 @@ host_install() {
   else
     start_setup "$(setup_image)" install "$@"
     follow_setup install
+  fi
+  if [ "$code" = 0 ] && [ -n "$installed_link" ] && open_browser "$installed_link"; then
+    echo "The portal opens in your browser. Not open? Run: $(tell open)"
   fi
   exit "$code"
 }
@@ -191,15 +201,25 @@ in_container() {
 
 host_open() {
   check_broker
+  if [ "${1:-}" = --code ]; then
+    [ $# -eq 2 ] && [ -n "$2" ] || usage_error "usage: groundcrew open [--code CODE]"
+    in_broker /usr/local/bin/sandbox-broker approve "$2" </dev/null
+    return
+  fi
+  [ $# -eq 0 ] || usage_error "usage: groundcrew open [--code CODE]"
   link="$(in_broker /usr/local/bin/sandbox-broker portal-link </dev/null)" || die "The broker gave no link."
   echo "$link"
   if [ -n "${SSH_CONNECTION:-}" ]; then
     port="${link#*://*:}"
     ssh_hint "${port%%/*}"
-  elif [ "$(uname -s)" = Darwin ]; then
-    open "$link"
-  elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "$link" >/dev/null 2>&1 || true
+  else
+    open_browser "$link" || true
+  fi
+  if on_terminal; then
+    in_broker /usr/local/bin/sandbox-broker portal-link --qr-only </dev/null 2>/dev/null || true
+    if [ -t 0 ]; then
+      in_broker_i /usr/local/bin/sandbox-broker approve || true
+    fi
   fi
 }
 
@@ -309,11 +329,14 @@ host_help() {
   cat >&2 <<'EOF'
 
 The installation on this computer:
-  groundcrew open          a new sign-in link for the portal, and opens it
+  groundcrew open [--code CODE]
+                           a new sign-in link and QR code, or approve a code
   groundcrew info [--json] the version, the folder, the address and the state
   groundcrew install [--port N]
                            starts or repairs it. It changes nothing when all is good
   groundcrew update        gets the newest version. The tasks continue
+  groundcrew network open | close
+                           opens or closes the portal in your home network
   groundcrew logs [SERVICE]
   groundcrew platform list | add NAME | remove NAME
   groundcrew mac-join NAME a join command for a Mac or a Linux machine
@@ -327,9 +350,12 @@ repository_help() {
   cat >&2 <<'EOF'
 
 The installation on this computer:
-  groundcrew open          a new sign-in link for the portal, and opens it
+  groundcrew open [--code CODE]
+                           a new sign-in link and QR code, or approve a code
   groundcrew install | update [--restart-now]
                            starts or repairs it, or builds the version of the repository
+  groundcrew network open | close
+                           opens or closes the portal in your home network
   groundcrew logs [SERVICE]
   groundcrew platform list | add NAME | remove NAME
   groundcrew mac-join NAME a join command for a Mac or a Linux machine

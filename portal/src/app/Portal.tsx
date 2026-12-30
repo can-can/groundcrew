@@ -93,7 +93,13 @@ function Pages({ d, stepsError, lost }: PagesProps) {
     calls: () => <ToolsPage part="calls" parts={parts} />,
     machines: () => <MachinesPage />,
     access: () => <AccessPage parts={parts} />,
-    settings: () => <SettingsPage asked={isPage(first) ? parts[0] : "setup"} stepsError={stepsError} />,
+    settings: () => (
+      <SettingsPage
+        asked={isPage(first) ? parts[0] : "setup"}
+        sub={isPage(first) ? parts[1] : undefined}
+        stepsError={stepsError}
+      />
+    ),
   };
   return (
     <>

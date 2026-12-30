@@ -230,7 +230,7 @@ func TestSignInClaude(t *testing.T) {
 		_, _, _ = c.ReadMessage() // the broker hangs up; the program does not have to end
 	})
 	admin := &Admin{M: f.s.M, SignIn: f.s}
-	page := httptest.NewServer(AdminHandler(admin, ""))
+	page := httptest.NewServer(AdminHandler(admin, true))
 	defer page.Close()
 	post := func(path, body string) (int, string) {
 		t.Helper()

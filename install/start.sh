@@ -256,6 +256,7 @@ one_work() {
   set_value GC_BIND_ADDR 0.0.0.0
   set_value GC_PAGE_PORT "$port"
   set_value GC_MACOS_PORT "${GC_MACOS_PORT:-8093}"
+  set_value GC_ONE_CONTAINER 1
   code=0
   if [ ! -f "$state/files" ]; then
     sh "$0" install || code=$?

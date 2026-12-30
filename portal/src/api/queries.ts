@@ -81,8 +81,13 @@ export const useCodeAccounts = () =>
     },
   });
 
-/** The browsers that are signed in. The page reads them when it opens and after an action. */
-export const useSessions = () => useRead({ queryKey: ["sessions"], queryFn: () => call<Sessions>("api/sessions") });
+/** The browsers and passkeys that are signed in. Polls while Add a device or a network change runs. */
+export const useSessions = (poll = false) =>
+  useRead({
+    queryKey: ["sessions"],
+    queryFn: () => call<Sessions>("api/sessions"),
+    refetchInterval: (q) => (poll || q.state.data?.network?.work?.state === "running" ? 2000 : false),
+  });
 
 export const platformsNow = () => client.getQueryData<Platform[]>(["platforms"]);
 export const usePlatforms = () =>

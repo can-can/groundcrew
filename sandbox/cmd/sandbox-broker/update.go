@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,15 +19,10 @@ import (
 // broker a note about the update.
 func updateState(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	fs := flag.NewFlagSet("update-state", flag.ExitOnError)
-	base := fs.String("url", "http://127.0.0.1:8092", "URL of the broker page")
-	keyFile := fs.String("key-file", defaultAdminKeyFile, "file with the owner key")
+	sock := fs.String("socket", defaultAdminSocket, "Unix socket of the local broker channel")
+	base := fs.String("url", "", "URL of the broker page (empty: use --socket)")
 	note := fs.String("json", "", "file with a note about the update as JSON (-: stdin); empty: send no note")
 	_ = fs.Parse(args)
-	// A server with --admin-open has no key file.
-	key, err := broker.ReadAdminKey(*keyFile)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("update-state: %w", err)
-	}
 	method, body := http.MethodGet, io.Reader(nil)
 	if *note != "" {
 		method, body = http.MethodPost, in
@@ -43,15 +37,7 @@ func updateState(ctx context.Context, args []string, in io.Reader, out io.Writer
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	rq, err := http.NewRequestWithContext(ctx, method, *base+"/api/update", body)
-	if err != nil {
-		return err
-	}
-	if key != "" {
-		rq.Header.Set("Authorization", "Bearer "+key)
-	}
-	rq.Header.Set("X-Broker-Page", "1")
-	resp, err := http.DefaultClient.Do(rq)
+	resp, err := localDo(ctx, *sock, *base, method, "/api/update", body, 30*time.Second)
 	if err != nil {
 		return fmt.Errorf("update-state: %w", err)
 	}
@@ -78,7 +64,8 @@ func checkState(args []string, out io.Writer) error {
 	files := broker.StateFiles{
 		Runs: filepath.Join(*home, ".runs", "state.json"), Limits: filepath.Join(*home, ".limits", "state.json"),
 		Jobs: filepath.Join(*home, ".jobs", "state.json"), Settings: set("settings.json"),
-		Tasks: set("tasks.json"), Onboarding: set("onboarding.json"), Macs: set("macs.json"), Helper: set("helper.json"),
+		Tasks: set("tasks.json"), Onboarding: set("onboarding.json"), Macs: set("macs.json"),
+		Helper: set("helper.json"), Sessions: set("sessions.json"), Passkeys: set("passkeys.json"),
 	}
 	if err := files.Check(); err != nil {
 		return fmt.Errorf("check-state: %w", err)

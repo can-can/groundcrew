@@ -69,7 +69,6 @@ new_case() {
 
 with_settings() {
   mkdir -p "$repo/secrets"
-  echo "$admin_key" > "$repo/secrets/broker_admin_key"
   echo "$run_token" > "$repo/secrets/broker_token"
   echo "OPENSANDBOX_SERVER_API_KEY=$run_token" > "$repo/secrets/opensandbox.env"
   echo "host_ip = \"10.0.0.1\"" > "$repo/opensandbox/sandbox.toml.local"

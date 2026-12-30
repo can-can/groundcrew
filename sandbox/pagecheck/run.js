@@ -54,7 +54,7 @@ const onboardingScreens = process.env.PORTAL_URL ? null : require(CHECK + "/onbo
 const gave204 = async r => { const a = await r.response().catch(() => null); return !!a && a.status() === 204; };
 
 // real opens the pages of a real portal and saves screenshots. It signs
-// in with the owner key from the file PORTAL_KEY_FILE and then only reads: it
+// in with the one-time link in PORTAL_LINK and then only reads: it
 // does not press a button that changes something. With PORTAL_PAGE (a folder
 // with the page files) the browser gets the page files from that folder and
 // the data from the broker: this checks page files that the broker does not
@@ -89,8 +89,8 @@ async function real(base) {
   await p.goto(base + "/");
   await p.waitForSelector("#signin-form");
   await shot("real-sign-in");
-  await p.fill("#key", fs.readFileSync(process.env.PORTAL_KEY_FILE, "utf8").trim());
-  await p.press("#key", "Enter");
+  if (!process.env.PORTAL_LINK) throw new Error("set PORTAL_LINK to a one-time link (groundcrew open)");
+  await p.goto(process.env.PORTAL_LINK);
   // A new installation opens the onboarding.
   await p.waitForFunction(() => location.hash.startsWith("#onboarding") || document.querySelector("nav[aria-label=Pages]"));
   if (p.url().includes("#onboarding")) await p.goto(base + "/#now");
@@ -260,10 +260,15 @@ const keysData = w => ({
   ],
 });
 // The browsers that are signed in (GET /api/sessions).
+const SAMPLE_QR_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKUAAAClCAAAAAAYQGIGAAABwUlEQVR42u3bS3LDIBBFUW/B+19sMkxVCjr3oY9p5TJylSzpaNDQNPD66tBeKlWqVKnymcr33230hJ8Loz/Xt9G3qVTZQTkNs19X33EbfRJ9m0qVbZT0+aM76k9a7BpUqnyccgocBXD9PJUq/5mSJo/Td6hU+ThlNAkDc7fae00WrFLl7crFGdbirwsrMCpV3qmkLfqGOpQvrP6rVHmnMh8DwdW6tkHHWZUqOygjW33vNI2khRCVKtsowbgIqul5lnrmOK5S5QeVdFijq1JRhzDlq1S5uRIsuoK6Op2TRdVClSrbKOv1Wzoxo0tTC1mwSpWbKWnKGKWHdRTTDkGlyg5KYIs2hoNaIgh5lSo3Vy4OdVFCmW9NUqmylxIMa/V4l59MWt0zqFJlAyXNOesL4GsOxbhKlZ9W5rlk1BdQuUqVDZV5vfzwDtaaqlLl5sojeyOi4giNdpUq2yijkw2LHQKIe5JfqlS5ozKP7GiHd159VKmylxKsHdXRSYuHZ572UKmylTK6je4nOj3GVarcTElPK0UzsdNHSJUqb1dGNXTw4sXSiUqVvZQg9wP7Ual8YS+rSpU7KjduKlWqVKnyScpvnRbRJFwGU2AAAAAASUVORK5CYII=";
 const sessions = () => [
-  { id: "a1b2c3d4e5f6", browser: "Chrome on macOS", signed_in: ago(24 * 8), last_use: ago(0), current: true },
-  { id: "0f9e8d7c6b5a", browser: "Safari on iPhone", signed_in: ago(24 * 8), last_use: ago(72), current: false },
+  { id: "a1b2c3d4e5f6", browser: "Chrome on macOS", method: "link", from: "terminal", signed_in: ago(24 * 8), last_use: ago(0), current: true },
+  { id: "0f9e8d7c6b5a", browser: "Safari on iPhone", method: "scan", from: "Chrome on macOS", signed_in: ago(24 * 8), last_use: ago(72), current: false },
 ];
+const defaultPasskeys = () => [
+  { id: "pk1122334455", name: "Passkey on macOS", rp_id: "localhost", added: ago(24 * 5), last_use: ago(2) },
+];
+const defaultNetwork = () => ({ open: false, one_container: false, helper: true, port: 3200, addresses: ["192.0.2.10"], qr_url_base: "", command: "groundcrew network open", work: null });
 
 // The onboarding (GET /api/onboarding). w.onb is what the fake broker knows:
 // the state of each step comes from it, as in the real broker.
@@ -362,7 +367,7 @@ function tasksAPI(p, u, method, json, fail) {
 // ---- The sample server. w is the world of one check: what the fake broker knows. ----
 let w;
 function reset(variant) {
-  w = { variant, signedIn: true, calls: [], gets: [], services: tools.services(), code: code.accounts(), codeNeeds: [], hosts: ["*.pythonhosted.org", "pypi.org"], down: false, settingsDown: false, downloaded: null, check: checkResult(ago(5), false), checkStep: 0, tasks: [], sessions: sessions(), onb: onbSamples["first-run-done"]() };
+  w = { variant, signedIn: true, calls: [], gets: [], services: tools.services(), code: code.accounts(), codeNeeds: [], hosts: ["*.pythonhosted.org", "pypi.org"], down: false, settingsDown: false, downloaded: null, check: checkResult(ago(5), false), checkStep: 0, tasks: [], sessions: sessions(), passkeys: defaultPasskeys(), network: defaultNetwork(), pairPollState: "waiting", onb: onbSamples["first-run-done"]() };
   w.onb.programs = null; // the sign-ins of the state
 }
 if (!process.env.PORTAL_URL) reset("base");
@@ -370,16 +375,55 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-sr
 function api(u, body, origin, method) {
   const p = u.pathname, json = () => { try { return JSON.parse(body || "{}"); } catch (e) { return {}; } };
   const fail = (status, error) => ({ status, body: { error } });
-  if (p === "/api/sign-in") { if (json().key === "many") return fail(429, "Too many incorrect keys. Wait 1 minute, then try again."); if (json().key !== "good-key") return fail(401, "The key is wrong."); w.signedIn = true; return {}; }
-  if (p === "/api/sign-in/link") { if (json().code !== "good-code") return fail(401, "This link was used, or it is more than 30 minutes old."); w.signedIn = true; return {}; }
+  const hostName = (() => { try { return new URL(origin).hostname; } catch { return ""; } })();
+  const pkEligible = hostName === "localhost" || origin.startsWith("https://");
+  if (p === "/api/sign-in/options") return { body: { open: !!w.adminOpen, passkey: !w.adminOpen && !!w.hasPasskey && pkEligible, passkey_eligible: pkEligible } };
+  if (p === "/api/sign-in/request") {
+    if (w.adminOpen) return fail(409, "This portal needs no sign-in.");
+    if (w.pairFull) return fail(429, "Too many devices wait for a sign-in. Try again in 5 minutes.");
+    return { body: { code: "K4T 9MX", secret: "sample-pair-secret", expires_in: 300 } };
+  }
+  if (p === "/api/sign-in/poll") {
+    const st = w.pairPollState || "waiting";
+    if (st === "signed_in") w.signedIn = true;
+    return { body: { state: st } };
+  }
+  if (p === "/api/sign-in/passkey/begin") return { body: { ceremony_id: "c-login", publicKey: { challenge: "AQID", rpId: hostName || "localhost", userVerification: "required" } } };
+  if (p === "/api/sign-in/passkey/finish") { w.signedIn = true; return {}; }
+  if (p === "/api/sign-in/link") { if (json().code !== "good-code") return fail(401, "This link was used, or it is too old."); w.signedIn = true; return {}; }
   if (!w.signedIn) return fail(401, "Sign in first.");
   if (p === "/api/sign-out") { w.signedIn = false; return {}; }
   if (p === "/api/state") return w.stateDown ? fail(502, "the broker starts") : { body: state(origin, w) };
   if (p === "/api/keys") return w.keysDown ? fail(502, "the keys are not readable") : { body: keysData(w) };
-  if (p === "/api/sessions") return { body: { open: !!w.adminOpen, sessions: w.adminOpen ? [] : w.sessions } };
-  if (p === "/api/sessions/sign-out-all") { w.sessions = []; w.signedIn = false; return {}; }
+  if (p === "/api/sessions") return { body: { open: !!w.adminOpen, sessions: w.adminOpen ? [] : w.sessions, passkeys: w.adminOpen ? [] : w.passkeys, passkey_eligible: pkEligible, passkey_rpid: hostName, network: w.network } };
+  if (p === "/api/sessions/sign-out-all") { w.sessions = []; w.passkeys = []; w.hasPasskey = false; w.signedIn = false; return {}; }
   if (/^\/api\/sessions\/[a-z0-9]+\/sign-out$/.test(p)) { const id = p.split("/")[3]; if (!w.sessions.some(x => x.id === id)) return fail(404, "This browser is not in the list. It signed out already, or its session ended."); w.sessions = w.sessions.filter(x => x.id !== id); return {}; }
-  if (p === "/api/link") return { body: { url: origin + "/#link=good-code" } };
+  if (p === "/api/passkeys/register/begin") return { body: { ceremony_id: "c-reg", publicKey: { challenge: "AQID", rp: { id: hostName || "localhost", name: "Groundcrew" }, user: { id: "BAUG", name: "owner@localhost", displayName: "Groundcrew owner" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }] } } };
+  if (p === "/api/passkeys/register/finish") { const pk = { id: "pk-new-1", name: "Passkey on macOS", rp_id: hostName || "localhost", added: ago(0) }; w.passkeys = [pk, ...w.passkeys]; w.hasPasskey = true; return { body: { passkey: pk } }; }
+  if (/^\/api\/passkeys\/[^/]+$/.test(p) && method === "DELETE") { const id = p.split("/")[3]; if (!w.passkeys.some(x => x.id === id)) return fail(404, "This passkey is not in the list."); w.passkeys = w.passkeys.filter(x => x.id !== id); return {}; }
+  if (p === "/api/sign-in/requests/check") {
+    const code = (json().code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (code === "LOCKED") return fail(429, "Too many incorrect codes. Wait 1 minute, then try again.");
+    if (code !== "K4T9MX") return fail(404, "There is no device with this code. Look at its page again: a code is good for 5 minutes.");
+    return { body: { code: "K4T 9MX", browser: "Edge on Windows", address: "http://192.0.2.10:3200" } };
+  }
+  if (p === "/api/sign-in/requests/permit") {
+    w.sessions = [w.sessions[0], { id: "edge11223344", browser: "Edge on Windows", method: "code", from: "Chrome on macOS", address: "http://192.0.2.10:3200", signed_in: ago(0), last_use: ago(0), current: false }, ...w.sessions.slice(1)];
+    return { body: { code: "K4T 9MX", browser: "Edge on Windows", address: "http://192.0.2.10:3200" } };
+  }
+  if (p === "/api/sign-in/requests/refuse") return {};
+  if (p === "/api/network") {
+    const open = !!json().open;
+    w.network = { ...w.network, open, qr_url_base: open ? "http://192.0.2.10:3200" : "", command: open ? "groundcrew network close" : "groundcrew network open" };
+    return { status: 202 };
+  }
+  if (p === "/api/link") {
+    if (json().qr) {
+      if (!w.network.qr_url_base) return fail(409, "This portal opens only on this computer.");
+      return { body: { url: w.network.qr_url_base + "/#link=good-code", address: w.network.qr_url_base, qr: SAMPLE_QR_PNG, expires_in: 300 } };
+    }
+    return { body: { url: origin + "/#link=good-code" } };
+  }
   if (p === "/api/onboarding") return w.onbDown ? fail(502, "the state is not readable") : { body: onboarding(mac.onb(w)) };
   if (p === "/api/onboarding/flow") { w.onb.flow = json().open; return {}; }
   if (p === "/api/onboarding/parts") {
@@ -575,22 +619,23 @@ async function sample() {
   for (const [name, code] of [["link-good", "good-code"], ["link-used", "used-code"]]) {
     const good = code === "good-code";
     await check(name, "#link=" + code, { prep: x => { x.signedIn = false; }, signedOut: !good }, async p => {
-      await p.waitForSelector(good ? "nav[aria-label=Pages]:visible" : "#key-error:not(:empty)");
+      await p.waitForSelector(good ? "nav[aria-label=Pages]:visible" : "#signin-error:not(:empty)");
       expect(w.calls.includes('/api/sign-in/link {"code":"' + code + '"}'), name + ": the code was sent: " + posts());
       expect(await p.evaluate(() => location.hash) === "", name + ": the code stays in the address bar");
       if (good) await p.waitForSelector("text=Needs you");
-      if (!good) expect(await p.innerText("#key-error") === "This link was used, or it is more than 30 minutes old.", name + ": the error text");
+      if (!good) {
+        expect(await p.innerText("#signin-error") === "This link was used, or it is too old.", name + ": the error text: " + await p.innerText("#signin-error"));
+        await p.waitForSelector("#signin-code");
+        expect(await p.innerText("#signin-code") === "K4T 9MX", name + ": a new 6-character code is shown after a used link");
+      }
     });
   }
   // A link that goes into a tab with the portal changes only the hash.
   await check("link-open-tab", "", { prep: x => { x.signedIn = false; }, signedOut: true }, async (p, name) => {
-    await p.fill("#key", "wrong");
-    await p.press("#key", "Enter");
-    await p.waitForSelector("#key-error:not(:empty)");
+    await p.waitForSelector("#signin-code");
     await p.evaluate(() => { location.hash = "#link=good-code"; });
     await p.waitForSelector("nav[aria-label=Pages]:visible");
     expect(await p.evaluate(() => location.hash) === "", name + ": the code stays in the address bar");
-    expect(!(await p.content()).includes("The key is wrong."), name + ": an old error stays in the page");
     // The same in a tab that shows another page: the page Now comes with its data, and the text of an input goes.
     await p.goto(BASE + "/#services");
     await p.fill("#conn-q", "sample-text");
@@ -602,8 +647,8 @@ async function sample() {
   // A used link in a browser with a good session shows the page and a notice.
   await check("link-used-signed-in", "#link=used-code", {}, async (p, name) => {
     await p.waitForSelector("#message:visible");
-    expect(await p.innerText("#message") === "This link was used, or it is more than 30 minutes old. You are signed in already.", name + ": the notice: " + await p.innerText("#message"));
-    expect(await p.locator("#signin").isHidden() && await p.evaluate(() => location.hash) === "", name + ": the page, not the key form");
+    expect(await p.innerText("#message") === "This link was used, or it is too old. You are signed in already.", name + ": the notice: " + await p.innerText("#message"));
+    expect(await p.locator("#signin").isHidden() && await p.evaluate(() => location.hash) === "", name + ": the page, not the sign-in form");
   });
 
   // -- Setup --
@@ -1034,48 +1079,97 @@ async function sample() {
     const release = await holdRead(p);
     w.signedIn = false; // the session ended, but the held answer is from before
     await p.evaluate(() => { location.hash = "#link=used-code"; });
-    await p.waitForSelector("#key-error:not(:empty)");
+    await p.waitForSelector("#signin-error:not(:empty)");
     release();
     await p.waitForTimeout(400);
-    expect(await p.locator("#signin").isVisible() && await p.locator("#page").isHidden() && await p.innerText("#key-error") !== "", name + ": the form stays");
-    await p.fill("#key", "good-key");
-    await p.press("#key", "Enter");
+    expect(await p.locator("#signin").isVisible() && await p.locator("#page").isHidden() && await p.innerText("#signin-error") !== "", name + ": the form stays");
+    await p.evaluate(() => { location.hash = "#link=good-code"; });
     await p.waitForSelector("nav[aria-label=Pages]:visible");
   });
 
-  // -- The sign-in page --
+  // -- The sign-in page (no fixed owner key; 6-character code, passkey, emergency terminal) --
   await check("sign-in-release", "", { width: 400, prep: x => { x.signedIn = false; x.onb.prefix = "groundcrew"; }, signedOut: true }, async (p, name) => {
+    await p.waitForSelector("#signin-code");
+    expect(await p.locator("#key").count() === 0 && !(await p.innerText("#signin")).includes("broker_admin_key"), name + ": no fixed owner key input");
+    await p.click("#no-browser-help summary");
     const t = await p.innerText("#signin");
-    expect(t.includes("Paste this into a terminal on the computer that runs Groundcrew:") && t.includes("groundcrew open") && !t.includes("onboard.sh") && !t.includes("Docker host"), name + ": the command that makes a link: " + t);
+    expect(t.includes("groundcrew open") && !t.includes("onboard.sh"), name + ": the command that makes a link: " + t);
     await full(p, name);
     await p.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await p.click("#copy-open");
     await p.waitForSelector("#message:visible");
     expect(await p.innerText("#message") === "The command is copied." && await p.evaluate(() => navigator.clipboard.readText()) === "groundcrew open", name + ": Copy gives the complete command");
-    expect(await p.locator("#signin").isVisible() && !w.calls.length, name + ": Copy does not send the form: " + posts());
   });
-  for (const [size, o] of sizes.slice(0, 2)) await check("sign-in-" + size, "", { ...o, prep: x => { x.signedIn = false; }, signedOut: true }, async (p, name) => {
+  for (const [size, o] of sizes.slice(0, 2)) await check("sign-in-" + size, "", { ...o, prep: x => { x.signedIn = false; x.hasPasskey = true; }, signedOut: true }, async (p, name) => {
+    await p.goto(`http://127.0.0.1:${PORT}/`);
+    await p.waitForSelector("#signin-code");
     expect(await p.locator("#page").isHidden(), name + ": the page is hidden before the sign-in");
-    expect(await focusId(p) === "key", name + ": the focus is in the key field");
-    await p.fill("#key", "wrong");
-    await p.press("#key", "Enter");
-    await p.waitForSelector("#key-error:not(:empty)");
-    expect(await p.innerText("#key-error") === "The key is wrong.", name + ": the error of a wrong key: " + await p.innerText("#key-error"));
+    expect(await p.innerText("#signin-code") === "K4T 9MX", name + ": shows 6-character code");
+    // On HTTP IP (127.0.0.1), no passkey button is shown (BDD 3: http network).
+    expect(await p.locator("#passkey-signin").count() === 0, name + ": no passkey button on HTTP IP");
     await full(p, name);
-    await p.fill("#key", "many");
-    await p.press("#key", "Enter");
-    await p.waitForFunction(() => document.getElementById("key-error").textContent.startsWith("Too many"));
-    expect(await p.innerText("#key-error") === "Too many incorrect keys. Wait 1 minute, then try again.", name + ": the text after too many wrong keys: " + await p.innerText("#key-error"));
-    await p.fill("#key", "good-key");
-    await p.click("#signin-form button[type=submit]");
+    // Simulate owner permitting the 6-char code -> new device signs in automatically without refresh.
+    w.pairPollState = "signed_in";
     await p.waitForSelector("nav[aria-label=Pages]:visible");
-    expect(w.calls.includes('/api/sign-in {"key":"good-key"}'), name + ": the key was sent");
-    expect(await p.locator("#signin").isHidden(), name + ": the form goes after the sign-in");
+    expect(await p.locator("#signin").isHidden(), name + ": enters portal automatically when permitted");
     // A phone has no rail: its button is in Settings.
-    if (o.width === 390) await p.goto(BASE + "/#settings/browsers");
+    if (o.width === 390) await p.goto(`http://127.0.0.1:${PORT}/#settings/browsers`);
+    w.pairPollState = "waiting";
     await p.click("#sign-out:visible, #sign-out-here:visible");
-    await p.waitForSelector("#signin-form");
-    expect(await p.inputValue("#key") === "" && await p.locator("#page").isHidden(), name + ": Sign out shows the empty form again");
+    await p.waitForSelector("#signin-code");
+    expect(await p.locator("#page").isHidden(), name + ": Sign out shows the sign-in page again");
+  });
+  // BDD 3: Passkey button on localhost (eligible origin with passkey registered).
+  for (const [size, o] of sizes.slice(0, 2)) await check("sign-in-passkey-" + size, "", { ...o, prep: x => { x.signedIn = false; x.hasPasskey = true; }, signedOut: true }, async (p, name) => {
+    await p.addInitScript(() => {
+      navigator.credentials.get = async () => ({
+        id: "cred1", rawId: new Uint8Array([1, 2, 3]).buffer, type: "public-key",
+        getClientExtensionResults: () => ({}),
+        response: { clientDataJSON: new Uint8Array([4]).buffer, authenticatorData: new Uint8Array([5]).buffer, signature: new Uint8Array([6]).buffer, userHandle: new Uint8Array([7]).buffer },
+      });
+    });
+    await p.goto(`http://localhost:${PORT}/`);
+    await p.waitForSelector("#passkey-signin");
+    expect(await p.locator("#signin-code").innerText() === "K4T 9MX", name + ": shows passkey button and code");
+    await full(p, name);
+    await p.click("#passkey-signin");
+    await p.waitForSelector("nav[aria-label=Pages]:visible");
+    expect(w.calls.some(c => c.startsWith("/api/sign-in/passkey/finish ")), name + ": passkey login completed");
+  });
+  // Sign-in error states: expired code, refused code, 20 waiting (429), offline broker.
+  await check("sign-in-expired", "", { width: 390, prep: x => { x.signedIn = false; x.pairPollState = "expired"; }, signedOut: true }, async (p, name) => {
+    await p.waitForSelector("#new-code");
+    expect((await p.innerText("#signin")).includes("The code is too old."), name + ": expired message");
+    await full(p, name);
+    w.pairPollState = "waiting";
+    await p.click("#new-code");
+    await p.waitForSelector("#signin-code");
+  });
+  await check("sign-in-refused", "", { width: 390, prep: x => { x.signedIn = false; x.pairPollState = "refused"; }, signedOut: true }, async (p, name) => {
+    await p.waitForSelector("#signin-error");
+    expect((await p.innerText("#signin-error")).includes("The other browser refused this sign-in."), name + ": refused message");
+    await full(p, name);
+  });
+  await check("sign-in-full", "", { width: 390, prep: x => { x.signedIn = false; x.pairFull = true; x.hasPasskey = true; }, signedOut: true }, async (p, name) => {
+    await p.goto(`http://localhost:${PORT}/`);
+    await p.waitForSelector("#signin-error");
+    expect((await p.innerText("#signin-error")).includes("Too many devices wait for a sign-in"), name + ": 429 message");
+    expect(await p.locator("#passkey-signin").isVisible(), name + ": passkey still available when queue is full");
+    await full(p, name);
+  });
+  await check("sign-in-offline", "", { width: 390, prep: x => { x.signedIn = false; }, signedOut: true, faulty: true, leaves: true }, async (p, name) => {
+    await p.route("**/api/sign-in/**", r => r.abort("failed"));
+    await p.goto(BASE + "/");
+    await p.waitForSelector("text=The broker does not answer.");
+    await full(p, name);
+  });
+  // Passkey offer bar on Now page (on localhost with no passkey registered yet).
+  await check("now-passkey-offer", "#now", { width: 1280, prep: x => { x.passkeys = []; } }, async (p, name) => {
+    await p.goto(`http://localhost:${PORT}/#now`);
+    await p.waitForSelector("#passkey-offer");
+    await full(p, name);
+    await p.click("#offer-dismiss");
+    expect(await p.locator("#passkey-offer").count() === 0, name + ": dismisses passkey offer");
   });
 
   // -- Navigation --
@@ -1764,42 +1858,77 @@ async function sample() {
     expect(!(await cutBoxes(p)).length, name + ": cut or wider than its box: " + (await cutBoxes(p)).join(", "));
     await full(p, "page-" + name);
   });
-  // -- The browsers that are signed in --
+  // -- The browsers that are signed in, Add a device, QR, 6-char code, passkeys --
   const browsers = p => sec(p, "Browsers that are signed in");
   for (const [size, o] of sizes.slice(0, 2)) await check("settings-browsers-" + size, "#settings/browsers", o, async (p, name) => {
     await p.waitForSelector("text=Safari on iPhone");
     const t = (await browsers(p).innerText()).replace(/\s+/g, " ");
-    expect(t.includes("Chrome on macOS This browser. Signed in on") && t.includes("Safari on iPhone Signed in on") && t.includes("Last use: 3 days ago."), name + ": the two browsers: " + t);
+    expect(t.includes("Chrome on macOS This browser. Signed in on") && t.includes("Safari on iPhone Signed in on") && t.includes("with a scan, from Chrome on macOS") && t.includes("Last use: 3 days ago."), name + ": the two browsers: " + t);
     // This browser is the first. Its button is also in the navigation of a computer.
     expect(await browsers(p).locator(".row").first().locator("#sign-out-here").count() === 1, name + ": this browser has the button Sign out");
-    await browsers(p).screenshot({ path: `${OUT}/${name}.png` });
-    // A one-time link for a different browser.
-    await p.click("#new-link");
-    await p.waitForSelector("#copy-link");
-    expect((await browsers(p).innerText()).includes(BASE + "/#link=good-code") && w.calls.includes("/api/link {}"), name + ": the link is on the page: " + posts());
-    // The owner signs the phone out.
+    await full(p, name);
+    // BDD 2: Local-only install -> Add a device explains why no QR and shows "Open it in my home network".
+    await p.click("#add-device");
+    await p.waitForSelector("#local-only-box");
+    expect(await p.locator("#qr-box").count() === 0 && (await p.innerText("#local-only-box")).includes("Open it in my home network"), name + ": local-only box with no QR");
+    await full(p, name + "-local");
+    // Open home network -> QR box appears with real PNG and address.
+    await p.click("#network-open");
+    await p.waitForSelector("#qr-box img.qr");
+    expect((await p.innerText("#qr-box")).includes("http://192.0.2.10:3200"), name + ": QR box has network address");
+    await full(p, name + "-qr");
+    // BDD 2: Valid 6-char code shows confirm box (Permit / Refuse); invalid code shows error.
+    await p.fill("#device-code", "K4T 9MX");
+    await p.click("#check-device-code");
+    await p.waitForSelector("#confirm-device");
+    expect((await p.innerText("#confirm-device")).includes("Edge on Windows wants to sign in"), name + ": confirm box");
+    await full(p, name + "-confirm");
+    await p.click("#refuse-device");
+    await p.waitForSelector("#device-code");
+    await p.fill("#device-code", "222 222");
+    await p.click("#check-device-code");
+    await p.waitForSelector("text=There is no device with this code");
+    await p.fill("#device-code", "K4T 9MX");
+    await p.click("#check-device-code");
+    await p.waitForSelector("#confirm-device");
+    await p.click("#permit-device");
+    await p.waitForSelector("text=Edge on Windows");
+    // The owner signs the phone out and removes a passkey.
     await browsers(p).locator(".row", { hasText: "Safari on iPhone" }).locator("button", { hasText: /^Sign out$/ }).click();
     await p.waitForFunction(() => !document.body.innerText.includes("Safari on iPhone"));
     expect(w.calls.includes("/api/sessions/0f9e8d7c6b5a/sign-out {}") && (await browsers(p).innerText()).includes("Chrome on macOS"), name + ": the phone is signed out, this browser is not: " + posts());
-    await browsers(p).screenshot({ path: `${OUT}/${name}-after.png` });
+    await p.click("#pk-del-pk1122334455");
+    await p.waitForFunction(() => !document.body.innerText.includes("Passkey on macOS"));
+    expect(w.calls.some(c => c.startsWith("DELETE /api/passkeys/pk1122334455")), name + ": passkey removed");
+  });
+  await check("settings-browsers-one-container", "#settings/browsers/add", { prep: x => { x.network = { ...x.network, one_container: true, docker_run: "docker rm -f gc2 && docker run -d --name gc2 --privileged --restart unless-stopped -p 3200:3200 -v gc2:/data ghcr.io/can-can/groundcrew" }; } }, async (p, name) => {
+    await p.waitForSelector("#copy-docker-run");
+    expect(await p.locator("#network-open").count() === 0, name + ": one-container shows docker run instead of toggle button");
+    await full(p, name);
+  });
+  await check("rail-add-device", "#now", {}, async (p, name) => {
+    await p.click("#add-device-link");
+    await p.waitForSelector("#add-device-panel");
+    expect(await p.evaluate(() => location.hash) === "#settings/browsers/add", name + ": rail link opens Add a device");
   });
   await check("settings-browsers-sign-out-all", "#settings/browsers", { leaves: true }, async (p, name) => {
     await p.waitForSelector("text=Safari on iPhone");
     await browsers(p).locator("button", { hasText: "Sign out of all" }).click();
-    expect((await browsers(p).innerText()).includes("Do you want to sign out of all browsers, also this one?") && !w.calls.some(c => c.startsWith("/api/sessions/sign-out-all")), name + ": the question comes before the request");
+    expect((await browsers(p).innerText()).includes("Do you want to sign out of all browsers and remove all passkeys, also this one?") && !w.calls.some(c => c.startsWith("/api/sessions/sign-out-all")), name + ": the question comes before the request");
     await p.click("#keep");
     expect(!(await browsers(p).innerText()).includes("Do you want to sign out") && w.signedIn, name + ": Keep closes the question");
     await browsers(p).locator("button", { hasText: "Sign out of all" }).click();
     await p.click("#sure");
     await p.waitForSelector("#signin-form");
-    expect(w.calls.includes("/api/sessions/sign-out-all {}") && await p.locator("#page").isHidden(), name + ": all browsers are signed out, and this one shows the sign-in page: " + posts());
+    expect(w.calls.includes("/api/sessions/sign-out-all {}") && await p.locator("#page").isHidden(), name + ": all browsers and passkeys are signed out: " + posts());
+    await p.click("#no-browser-help summary");
     const back = await p.innerText("#signin");
-    expect(back.includes("sh scripts/onboard.sh portal-link") && back.includes("in the Groundcrew folder"), name + ": the sign-in page has the command for a link: " + back);
+    expect(back.includes("sh scripts/onboard.sh portal-link"), name + ": the sign-in page has the command for a link: " + back);
     await full(p, name);
   });
   await check("settings-browsers-open", "#settings/browsers", { prep: x => { x.adminOpen = true; } }, async (p, name) => {
-    await p.waitForSelector("text=This portal has no owner key");
-    expect(await browsers(p).locator("button").count() === 0, name + ": a portal with no owner key has no buttons for the browsers");
+    await p.waitForSelector("text=This portal has --admin-open");
+    expect(await browsers(p).locator("button").count() === 0, name + ": a portal with --admin-open has no buttons for the browsers");
   });
 
   // -- Keys --

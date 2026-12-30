@@ -246,7 +246,6 @@ the gateway address of that bridge. It prints no key.
 |---|---|
 | `.env` | `GC_GATEWAY=<gateway address>`. If the line is there, the script changes its value. |
 | `secrets/broker_token` | The token of the run API. 32 random bytes as 64 hexadecimal characters. |
-| `secrets/broker_admin_key` | The **owner key** of the portal. 32 random bytes. |
 | `secrets/store_key` | The key of the **secret store** of the broker. 32 random bytes as 64 hexadecimal characters. The broker encrypts with it what you give in the portal: the sign-ins, the GitHub tokens and the keys of the GitHub Apps. Do not change it: the store then cannot read what it has, and you sign in again. |
 | `secrets/opensandbox.env` | `OPENSANDBOX_SERVER_API_KEY=<32 random bytes>` |
 | `secrets/connector_runtime_token`, `secrets/connector_admin_token` | Two tokens of OpenConnector, 24 random bytes each |
@@ -304,35 +303,53 @@ that is not Multica has the name of the platform before it, for example
 
 ## 3. Open the portal
 
-Open the link that `sh scripts/onboard.sh install` printed, in a browser on
-the Docker host. It needs no key. For a new link, run
-`sh scripts/onboard.sh portal-link`. A new start of the broker ends the links
-that nobody used.
+On a desktop computer, `groundcrew` or `sh scripts/onboard.sh install` opens
+the portal in your browser automatically with a one-time link (30 minutes, one
+use) and prints the link in the terminal. For a new link at any time, run
+`groundcrew open` (or `sh scripts/onboard.sh portal-link`). A new start of the
+broker ends unused links.
 
-If your browser is on a different computer, run this command there first, and
-keep it open. The link then works in that browser:
+If your browser is on a different computer (for example over SSH), run this
+command there first, and keep it open. The link then works in that browser:
 
 ```sh
 ssh -L 3200:127.0.0.1:3200 <Docker host>
 ```
 
-With the owner key, in place of a link:
+### Add a phone, a second computer, or a second address
 
-1. Open `http://localhost:3200` in a browser on the Docker host.
-2. The page asks for the owner key. Print it with:
+There is no fixed owner key to copy or store. Sign in on another browser in any
+of three ways:
 
-   ```sh
-   docker run --rm -v "$PWD/secrets":/s:ro alpine:3 cat /s/broker_admin_key
-   ```
+1. **QR code or 6-character code from a signed-in browser:** select **Add a
+   device** in the navigation bar (or **Settings → Browsers**).
+   - If the portal still listens only on this computer (`127.0.0.1`), select
+     **Open it in my home network** (restarts the broker on `0.0.0.0` without
+     stopping active runs; the portal uses plain HTTP on the LAN — see
+     `docs/threat-model.md`, boundary B1), or put it behind a reverse proxy or
+     private HTTPS address (for example Tailscale Serve) and open that address.
+   - Scan the 5-minute one-time QR code with a phone, copy the one-time link,
+     or open the portal on the new browser and enter the 6-character code shown
+     there into your signed-in browser to confirm and permit it.
+   - To close the portal back to this computer only, select **Close home
+     network** in **Settings → Browsers** (or run `sh scripts/onboard.sh network
+     close`).
+2. **Passkey (Touch ID, Face ID, or device PIN):** on `localhost` or an `https`
+   address, select **Add a passkey** in **Settings → Browsers** (or the offer
+   banner on **Now**). On future visits to that address, sign in with one click.
+   Passkeys do not work on an IP address or plain `http` LAN address.
+3. **Emergency terminal sign-in (when no browser is signed in):** run
+   `groundcrew open` on the Docker host to open a one-time link, scan a QR code
+   in the terminal, or approve a new browser's 6-character code with
+   `groundcrew open --code <CODE>`.
 
-   The file belongs to user 1000 with mode 0600, so a plain `cat` can fail
-   with "permission denied".
-3. Paste the key. The browser gets a session for 30 days.
-
-Each browser has its own session. The page Settings, part "Browsers", has the list
-"Browsers that are signed in": there you sign one browser out, or all, and you make a
-link for a different browser. After an update from a version before the
-list, each browser signs in one more time.
+Each browser has its own 90-day sliding session: using the portal extends the
+session by 90 days automatically. **Settings → Browsers** lists each signed-in
+browser (with its sign-in method, source, and address) and each passkey. You
+can sign one browser out, remove one passkey, or select **Sign out of all** to
+end all browser sessions and delete all passkeys. Existing installations keep
+their signed-in browser sessions on update and remove the legacy
+`secrets/broker_admin_key` file automatically once the update succeeds.
 
 On a new installation the portal opens the **onboarding**: one step on each
 screen. It has three parts:
@@ -362,10 +379,12 @@ The portal has six pages. `docs/portal/` has pictures of them.
 
 "New task" is on each page.
 
-To end the session of all browsers, select "Sign out of all" on the page
-Settings, part "Browsers". With no browser: write a new key (24 characters or more)
-into `secrets/broker_admin_key` and start the broker again:
-`docker compose restart broker`.
+To end the session of all browsers and remove all passkeys, select "Sign out of
+all" on the page Settings, part "Browsers". With no browser:
+
+```sh
+docker compose exec -T broker /usr/local/bin/sandbox-broker api POST /api/sessions/sign-out-all
+```
 
 A check from the command line, with no browser:
 
@@ -915,7 +934,6 @@ The texts in the first column come from the code.
 | Broker log: `read token file: ...` or `token file ... is empty` | `secrets/broker_token` is missing, empty, or user 1000 cannot read it. Run command 1 again. |
 | Broker log: `OPENSANDBOX_SERVER_API_KEY is empty` | `secrets/opensandbox.env` is missing or empty. Run command 1 again. |
 | Broker log: `OpenSandbox does not answer (...)`, and then `rebuild key table: list sandboxes: ...` again and again | The broker cannot reach OpenSandbox. At each start it tries again for 60 seconds, and then it ends and starts again. Look at `docker compose logs opensandbox-server`. |
-| Broker log: `broker page off: ...` | The broker cannot read `secrets/broker_admin_key`, or the key has less than 24 characters. The broker runs, but the portal is off. |
 | Broker log: `no /run/secrets/bot_multica_pat: no Multica (...)`, or `... is empty, the same as no file: ...` | Normal. Groundcrew runs with no Multica. |
 | Broker log: `macOS jobs off: there is no Mac` | Normal with no Mac. |
 | `install` says `Docker cannot open the port for the Macs`, or `docker compose` says that port 8093 is in use | A different program, or a second Groundcrew on this computer, has the port. Set `GC_MACOS_PORT` in `.env`. `install` makes this check before it changes a service, so a broker that runs continues. |
@@ -928,10 +946,10 @@ See the logs with `docker compose logs -f broker`.
 
 | What you see | Cause and what to do |
 |---|---|
-| `This key is not correct.` | Use the content of `secrets/broker_admin_key` (section 3). |
-| `Too many incorrect keys. Wait 1 minute, then try again.` (status `429`) | There were 10 incorrect keys in 1 minute. In that time the portal also refuses the correct key. Wait 1 minute. |
-| `Sign in first.` | The session ended, or the owner key changed. Sign in again. |
-| `The request is not from the broker page.` (a script) | A `POST` needs the header `X-Broker-Page: 1`. |
+| `This link was used, or it is too old.` | One-time links work once (5 minutes for a QR code, 30 minutes for a terminal link). Make a new link in **Add a device** or run `groundcrew open`. |
+| `Too many incorrect codes. Wait 1 minute, then try again.` (status `429`) | There were 10 wrong 6-character pairing codes in 1 minute. Wait 1 minute, or use a QR code, one-time link, or passkey. |
+| `Sign in first.` | The session ended or was signed out. Sign in again with a passkey, a 6-character code, or `groundcrew open`. |
+| `The request is not from the broker page.` (a script) | A `POST` or `DELETE` over TCP needs `X-Broker-Page: 1`, and TCP has no Bearer auth. Run host scripts through `sandbox-broker api` (see `docs/api.md`). |
 | Sign-in of a program: `the sign-in sandbox did not start: ...` | OpenSandbox could not make the sandbox. A possible cause (not verified): the image `groundcrew-sandbox:dev` is not built (command 4). |
 | `the sign-in program did not start: ...` | The control program in the sandbox did not start the command in 30 tries. A possible cause (not verified): the image `opensandbox-execd:stdin-close` is not built (command 2). |
 | `the sign-in took more than 15 minutes` | Start the sign-in again. |

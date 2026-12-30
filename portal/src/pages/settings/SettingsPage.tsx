@@ -38,7 +38,15 @@ const toMiddle = (a: HTMLElement | null) => {
 };
 
 /** SettingsPage has its parts at the left. asked: the part of the address. */
-export function SettingsPage({ asked, stepsError }: { asked: string | undefined; stepsError: string }) {
+export function SettingsPage({
+  asked,
+  sub,
+  stepsError,
+}: {
+  asked: string | undefined;
+  sub?: string;
+  stepsError: string;
+}) {
   const now = parts.find(([id]) => id === asked)?.[0] || "setup";
   const body: Record<PartID, () => ReactNode> = {
     setup: () => <SetupPage error={stepsError} />,
@@ -46,7 +54,7 @@ export function SettingsPage({ asked, stepsError }: { asked: string | undefined;
     hosts: () => <AllowedHosts />,
     skills: () => <ToolSkills />,
     health: () => <HealthPart />,
-    browsers: () => <Browsers />,
+    browsers: () => <Browsers openAdd={sub === "add"} />,
     log: () => <Log />,
   };
   return (

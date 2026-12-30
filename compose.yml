@@ -107,7 +107,6 @@ services:
       - --artifacts-agents=${GC_ARTIFACTS_AGENTS:-all}
       - --artifacts-page-url=http://localhost:${GC_PAGE_PORT:-3200}
       - --admin-listen=:8092
-      - --admin-key-file=/run/secrets/broker_admin_key
       - --page-url=${GC_PAGE_URL:-http://localhost:${GC_PAGE_PORT:-3200}}
       # How a person calls the command groundcrew (a release). Empty: the page
       # shows the scripts of this folder.
@@ -123,6 +122,10 @@ services:
       GC_HOSTS_LISTEN: ":8093"
       # For the join command of a Mac.
       GC_MACOS_PORT: ${GC_MACOS_PORT:-8093}
+      # For the portal's "Add a device" home-network status.
+      GC_BIND_ADDR: ${GC_BIND_ADDR:-127.0.0.1}
+      GC_PAGE_PORT: ${GC_PAGE_PORT:-3200}
+      GC_ONE_CONTAINER: ${GC_ONE_CONTAINER:-}
     volumes:
       - ./secrets:/run/secrets:ro
       # The manifests of the task platforms with an adapter.

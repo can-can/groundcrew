@@ -191,6 +191,8 @@ case "$*" in
   "compose exec -T broker /usr/local/bin/sandbox-broker status") answer state ;;
   "run --rm -i --entrypoint /usr/local/bin/sandbox-broker groundcrew-broker:dev count-runs")
     cat > "$f/count.stdin"; answer runs ;;
+  "run --rm --network none -v "*"/secrets:/s alpine@sha256:"*" rm -f /s/broker_admin_key")
+    rm -f "${6%:/s}/broker_admin_key" ;;
   "run --rm --network none -v "*"/secrets:/s alpine@sha256:"*" rm -f "*) [ ! -f "$f/rm_token_fails" ] || exit 1 ;;
   "run --rm --network none -v groundcrew-key-homes:/h "*) : ;;
   "run --rm --network none "*) [ -f "$f/secrets_there" ] || exit 1 ;;
@@ -199,7 +201,7 @@ case "$*" in
       real) cd "${6%:/gc}" && sh scripts/setup.sh ;;
       release)
         cd "${6%:/gc}" && mkdir -p secrets || exit 1
-        for name in broker_token broker_admin_key opensandbox.env; do echo key > "secrets/$name"; done
+        for name in broker_token opensandbox.env; do echo key > "secrets/$name"; done
         cp opensandbox/sandbox.toml opensandbox/sandbox.toml.local
         grep -q '^GC_GATEWAY=' .env 2>/dev/null || echo GC_GATEWAY=10.0.0.1 >> .env ;;
     esac ;;

@@ -11,7 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,74 +20,63 @@ import (
 const (
 	// adminCookie starts the name of the session cookie (cookieName). Alone it is the
 	// name of the versions before 0.1.
-	adminCookie  = "broker_session"
-	adminSession = 30 * 24 * time.Hour
-	minAdminKey  = 24
+	adminCookie = "broker_session"
+	// adminSession is how long an idle browser stays signed in (sliding on each use).
+	adminSession = 90 * 24 * time.Hour
 )
 
-// ReadAdminKey reads the owner key of the broker page.
-func ReadAdminKey(path string) (string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	k := strings.TrimSpace(string(b))
-	if len(k) < minAdminKey {
-		return "", fmt.Errorf("the key in %s is shorter than %d characters", path, minAdminKey)
-	}
-	return k, nil
+type localAdminCtxKey struct{}
+
+// isLocalAdmin tells if the request arrived on the broker's local Unix socket
+// (inside the broker container, never over TCP).
+func isLocalAdmin(r *http.Request) bool {
+	v, _ := r.Context().Value(localAdminCtxKey{}).(bool)
+	return v
 }
+
+// NetworkView tells the portal whether devices in the home network can reach it
+// and what address to put in a QR code.
+type NetworkView struct {
+	Open         bool         `json:"open"`
+	OneContainer bool         `json:"one_container"`
+	Helper       bool         `json:"helper"`
+	Port         int          `json:"port"`
+	Addresses    []string     `json:"addresses"`
+	QRURLBase    string       `json:"qr_url_base"`
+	Command      string       `json:"command"`
+	DockerRun    string       `json:"docker_run,omitempty"`
+	Work         *AdapterWork `json:"work,omitempty"`
+}
+
+// AdminAPI serves the portal over TCP (Handler) and over the local Unix socket
+// inside the broker container (LocalHandler). Both share sessions, links,
+// pairing requests, passkeys and rate limits.
+type AdminAPI struct {
+	s     *adminAPI
+	tcp   http.Handler
+	local http.Handler
+}
+
+// Handler serves requests from browsers over TCP. Requests are never treated as
+// local owner commands.
+func (api *AdminAPI) Handler() http.Handler { return api.tcp }
+
+// LocalHandler serves requests from sandbox-broker CLI commands over the local
+// Unix domain socket inside the broker container.
+func (api *AdminAPI) LocalHandler() http.Handler { return api.local }
 
 type adminAPI struct {
-	a   *Admin
-	key string
-	now func() time.Time
+	a         *Admin
+	open      bool // --admin-open: every request is signed in
+	now       func() time.Time
+	failDelay time.Duration
 
 	mu    sync.Mutex
-	fails []time.Time   // the refused sign-ins of the last signInWindow
 	own   *PageSessions // the sessions when a is nil
+	ownPK *PasskeyStore // the passkeys when a is nil
+	links *LinkCodes
+	pairs *PairCodes
 }
-
-// After signInMaxFails refused sign-ins in signInWindow, the page refuses each
-// sign-in until the oldest of them is out of the window. This makes a search
-// for the key too slow.
-const (
-	signInMaxFails = 10
-	signInWindow   = time.Minute
-)
-
-// signInLocked tells if the page refuses sign-ins now.
-func (s *adminAPI) signInLocked() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cut := s.now().Add(-signInWindow)
-	kept := s.fails[:0]
-	for _, t := range s.fails {
-		if t.After(cut) {
-			kept = append(kept, t)
-		}
-	}
-	s.fails = kept
-	return len(s.fails) >= signInMaxFails
-}
-
-func (s *adminAPI) signInFailed() {
-	s.mu.Lock()
-	s.fails = append(s.fails, s.now())
-	s.mu.Unlock()
-}
-
-// refuseLocked refuses a sign-in while the page is locked.
-func (s *adminAPI) refuseLocked(w http.ResponseWriter) bool {
-	if !s.signInLocked() {
-		return false
-	}
-	w.Header().Set("Retry-After", "60")
-	adminFail(w, http.StatusTooManyRequests, "Too many incorrect keys. Wait 1 minute, then try again.")
-	return true
-}
-
-func same(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
 // sessions gives the sessions of the portal. With no Admin (tests), they are
 // only in this adminAPI.
@@ -99,28 +88,66 @@ func (s *adminAPI) sessions() *PageSessions {
 			if s.a.Sessions == nil {
 				s.a.Sessions = &PageSessions{}
 			}
-			s.a.Sessions.Key, s.a.Sessions.Now = s.key, s.now
+			if s.a.Sessions.Now == nil {
+				s.a.Sessions.Now = s.now
+			}
 		})
 		return s.a.Sessions
 	}
 	if s.own == nil {
-		s.own = &PageSessions{Key: s.key, Now: s.now}
+		s.own = &PageSessions{Now: s.now}
 	}
 	return s.own
 }
 
-// signedIn tells if the request is from the owner: it has the owner key as a
-// bearer (the commands on the host), or the cookie of a session. Each browser
-// has a session of its own, and the owner can end it. A cookie of a broker
-// before the sessions is not good: that browser signs in one more time.
-func (s *adminAPI) signedIn(r *http.Request) bool {
-	if s.key == "" {
-		return true // --admin-open: the page has no owner key
+// passkeys gives the passkeys of the portal.
+func (s *adminAPI) passkeys() *PasskeyStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.a != nil {
+		s.a.passkeysOnce.Do(func() {
+			if s.a.Passkeys == nil {
+				s.a.Passkeys = &PasskeyStore{}
+			}
+			if s.a.Passkeys.Now == nil {
+				s.a.Passkeys.Now = s.now
+			}
+		})
+		return s.a.Passkeys
 	}
-	if b := bearer(r); b != "" {
-		return same(b, s.key)
+	if s.ownPK == nil {
+		s.ownPK = &PasskeyStore{Now: s.now}
+	}
+	return s.ownPK
+}
+
+// signedIn tells if the request is authenticated without refreshing a cookie.
+func (s *adminAPI) signedIn(r *http.Request) bool {
+	if s.open || isLocalAdmin(r) {
+		return true
 	}
 	return s.sessions().Use(s.cookieOf(r))
+}
+
+// useSession checks authentication, extends the sliding 90-day session,
+// refreshes the cookie at most once per day, and remembers verified non-loopback
+// origins for QR links.
+func (s *adminAPI) useSession(w http.ResponseWriter, r *http.Request) bool {
+	if s.open || isLocalAdmin(r) {
+		return true
+	}
+	token := s.cookieOf(r)
+	ok, refresh := s.sessions().UseRefresh(token, adminSession)
+	if !ok {
+		return false
+	}
+	if refresh && w != nil {
+		s.setCookie(w, r, s.cookieName(), token, int(adminSession/time.Second))
+	}
+	if orig := requestOrigin(r); orig != "" && !isLoopbackOrigin(orig) {
+		s.sessions().NoteAddress(token, orig)
+	}
+	return true
 }
 
 // cookieName gives the name of the session cookie. A browser has the same cookies for
@@ -129,6 +156,9 @@ func (s *adminAPI) cookieName() string {
 	if s.a != nil {
 		if u, err := url.Parse(s.a.PageURL); err == nil && u.Port() != "" {
 			return adminCookie + "_" + u.Port()
+		}
+		if s.a.PortalPort > 0 {
+			return adminCookie + "_" + strconv.Itoa(s.a.PortalPort)
 		}
 	}
 	return adminCookie
@@ -155,15 +185,184 @@ func (s *adminAPI) dropCookie(w http.ResponseWriter, r *http.Request) {
 
 func (s *adminAPI) setCookie(w http.ResponseWriter, r *http.Request, name, value string, age int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: age, HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"})
+		SameSite: http.SameSiteStrictMode, Secure: isHTTPS(r)})
 }
 
-// startSession makes a session for the browser of the request and gives it
-// the cookie of the session.
-func (s *adminAPI) startSession(w http.ResponseWriter, r *http.Request) {
-	token := s.sessions().New(browserName(r.UserAgent()), adminSession)
+// issueSession creates a 90-day session for the browser and writes Set-Cookie
+// without writing a response status code.
+func (s *adminAPI) issueSession(w http.ResponseWriter, r *http.Request, method, from string) {
+	token := s.sessions().NewWith(browserName(r.UserAgent()), method, from, requestOrigin(r), adminSession)
 	s.setCookie(w, r, s.cookieName(), token, int(adminSession/time.Second))
+}
+
+// startSessionWith creates a session and replies 204 No Content.
+func (s *adminAPI) startSessionWith(w http.ResponseWriter, r *http.Request, method, from string) {
+	s.issueSession(w, r, method, from)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func isHTTPS(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+// requestOrigin builds the canonical scheme://host[:port] from r.Host and TLS /
+// X-Forwarded-Proto. Empty if r.Host is missing or malformed.
+func requestOrigin(r *http.Request) string {
+	raw := strings.TrimSpace(r.Host)
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n/@\\?#") {
+		return ""
+	}
+	scheme := "http"
+	if isHTTPS(r) {
+		scheme = "https"
+	}
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil {
+		// No port; strip brackets if IPv6 literal.
+		host = strings.TrimPrefix(strings.TrimSuffix(raw, "]"), "[")
+		port = ""
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "" {
+		return ""
+	}
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		if _, err := strconv.Atoi(port); err != nil {
+			return ""
+		}
+		return scheme + "://" + net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		return scheme + "://[" + host + "]"
+	}
+	return scheme + "://" + host
+}
+
+// isLoopbackOrigin tells if raw is empty, invalid, localhost, *.localhost,
+// 127.0.0.0/8, ::1, or an unspecified address (0.0.0.0 / ::).
+func isLoopbackOrigin(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return true
+	}
+	h := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		return true
+	}
+	return false
+}
+
+func (a *Admin) isOneContainer() bool {
+	if a == nil {
+		return false
+	}
+	return a.OneContainer || strings.HasPrefix(a.Commands.Prefix, "docker exec ")
+}
+
+func (a *Admin) networkOpen() bool {
+	if a == nil || a.isOneContainer() {
+		return false
+	}
+	b := strings.ToLower(strings.TrimSpace(a.PortalBind))
+	if b == "" || b == "127.0.0.1" || b == "::1" || b == "localhost" {
+		return false
+	}
+	return true
+}
+
+func (a *Admin) portalPort() int {
+	if a != nil {
+		if a.PortalPort > 0 {
+			return a.PortalPort
+		}
+		if u, err := url.Parse(a.PageURL); err == nil && u.Port() != "" {
+			if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
+				return p
+			}
+		}
+	}
+	return 3200
+}
+
+func (a *Admin) oneContainerCommand() string {
+	name := "groundcrew"
+	if a != nil {
+		if f := strings.Fields(a.Commands.Prefix); len(f) >= 3 && f[0] == "docker" && f[1] == "exec" {
+			name = f[2]
+		}
+	}
+	port := a.portalPort()
+	extra := ""
+	if port != 3200 {
+		extra = fmt.Sprintf(" -e GC_PAGE_PORT=%d", port)
+	}
+	return fmt.Sprintf("docker rm -f %s && docker run -d --name %s --privileged --restart unless-stopped -p %d:%d%s -v %s:/data ghcr.io/can-can/groundcrew", name, name, port, port, extra, name)
+}
+
+// qrBaseURL returns the trusted non-loopback base URL for QR links, or "" if
+// the portal is only reachable locally. It never uses an unauthenticated Host
+// header: only a signed-in browser's non-loopback origin, non-loopback
+// GC_PAGE_URL, a previously signed-in non-loopback origin, or a host LAN
+// address when home-network access is open.
+func (s *adminAPI) qrBaseURL(r *http.Request) string {
+	if r != nil && !isLocalAdmin(r) {
+		if orig := requestOrigin(r); orig != "" && !isLoopbackOrigin(orig) {
+			return orig
+		}
+	}
+	if s.a != nil {
+		if p := strings.TrimRight(s.a.PageURL, "/"); p != "" && !isLoopbackOrigin(p) {
+			return p
+		}
+	}
+	if known := s.sessions().KnownOrigin(); known != "" {
+		return known
+	}
+	if s.a != nil && s.a.networkOpen() && s.a.Onboarding != nil {
+		if addrs := s.a.Onboarding.HostAddresses(); len(addrs) > 0 {
+			return fmt.Sprintf("http://%s:%d", addrs[0], s.a.portalPort())
+		}
+	}
+	return ""
+}
+
+func (s *adminAPI) networkView(r *http.Request) NetworkView {
+	var addrs []string
+	if s.a != nil && s.a.Onboarding != nil {
+		addrs = s.a.Onboarding.HostAddresses()
+	}
+	if addrs == nil {
+		addrs = []string{}
+	}
+	open := s.a.networkOpen()
+	one := s.a.isOneContainer()
+	v := NetworkView{
+		Open:         open,
+		OneContainer: one,
+		Helper:       s.a != nil && s.a.Helper.Here(),
+		Port:         s.a.portalPort(),
+		Addresses:    addrs,
+		QRURLBase:    s.qrBaseURL(r),
+		Command:      s.a.Commands.Network(!open),
+		Work:         s.a.Helper.NetworkWork(),
+	}
+	if one {
+		v.DockerRun = s.a.oneContainerCommand()
+	}
+	return v
+}
+
+func fromOf(r *http.Request) string {
+	if isLocalAdmin(r) {
+		return "terminal"
+	}
+	return browserName(r.UserAgent())
 }
 
 func adminReply(w http.ResponseWriter, status int, v any) {
@@ -176,41 +375,54 @@ func adminFail(w http.ResponseWriter, status int, msg string) {
 	adminReply(w, status, map[string]string{"error": msg})
 }
 
-// AdminHandler serves the broker page. Only a person with key can use it.
-// An empty key turns the key check off: every request is signed in.
-func AdminHandler(a *Admin, key string) http.Handler {
-	s := &adminAPI{a: a, key: key, now: time.Now}
+// AdminHandler serves the broker page over TCP. With open=false (the default),
+// every API request requires a valid session cookie. With open=true
+// (--admin-open), every request is signed in.
+func AdminHandler(a *Admin, open bool) http.Handler {
+	return NewAdminAPI(a, open).Handler()
+}
+
+// NewAdminAPI builds the shared TCP and local Unix socket handlers for the
+// broker page.
+func NewAdminAPI(a *Admin, open bool) *AdminAPI {
+	s := &adminAPI{a: a, open: open, now: time.Now, failDelay: 500 * time.Millisecond}
+	s.sessions()
+	s.passkeys()
 	mux := http.NewServeMux()
 	files := a.Portal
 	if files == nil {
 		files = builtPortal()
 	}
 	portalRoutes(mux, files, a.Commands.Open())
-	mux.HandleFunc("POST /api/sign-in", func(w http.ResponseWriter, r *http.Request) {
-		if s.refuseLocked(w) {
-			return
-		}
-		var in struct {
-			Key string `json:"key"`
-		}
-		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in) != nil || !same(strings.TrimSpace(in.Key), s.key) {
-			s.signInFailed()
-			log.Printf("broker page: sign-in refused")
-			time.Sleep(500 * time.Millisecond)
-			adminFail(w, http.StatusUnauthorized, "This key is not correct.")
-			return
-		}
-		s.startSession(w, r)
-	})
 	s.linkRoutes(mux)
+	s.pairRoutes(mux)
+	s.passkeyRoutes(mux)
 	mux.HandleFunc("POST /api/sign-out", func(w http.ResponseWriter, r *http.Request) {
-		if s.key != "" {
+		if !s.open {
 			s.sessions().End(s.cookieOf(r))
 		}
 		s.dropCookie(w, r)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	s.sessionRoutes(mux)
+	mux.HandleFunc("POST /api/network", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Open bool `json:"open"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in) != nil {
+			adminFail(w, http.StatusBadRequest, "bad request body")
+			return
+		}
+		if a.Helper == nil {
+			adminFail(w, http.StatusConflict, "The setup helper is not running. Use this command in a terminal: "+a.Commands.Network(in.Open))
+			return
+		}
+		if err := a.Helper.AskNetwork(in.Open); err != nil {
+			apiFail(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
 	a.keyRoutes(mux, s.auth)
 	if a.M != nil {
 		a.M.Code.routes(mux, s.auth, a.PageURL)
@@ -361,8 +573,8 @@ func AdminHandler(a *Admin, key string) http.Handler {
 	// such header.
 	origin := http.NewCrossOriginProtection()
 	page := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.key == "" && !ownName(r.Host, a.PageURL) {
-			http.Error(w, "The portal has no owner key, so it answers only to its own names: localhost, an IP address, and the name in GC_PAGE_URL.", http.StatusMisdirectedRequest)
+		if s.open && !isLocalAdmin(r) && !ownName(r.Host, a.PageURL) {
+			http.Error(w, "The portal has --admin-open, so it answers only to its own names: localhost, an IP address, and the name in GC_PAGE_URL.", http.StatusMisdirectedRequest)
 			return
 		}
 		h := w.Header()
@@ -372,23 +584,27 @@ func AdminHandler(a *Admin, key string) http.Handler {
 		h.Set("Cache-Control", "no-store")
 		// Also: another site cannot send this header without a CORS answer,
 		// which the broker never gives.
-		post := r.Method == http.MethodPost || r.Method == http.MethodDelete
+		post := r.Method == http.MethodPost || r.Method == http.MethodDelete || r.Method == http.MethodPut
 		if post && r.Header.Get("X-Broker-Page") == "" || origin.Check(r) != nil {
 			adminFail(w, http.StatusForbidden, "The request is not from the broker page.")
 			return
 		}
 		mux.ServeHTTP(w, r)
 	})
+	var tcp http.Handler = page
 	if a.Artifacts.On() {
-		return s.artifactGate(page)
+		tcp = s.artifactGate(page)
 	}
-	return page
+	local := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), localAdminCtxKey{}, true)))
+	})
+	return &AdminAPI{s: s, tcp: tcp, local: local}
 }
 
 // ownName tells if host, from the header of a request, is a name of this portal. A web site
 // can give its own name the address of the portal (DNS rebinding). For the browser, its page
-// and the portal are then one origin, and only the name shows the difference. With an owner
-// key this page gets nothing: it has no cookie of the portal.
+// and the portal are then one origin, and only the name shows the difference. Without
+// --admin-open this page gets nothing: it has no cookie of the portal.
 func ownName(host, pageURL string) bool {
 	name := func(hostport string) string {
 		h, _, err := net.SplitHostPort(hostport)
@@ -405,9 +621,13 @@ func ownName(host, pageURL string) bool {
 	return err == nil && h != "" && h == name(u.Host)
 }
 
+func same(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
 func (s *adminAPI) auth(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.signedIn(r) {
+		if !s.useSession(w, r) {
 			adminFail(w, http.StatusUnauthorized, "Sign in first.")
 			return
 		}

@@ -14,27 +14,29 @@ import (
 
 // codePage is the page of the portal with the code accounts, and its GitHub.
 type codePage struct {
-	t   *testing.T
-	m   *Manager
-	hub *codeHub
-	a   *Admin
-	url string
+	t      *testing.T
+	m      *Manager
+	hub    *codeHub
+	a      *Admin
+	url    string
+	cookie *http.Cookie
 }
 
 func newCodePage(t *testing.T) *codePage {
 	t.Helper()
 	m, hub := newCodeFixture(t)
 	a := &Admin{M: m, PageURL: "http://localhost:3210"}
-	srv := httptest.NewServer(AdminHandler(a, pageKey))
+	srv := httptest.NewServer(AdminHandler(a, false))
 	t.Cleanup(srv.Close)
-	return &codePage{t: t, m: m, hub: hub, a: a, url: srv.URL}
+	c := &http.Cookie{Name: "broker_session_3210", Value: a.Sessions.New("Test browser", adminSession)}
+	return &codePage{t: t, m: m, hub: hub, a: a, url: srv.URL, cookie: c}
 }
 
 func (p *codePage) call(method, path, body string, want int, out any) string {
 	p.t.Helper()
 	rq, err := http.NewRequest(method, p.url+path, strings.NewReader(body))
 	must(p.t, err)
-	rq.Header.Set("Authorization", "Bearer "+pageKey)
+	rq.AddCookie(p.cookie)
 	rq.Header.Set("X-Broker-Page", "1")
 	resp, err := http.DefaultClient.Do(rq)
 	must(p.t, err)

@@ -32,14 +32,9 @@ func TestCountRuns(t *testing.T) {
 // onboarding asks for the status, or sends the host checks and prints the
 // status that the broker answers.
 func TestOnboardingCommand(t *testing.T) {
-	const key = "0123456789abcdef0123456789abcdef"
 	const checks = `{"steps":[]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		if a := r.Header.Get("Authorization"); a != "Bearer "+key && a != "" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/api/onboarding":
 			_, _ = w.Write([]byte(`{"from":"get"}`))
@@ -58,17 +53,17 @@ func TestOnboardingCommand(t *testing.T) {
 		}
 		return p
 	}
-	keyFile, checksFile := file("key", key), file("checks", checks)
+	checksFile := file("checks", checks)
+	badFile := file("bad", "not valid")
 	for _, c := range []struct {
 		name string
 		args []string
 		in   string
 		want string
 	}{
-		{"status", []string{"--key-file", keyFile}, "", `{"from":"get"}`},
-		{"no key file", []string{"--key-file", filepath.Join(dir, "none")}, "", `{"from":"get"}`},
-		{"stdin", []string{"--key-file", keyFile, "--host-json", "-"}, checks, `{"from":"post"}`},
-		{"file", []string{"--key-file", keyFile, "--host-json", checksFile}, "", `{"from":"post"}`},
+		{"status", nil, "", `{"from":"get"}`},
+		{"stdin", []string{"--host-json", "-"}, checks, `{"from":"post"}`},
+		{"file", []string{"--host-json", checksFile}, "", `{"from":"post"}`},
 	} {
 		var out strings.Builder
 		if err := onboarding(context.Background(), append([]string{"--url", srv.URL}, c.args...), strings.NewReader(c.in), &out); err != nil || out.String() != c.want {
@@ -76,12 +71,11 @@ func TestOnboardingCommand(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"--key-file", file("other", strings.Repeat("x", 32))},
-		{"--key-file", keyFile, "--host-json", filepath.Join(dir, "none")},
-		{"--key-file", keyFile, "--host-json", keyFile},
+		{"--host-json", filepath.Join(dir, "none")},
+		{"--host-json", badFile},
 	} {
 		var out strings.Builder
-		if err := onboarding(context.Background(), append([]string{"--url", srv.URL}, args...), strings.NewReader(""), &out); err == nil || out.Len() != 0 || strings.Contains(err.Error(), "xxx") {
+		if err := onboarding(context.Background(), append([]string{"--url", srv.URL}, args...), strings.NewReader(""), &out); err == nil || out.Len() != 0 {
 			t.Errorf("%v: output %q, %v", args, out.String(), err)
 		}
 	}
@@ -103,7 +97,7 @@ func TestOnboardingCommandShowsTheError(t *testing.T) {
 	} {
 		answer = c.answer
 		var out strings.Builder
-		err := onboarding(context.Background(), []string{"--url", srv.URL, "--key-file", filepath.Join(t.TempDir(), "none")}, strings.NewReader(""), &out)
+		err := onboarding(context.Background(), []string{"--url", srv.URL}, strings.NewReader(""), &out)
 		if err == nil || err.Error() != c.want || out.Len() != 0 {
 			t.Errorf("error %v, output %q, want %q", err, out.String(), c.want)
 		}

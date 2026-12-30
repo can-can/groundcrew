@@ -102,7 +102,7 @@ func (s *adminAPI) artifactGate(page http.Handler) http.Handler {
 			http.Error(w, "An artifact opens only at the name localhost.", http.StatusMisdirectedRequest)
 			return
 		}
-		if !s.signedIn(r) {
+		if !s.useSession(w, r) {
 			// SameSite=Strict: with a link from a different site, the browser
 			// does not send the cookie. The same address from this page has it.
 			if r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Site") == "cross-site" && r.Header.Get("Sec-Fetch-Dest") == "document" {

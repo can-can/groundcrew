@@ -32,7 +32,7 @@ func newTaskFix(t *testing.T) *taskFix {
 		return 0, "", nil
 	}
 	// The routes of the services are made with the handler.
-	page := httptest.NewServer(AdminHandler(f.a, pageKey))
+	page := httptest.NewServer(AdminHandler(f.a, false))
 	t.Cleanup(page.Close)
 	f.url = page.URL
 	server := NewServer(&fakeRuns{}, testToken)
@@ -386,11 +386,8 @@ func TestClientReport(t *testing.T) {
 // start a task with the session cookie of the owner.
 func TestPortalRefusesOtherSites(t *testing.T) {
 	f := newTaskFix(t)
-	resp, _ := f.do("POST", "/api/sign-in", "", `{"key":"`+pageKey+`"}`, true)
-	if resp.StatusCode != 204 || len(resp.Cookies()) != 1 {
-		t.Fatalf("sign-in: %d", resp.StatusCode)
-	}
-	cookie := resp.Cookies()[0]
+	tok := f.a.Sessions.New("Test browser", adminSession)
+	cookie := &http.Cookie{Name: adminCookie, Value: tok}
 	// send is a request of a browser with the session and the headers h.
 	send := func(method, path string, h map[string]string) (int, string) {
 		t.Helper()

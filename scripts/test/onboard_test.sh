@@ -342,7 +342,7 @@ with_broker
 cp "$src/scripts/setup.sh" "$repo/scripts/"
 cp "$src/opensandbox/sandbox.toml" "$repo/opensandbox/"
 # The checks compare sums, so that a failure prints no key.
-keys_sum() { (cd "$repo/secrets" && cat broker_token broker_admin_key opensandbox.env) | sha256sum; }
+keys_sum() { (cd "$repo/secrets" && cat broker_token opensandbox.env) | sha256sum; }
 all_sum() { cat "$repo/secrets/"* "$repo/.env" | sha256sum; }
 before="$(keys_sum)"
 FAKE_SETUP=real
@@ -1102,7 +1102,7 @@ chmod 0700 "$repo/secrets"
 status_as_nobody() { out="$(su -s /bin/sh nobody -c "sh '$repo/scripts/onboard.sh' status" 2>"$tmp/err")"; }
 status_as_nobody
 json .next settings
-called "run --rm --network none -v $repo:/gc:ro alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f sh -c test -s /gc/secrets/broker_token && test -s /gc/secrets/broker_admin_key && test -s /gc/secrets/opensandbox.env"
+called "run --rm --network none -v $repo:/gc:ro alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f sh -c test -s /gc/secrets/broker_token && test -s /gc/secrets/opensandbox.env"
 touch "$FAKE_DOCKER/secrets_there"
 status_as_nobody
 json .next services
@@ -1713,6 +1713,53 @@ for args in "" "add" "list acme" "remove" "add acme acme" "x acme"; do
   eq "$code" 2 "exit code of \"platform $args\""
 done
 eq "$(env_files)" "" "COMPOSE_FILE"
+
+new_case "update: removes legacy secrets/broker_admin_key after 4/4 succeeds"
+with_settings
+with_images
+with_broker
+echo "$admin_key" > "$repo/secrets/broker_admin_key"
+echo "sha256:aaaa000000000000" > "$FAKE_DOCKER/container_image"
+echo "0 0 0 0 0" > "$FAKE_DOCKER/numbers"
+echo c2 > "$FAKE_DOCKER/new_container"
+echo c1 > "$FAKE_DOCKER/old_container"
+onboard update
+eq "$code" 0 "exit code"
+[ ! -e "$repo/secrets/broker_admin_key" ] || fail "broker_admin_key was not removed after successful update"
+
+new_case "update: rollback keeps legacy secrets/broker_admin_key"
+with_settings
+with_images
+with_broker
+echo "$admin_key" > "$repo/secrets/broker_admin_key"
+echo "sha256:aaaa000000000000" > "$FAKE_DOCKER/container_image"
+echo "0 0 0 0 0" > "$FAKE_DOCKER/numbers"
+echo c2 > "$FAKE_DOCKER/new_container"
+echo c1 > "$FAKE_DOCKER/old_container"
+echo unhealthy > "$FAKE_DOCKER/new_health"
+echo healthy > "$FAKE_DOCKER/old_health"
+onboard update
+eq "$code" 1 "exit code"
+[ -s "$repo/secrets/broker_admin_key" ] || fail "broker_admin_key was removed on failed update rollback"
+
+new_case "network: open and close updates GC_BIND_ADDR and restarts only broker"
+with_settings
+with_images
+with_broker
+onboard network open
+eq "$code" 0 "exit code of network open"
+grep -qxF 'GC_BIND_ADDR=0.0.0.0' "$repo/.env" || fail "GC_BIND_ADDR not set to 0.0.0.0"
+called "compose up -d --no-deps broker"
+onboard network close
+eq "$code" 0 "exit code of network close"
+grep -qxF 'GC_BIND_ADDR=127.0.0.1' "$repo/.env" || fail "GC_BIND_ADDR not set to 127.0.0.1"
+# Reverts .env when broker restart fails.
+touch "$FAKE_DOCKER/up_fails"
+onboard network open
+eq "$code" 1 "exit code when restart fails"
+grep -qxF 'GC_BIND_ADDR=127.0.0.1' "$repo/.env" || fail "GC_BIND_ADDR not reverted after failure"
+onboard network 0.0.0.0
+eq "$code" 2 "exit code of invalid network arg"
 
 new_case "usage"
 onboard

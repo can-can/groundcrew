@@ -21,7 +21,7 @@ func skillsPage(t *testing.T, s *SkillService, settingsFile string) *pageFix {
 	t.Helper()
 	f := &pageFix{t: t, a: &Admin{Version: "abc1234", Skills: s, Settings: &SettingsService{File: settingsFile}}}
 	f.a.M, _ = newTestManager(t, &fakeSandboxes{})
-	srv := httptest.NewServer(AdminHandler(f.a, pageKey))
+	srv := httptest.NewServer(AdminHandler(f.a, false))
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	return f

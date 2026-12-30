@@ -81,6 +81,26 @@ in_broker() {
   elif is_release; then docker exec "$(broker_container)" "$@"; else docker compose exec -T broker "$@"; fi
 }
 
+# in_broker_i runs a program in the broker container with stdin connected (for
+# interactive code approval on a terminal).
+in_broker_i() {
+  if [ -n "$container" ]; then docker exec -i "$container" groundcrew in-broker-i "$@"
+  elif is_release; then docker exec -i "$(broker_container)" "$@"; else docker compose exec -T broker "$@"; fi
+}
+
+# open_browser opens URL $1 in the desktop browser of this computer when this is
+# not an SSH session. Returns 0 when it launched a browser.
+open_browser() {
+  [ -z "${SSH_CONNECTION:-}" ] || return 1
+  if [ "$(uname -s)" = Darwin ] && command -v open >/dev/null 2>&1; then
+    open "$1" >/dev/null 2>&1
+  elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$1" >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
+
 # page_port prints the port of the portal.
 page_port() {
   port="$(env_value GC_PAGE_PORT)"

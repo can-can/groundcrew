@@ -150,7 +150,7 @@ func (f *checkFix) start() {
 		<-done
 		f.jobs.Stop(5 * time.Second)
 	})
-	srv := httptest.NewServer(AdminHandler(f.a, pageKey))
+	srv := httptest.NewServer(AdminHandler(f.a, false))
 	f.t.Cleanup(srv.Close)
 	f.url = srv.URL
 }
@@ -1308,7 +1308,7 @@ func TestTheFilmRoute(t *testing.T) {
 		t.Fatal(csp)
 	}
 	rq, _ := http.NewRequest("GET", f.url+"/api/macs/mini/film", nil)
-	rq.Header.Set("Authorization", "Bearer "+pageKey)
+	rq.AddCookie(f.cookie)
 	rq.Header.Set("Range", "bytes=2-4")
 	part, err := http.DefaultClient.Do(rq)
 	must(t, err)

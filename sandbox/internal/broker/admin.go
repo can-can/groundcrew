@@ -60,10 +60,23 @@ type Admin struct {
 	// broker keeps them only in memory.
 	Sessions     *PageSessions
 	sessionsOnce sync.Once
+	// Passkeys are the WebAuthn public keys for signing in to the portal. nil:
+	// kept only in memory.
+	Passkeys     *PasskeyStore
+	passkeysOnce sync.Once
 	// PageURL is the address of the page in a browser, without the "/" at the
 	// end. The one-time link starts with it.
 	PageURL string
-	Version string // the git commit of the build or the version of a release, for the page
+	// PortalBind is the bind address of the portal port on the Docker host
+	// (GC_BIND_ADDR). Empty or loopback means local only.
+	PortalBind string
+	// PortalPort is the port of the portal on the Docker host (GC_PAGE_PORT).
+	PortalPort int
+	// OneContainer is true when Groundcrew runs in the single-container release,
+	// where the portal port is published by outer "docker run" and cannot be
+	// changed from inside.
+	OneContainer bool
+	Version      string // the git commit of the build or the version of a release, for the page
 	// Commands are the commands of the Docker host for the texts of the page.
 	Commands Commands
 	Log      *LogRing

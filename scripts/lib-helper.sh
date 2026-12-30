@@ -117,16 +117,33 @@ disk_full() {
 
 # helper_job does the job $action $name.
 helper_job() {
-  case "$action" in add | remove) ;; *) helper_end failed "The setup helper cannot do this." ""; return 0 ;; esac
-  if ! is_platform "$name"; then
-    name="$(printf %s "$name" | tr -cd 'a-z0-9-')"
-    helper_end failed "The setup helper has no adapter with this name." ""
-    return 0
-  fi
+  case "$action" in
+    add | remove)
+      if ! is_platform "$name"; then
+        name="$(printf %s "$name" | tr -cd 'a-z0-9-')"
+        helper_end failed "The setup helper has no adapter with this name." ""
+        return 0
+      fi ;;
+    network)
+      case "$name" in
+        open | close) ;;
+        *)
+          name="$(printf %s "$name" | tr -cd 'a-z0-9-')"
+          helper_end failed "The setup helper accepts only open or close for network." ""
+          return 0 ;;
+      esac ;;
+    *)
+      helper_end failed "The setup helper cannot do this." ""
+      return 0 ;;
+  esac
   wait_for_install || return 0
   log="$state_dir/helper.log"
   rm -f "$state_dir/helper.phase" "$state_dir/helper.progress"
-  sh scripts/onboard.sh platform "$action" "$name" > "$log" 2>&1 </dev/null &
+  if [ "$action" = network ]; then
+    sh scripts/onboard.sh network "$name" > "$log" 2>&1 </dev/null &
+  else
+    sh scripts/onboard.sh platform "$action" "$name" > "$log" 2>&1 </dev/null &
+  fi
   job_process=$!
   told="" quiet=0
   while kill -0 "$job_process" 2>/dev/null; do

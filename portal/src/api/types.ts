@@ -252,15 +252,80 @@ export interface GitHubToken {
 export interface BrowserSession {
   id: string;
   browser: string;
+  method?: string;
+  from?: string;
+  address?: string;
   signed_in: string;
   last_use: string;
   /** The session of this browser. */
   current: boolean;
 }
-/** GET api/sessions. open: the portal has no owner key, so it has no sessions. */
+/** One registered WebAuthn passkey (public key metadata only). */
+export interface PasskeyView {
+  id: string;
+  name: string;
+  rp_id: string;
+  added: string;
+  last_use?: string;
+}
+/** Helper job state for the portal's home-network toggle. */
+export interface NetworkWork {
+  action: string;
+  state: "running" | "failed";
+  text: string;
+  output?: string;
+  done?: number;
+  total?: number;
+}
+/** Home-network reachability and QR address settings. */
+export interface NetworkInfo {
+  open: boolean;
+  one_container: boolean;
+  helper: boolean;
+  port: number;
+  addresses: string[];
+  qr_url_base: string;
+  command: string;
+  docker_run?: string;
+  work?: NetworkWork | null;
+}
+/** GET api/sessions. open: the portal has --admin-open, so it has no sessions. */
 export interface Sessions {
   open: boolean;
   sessions: BrowserSession[];
+  passkeys?: PasskeyView[];
+  passkey_eligible?: boolean;
+  passkey_rpid?: string;
+  network?: NetworkInfo;
+}
+/** GET api/sign-in/options */
+export interface SignInOptions {
+  open: boolean;
+  passkey: boolean;
+  passkey_eligible: boolean;
+}
+/** POST api/sign-in/request */
+export interface PairRequest {
+  code: string;
+  secret: string;
+  expires_in: number;
+}
+/** POST api/sign-in/poll */
+export interface PairPoll {
+  state: "waiting" | "refused" | "expired" | "signed_in";
+}
+/** POST api/sign-in/requests/check and permit */
+export interface PairCheck {
+  code?: string;
+  browser: string;
+  address: string;
+}
+/** POST api/link with qr: true */
+export interface QRLink {
+  url: string;
+  address?: string;
+  qr?: string;
+  expires_in?: number;
 }
 
 /** One row of the page Keys. It has no value of a key. */

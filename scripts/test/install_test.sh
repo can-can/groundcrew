@@ -69,6 +69,7 @@ case "$*" in
   "ps -a --filter "*" --format {{.Label \"com.docker.compose.service\"}}") printf 'broker\nrelay\n' ;;
   "inspect -f {{if .State.Health}}"*) cat "$f/health" 2>/dev/null || echo healthy ;;
   "exec b1 /usr/local/bin/sandbox-broker portal-link") echo "http://localhost:3200/#link=abc" ;;
+  "exec b1 /usr/local/bin/sandbox-broker approve "*) echo "Edge on Windows is signed in." ;;
   "exec b1 /usr/local/bin/sandbox-broker update-state") cat "$f/numbers" 2>/dev/null || echo "0 0 0 0 0" ;;
   "exec b1 /usr/local/bin/groundcrew "*) echo "program: $*" ;;
   "logs --tail 200 x1") echo "a log line" ;;
@@ -712,6 +713,29 @@ install
 eq "$code" 1 "exit code"
 has "The container gc2 does not give the command groundcrew."
 [ ! -e "$folder/release.env" ] || fail "release.env is there"
+
+new_case "install: opens browser on desktop, not over SSH"
+printf '== 4/4 Portal link ==\nhttp://localhost:3200/#link=abc\n' > "$FAKE/setup_out"
+DISPLAY=:0
+export DISPLAY
+install
+eq "$code" 0 "exit code on desktop"
+called "opened http://localhost:3200/#link=abc"
+has "Not open? Run: groundcrew open"
+: > "$FAKE/log"
+SSH_CONNECTION="10.0.0.9 50000 10.0.0.2 22"
+export SSH_CONNECTION
+install
+eq "$code" 0 "exit code over SSH"
+not_called "opened"
+unset DISPLAY SSH_CONNECTION
+
+new_case "open --code: approves a 6-character code"
+installed
+gc open --code K4T9MX
+eq "$code" 0 "exit code"
+has "Edge on Windows is signed in."
+called "exec|b1|/usr/local/bin/sandbox-broker|approve|K4T9MX"
 
 new_case "help: the commands of an installation"
 installed

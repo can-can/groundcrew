@@ -91,6 +91,10 @@ that a test can catch belongs in a test, not here.
   old installation, not from one that has the folder.
 - Two Multica daemons with one ID do not work: the second one tells the server
   that the live tasks failed.
+- In one-container mode (`install/start.sh`), `GC_BIND_ADDR` is always `0.0.0.0`
+  inside the container even when `docker run` only publishes `127.0.0.1`. Do not
+  infer home-network exposure from `GC_BIND_ADDR` alone; check `GC_ONE_CONTAINER`
+  or the `docker exec` command prefix.
 
 **macOS jobs**
 
