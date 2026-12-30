@@ -1,0 +1,1092 @@
+# Reusable gate workflow shared by dependency auto-merge (deps-update.yml) and
+# release (release.yml). Runs ONLY git and the inline validator embedded in this
+# workflow file — never executes repository scripts or local actions, and never
+# uses caches.
+name: Change gate
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: Evaluation mode (merge or release)
+        required: true
+        type: string
+      base_sha:
+        description: Verified baseline commit SHA (empty means no verified baseline)
+        required: false
+        type: string
+        default: ""
+      head_sha:
+        description: Target commit SHA
+        required: false
+        type: string
+        default: ""
+      candidates_json:
+        description: JSON array of open Renovate PR candidates (for mode=merge)
+        required: false
+        type: string
+        default: "[]"
+      check_advisories:
+        description: Query GitHub Global Security Advisories API (type=reviewed)
+        required: false
+        type: boolean
+        default: true
+    outputs:
+      allow_auto:
+        description: Whether all changes pass the automatic allowlist
+        value: ${{ jobs.evaluate.outputs.allow_auto }}
+      shippable:
+        description: Whether shippable files changed (false for docs/test/lint-only changes)
+        value: ${{ jobs.evaluate.outputs.shippable }}
+      security:
+        description: Whether a GitHub-reviewed security advisory is fixed
+        value: ${{ jobs.evaluate.outputs.security }}
+      category:
+        description: Short category (OK, Major version, Service, Docker engine, Test script, Product code, ...)
+        value: ${{ jobs.evaluate.outputs.category }}
+      reason:
+        description: Human-readable explanation
+        value: ${{ jobs.evaluate.outputs.reason }}
+      summary:
+        description: Short release note summary
+        value: ${{ jobs.evaluate.outputs.summary }}
+      selected_json:
+        description: Selected eligible PR JSON object (mode=merge)
+        value: ${{ jobs.evaluate.outputs.selected_json }}
+      waiting_json:
+        description: JSON array of PRs waiting for a person (mode=merge)
+        value: ${{ jobs.evaluate.outputs.waiting_json }}
+
+permissions: {}
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      allow_auto: ${{ steps.run.outputs.allow_auto }}
+      shippable: ${{ steps.run.outputs.shippable }}
+      security: ${{ steps.run.outputs.security }}
+      category: ${{ steps.run.outputs.category }}
+      reason: ${{ steps.run.outputs.reason }}
+      summary: ${{ steps.run.outputs.summary }}
+      selected_json: ${{ steps.run.outputs.selected_json }}
+      waiting_json: ${{ steps.run.outputs.waiting_json }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch candidate commits when evaluating pull requests
+        if: ${{ inputs.mode == 'merge' }}
+        env:
+          CANDIDATES_JSON: ${{ inputs.candidates_json }}
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const prs = JSON.parse(process.env.CANDIDATES_JSON || "[]");
+            for (const pr of prs) {
+              if (!/^[0-9a-f]{40}$/.test(pr.head_sha || "") || !/^[0-9a-f]{40}$/.test(pr.base_sha || "")) continue;
+              if (pr.number) {
+                execFileSync("git", ["fetch", "--no-tags", "origin", `pull/${pr.number}/head`], { stdio: "inherit" });
+              }
+            }
+          '
+      - name: Evaluate changes with embedded gate
+        id: run
+        env:
+          GATE_MODE: ${{ inputs.mode }}
+          GATE_BASE_SHA: ${{ inputs.base_sha }}
+          GATE_HEAD_SHA: ${{ inputs.head_sha }}
+          GATE_CANDIDATES_JSON: ${{ inputs.candidates_json }}
+          GATE_CHECK_ADVISORIES: ${{ inputs.check_advisories }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > "$RUNNER_TEMP/gate.mjs" <<'GATE_SCRIPT_EOF'
+          // BEGIN GATE SCRIPT
+          import { execFileSync } from "node:child_process";
+          import fs from "node:fs";
+
+          const SHA_RE = /^[0-9a-f]{40}$/;
+          const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
+          const SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:[-+].*)?$/;
+          const EXACT_SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+          const PSEUDO_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-(?:0\.)?(\d{14})-[0-9a-f]{12}$/;
+          const INTEGRITY_RE = /^sha(?:256|384|512)-[A-Za-z0-9+/=]+$/;
+
+          const DOC_ONLY_FILES = new Set([
+            "README.md",
+            "CONTRIBUTING.md",
+            "ONBOARD.md",
+            "SECURITY.md",
+            "AGENTS.md",
+            "CONTEXT.md",
+          ]);
+
+          const ALLOWED_BASE_IMAGES = new Set([
+            "golang",
+            "node",
+            "debian",
+            "alpine",
+            "gcr.io/distroless/static-debian12",
+          ]);
+
+          const SERVICE_IMAGES = new Set([
+            "opensandbox/server",
+            "opensandbox/egress",
+            "ghcr.io/oomol-lab/open-connector",
+          ]);
+
+          function isDocOnly(p) {
+            return DOC_ONLY_FILES.has(p) || p.startsWith("docs/");
+          }
+
+          function isTestOnly(p) {
+            return (
+              p.startsWith("scripts/test/") ||
+              p.startsWith("sandbox/pagecheck/") ||
+              p.endsWith("_test.go") ||
+              p.endsWith(".test.ts") ||
+              p.endsWith(".test.mjs")
+            );
+          }
+
+          function git(repo, args) {
+            return execFileSync("git", args, { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+          }
+
+          function gitTry(repo, args) {
+            try {
+              git(repo, args);
+              return true;
+            } catch {
+              return false;
+            }
+          }
+
+          function gitShow(repo, rev, file) {
+            return git(repo, ["show", `${rev}:${file}`]);
+          }
+
+          function parseSemver(v) {
+            const m = String(v || "").match(/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+            if (!m) return null;
+            return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) };
+          }
+
+          // classifyBump returns "same", "downgrade", "major", "minor", "patch", or "invalid".
+          // Per GC-9 design: 0.x minor bumps count as "major".
+          function classifyBump(oldV, newV) {
+            const op = String(oldV || "").match(PSEUDO_RE);
+            const np = String(newV || "").match(PSEUDO_RE);
+            if (op && np && op[1] === np[1] && op[2] === np[2] && op[3] === np[3]) {
+              if (oldV === newV) return "same";
+              return np[4] > op[4] ? "patch" : "downgrade";
+            }
+            const a = parseSemver(oldV);
+            const b = parseSemver(newV);
+            if (!a || !b) return "invalid";
+            if (a.major === b.major && a.minor === b.minor && a.patch === b.patch) return "same";
+            if (
+              b.major < a.major ||
+              (b.major === a.major && b.minor < a.minor) ||
+              (b.major === a.major && b.minor === a.minor && b.patch < a.patch)
+            ) {
+              return "downgrade";
+            }
+            if (b.major > a.major) return "major";
+            if (b.minor > a.minor) return a.major === 0 ? "major" : "minor";
+            return "patch";
+          }
+
+          function fail(category, reason, shippable = true) {
+            return { ok: false, category, reason, shippable, changes: [] };
+          }
+
+          function parseGoMod(text) {
+            const state = {
+              module: "",
+              goVer: "",
+              requires: new Map(),
+              otherDirectives: [],
+            };
+            const lines = text.split(/\r?\n/);
+            let block = null;
+            for (const raw of lines) {
+              const noComment = raw.replace(/\/\/.*$/, "").trim();
+              const isIndirect = /\/\/\s*indirect\b/.test(raw);
+              if (!noComment) continue;
+              if (block) {
+                if (noComment === ")") {
+                  block = null;
+                  continue;
+                }
+                if (block === "require") {
+                  const parts = noComment.split(/\s+/);
+                  if (parts.length !== 2) throw new Error(`unexpected go.mod require line: ${raw}`);
+                  state.requires.set(parts[0], { version: parts[1], indirect: isIndirect });
+                } else {
+                  state.otherDirectives.push(`${block} ${noComment}`);
+                }
+                continue;
+              }
+              if (/^(require|replace|exclude|retract|tool)\s*\($/.test(noComment)) {
+                block = noComment.split(/\s*\(/)[0].trim();
+                continue;
+              }
+              const mMod = noComment.match(/^module\s+(\S+)$/);
+              if (mMod) {
+                state.module = mMod[1];
+                continue;
+              }
+              const mGo = noComment.match(/^go\s+(\S+)$/);
+              if (mGo) {
+                state.goVer = mGo[1];
+                continue;
+              }
+              const mReq = noComment.match(/^require\s+(\S+)\s+(\S+)$/);
+              if (mReq) {
+                state.requires.set(mReq[1], { version: mReq[2], indirect: isIndirect });
+                continue;
+              }
+              state.otherDirectives.push(noComment);
+            }
+            return state;
+          }
+
+          function checkGoMod(path, oldText, newText) {
+            let a, b;
+            try {
+              a = parseGoMod(oldText);
+              b = parseGoMod(newText);
+            } catch (err) {
+              return fail("Disallowed change", `Cannot parse ${path}: ${err.message}`);
+            }
+            if (a.module !== b.module) {
+              return fail("Disallowed change", `Module name changed in ${path}`);
+            }
+            if (JSON.stringify(a.otherDirectives) !== JSON.stringify(b.otherDirectives)) {
+              return fail("Disallowed change", `Non-version directive (such as replace/toolchain) changed in ${path}`);
+            }
+            const changes = [];
+            if (a.goVer !== b.goVer) {
+              const bump = classifyBump(a.goVer, b.goVer);
+              if (bump !== "patch") {
+                return fail(bump === "major" || bump === "minor" ? "Major version" : "Disallowed change", `Go directive in ${path}: ${a.goVer} -> ${b.goVer}`);
+              }
+              changes.push({ ecosystem: "go-toolchain", name: "Go", oldVer: a.goVer, newVer: b.goVer, kind: "go" });
+            }
+            let existingBumped = 0;
+            for (const [mod, info] of a.requires) {
+              const next = b.requires.get(mod);
+              if (!next) {
+                if (!info.indirect) {
+                  return fail("Disallowed change", `Direct dependency ${mod} removed from ${path}`);
+                }
+                continue;
+              }
+              if (info.indirect !== next.indirect) {
+                return fail("Disallowed change", `Dependency indirect status changed for ${mod} in ${path}`);
+              }
+              if (info.version !== next.version) {
+                const bump = classifyBump(info.version, next.version);
+                if (bump === "major") {
+                  return fail("Major version", `Major version ${mod} ${info.version} -> ${next.version}`);
+                }
+                if (bump !== "minor" && bump !== "patch") {
+                  return fail("Disallowed change", `Invalid version change for ${mod}: ${info.version} -> ${next.version}`);
+                }
+                existingBumped++;
+                changes.push({ ecosystem: "go", name: mod, oldVer: info.version.replace(/^v/, ""), newVer: next.version.replace(/^v/, ""), kind: "go-lib" });
+              }
+            }
+            for (const [mod, next] of b.requires) {
+              if (!a.requires.has(mod)) {
+                if (!next.indirect) {
+                  return fail("Disallowed change", `New direct dependency ${mod} added in ${path}`);
+                }
+                if (existingBumped === 0) {
+                  return fail("Disallowed change", `Indirect dependency ${mod} added without an existing update in ${path}`);
+                }
+              }
+            }
+            if (changes.length === 0) {
+              return fail("Disallowed change", `No version bump found in ${path}`);
+            }
+            return { ok: true, shippable: true, changes };
+          }
+
+          function checkGoSum(path, oldText, newText) {
+            const lineRe = /^[^\s]+\s+v[^\s]+(?:\/go\.mod)?\s+h1:[A-Za-z0-9+/=]+$/;
+            for (const line of newText.split(/\r?\n/)) {
+              if (!line.trim()) continue;
+              if (!lineRe.test(line)) {
+                return fail("Disallowed change", `Unexpected line in ${path}`);
+              }
+            }
+            return { ok: true, shippable: true, changes: [] };
+          }
+
+          function checkPackageJson(path, oldText, newText) {
+            let a, b;
+            try {
+              a = JSON.parse(oldText);
+              b = JSON.parse(newText);
+            } catch {
+              return fail("Disallowed change", `Invalid JSON in ${path}`);
+            }
+            const stripDeps = (obj) => {
+              const c = { ...obj };
+              delete c.dependencies;
+              delete c.devDependencies;
+              return c;
+            };
+            if (JSON.stringify(stripDeps(a)) !== JSON.stringify(stripDeps(b))) {
+              return fail("Disallowed change", `Non-dependency field (such as scripts or overrides) changed in ${path}`);
+            }
+            const changes = [];
+            for (const section of ["dependencies", "devDependencies"]) {
+              const da = a[section] || {};
+              const db = b[section] || {};
+              const keysA = Object.keys(da).sort();
+              const keysB = Object.keys(db).sort();
+              if (JSON.stringify(keysA) !== JSON.stringify(keysB)) {
+                return fail("Disallowed change", `Package list in ${section} changed in ${path}`);
+              }
+              for (const pkg of keysA) {
+                if (da[pkg] === db[pkg]) continue;
+                if (!EXACT_SEMVER_RE.test(da[pkg]) || !EXACT_SEMVER_RE.test(db[pkg])) {
+                  return fail("Disallowed change", `Non-exact version specifier for ${pkg} in ${path}: ${da[pkg]} -> ${db[pkg]}`);
+                }
+                const bump = classifyBump(da[pkg], db[pkg]);
+                if (bump === "major") {
+                  return fail("Major version", `Major version ${pkg} ${da[pkg]} -> ${db[pkg]}`);
+                }
+                if (bump !== "minor" && bump !== "patch") {
+                  return fail("Disallowed change", `Version did not increase for ${pkg}: ${da[pkg]} -> ${db[pkg]}`);
+                }
+                changes.push({ ecosystem: "npm", name: pkg, oldVer: da[pkg], newVer: db[pkg], kind: "npm-lib" });
+              }
+            }
+            if (changes.length === 0) {
+              return fail("Disallowed change", `No version bump found in ${path}`);
+            }
+            return { ok: true, shippable: true, changes };
+          }
+
+          function checkPackageLock(path, oldText, newText, newPkgJsonText) {
+            let a, b, pkgJson;
+            try {
+              a = JSON.parse(oldText);
+              b = JSON.parse(newText);
+              pkgJson = JSON.parse(newPkgJsonText);
+            } catch {
+              return fail("Disallowed change", `Invalid JSON in ${path}`);
+            }
+            for (const key of Object.keys(b)) {
+              if (!["name", "version", "lockfileVersion", "requires", "packages"].includes(key)) {
+                return fail("Disallowed change", `Unexpected top-level field ${key} in ${path}`);
+              }
+            }
+            if (a.name !== b.name || a.version !== b.version || a.lockfileVersion !== b.lockfileVersion) {
+              return fail("Disallowed change", `Lockfile header changed in ${path}`);
+            }
+            const pa = a.packages || {};
+            const pb = b.packages || {};
+            const rootB = pb[""] || {};
+            if (rootB.overrides || rootB.scripts) {
+              return fail("Disallowed change", `Disallowed root field in ${path}`);
+            }
+            if (
+              JSON.stringify(rootB.dependencies || {}) !== JSON.stringify(pkgJson.dependencies || {}) ||
+              JSON.stringify(rootB.devDependencies || {}) !== JSON.stringify(pkgJson.devDependencies || {})
+            ) {
+              return fail("Disallowed change", `Root dependencies in ${path} do not match portal/package.json`);
+            }
+            const changes = [];
+            for (const [key, entry] of Object.entries(pb)) {
+              if (key === "") continue;
+              const prev = pa[key];
+              if (prev && JSON.stringify(prev) === JSON.stringify(entry)) continue;
+              if (entry.link) {
+                return fail("Disallowed change", `Linked package not allowed in ${path}: ${key}`);
+              }
+              if (typeof entry.resolved !== "string" || !entry.resolved.startsWith("https://registry.npmjs.org/")) {
+                return fail("Disallowed change", `Package ${key} in ${path} resolved outside official npm registry`);
+              }
+              if (typeof entry.integrity !== "string" || !INTEGRITY_RE.test(entry.integrity)) {
+                return fail("Disallowed change", `Package ${key} in ${path} missing valid integrity hash`);
+              }
+              if (typeof entry.version !== "string" || !SEMVER_RE.test(entry.version)) {
+                return fail("Disallowed change", `Package ${key} in ${path} has non-semver version`);
+              }
+              if (prev && prev.version && prev.version !== entry.version) {
+                const bump = classifyBump(prev.version, entry.version);
+                if (bump === "downgrade" || bump === "invalid") {
+                  return fail("Disallowed change", `Lockfile package ${key} did not increase: ${prev.version} -> ${entry.version}`);
+                }
+                const pkgName = key.split("node_modules/").pop();
+                changes.push({ ecosystem: "npm", name: pkgName, oldVer: prev.version, newVer: entry.version, kind: "npm-indirect" });
+              }
+            }
+            return { ok: true, shippable: true, changes };
+          }
+
+          // Parse a pinned Docker image reference like:
+          //   golang:1.26.12@sha256:...
+          //   node:22.23.5-bookworm-slim@sha256:...
+          //   alpine@sha256:...
+          function parseImageRef(ref) {
+            const m = String(ref || "").match(/^([a-z0-9./-]+)(?::([a-z0-9._-]+))?@(sha256:[0-9a-f]{64})$/);
+            if (!m) return null;
+            return { repo: m[1], tag: m[2] || "", digest: m[3] };
+          }
+
+          function checkImageTagUpgrade(repo, oldTag, newTag) {
+            if (oldTag === newTag) return { ok: true, kind: "digest" };
+            const split = (t) => {
+              const m = t.match(/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(-[a-z0-9.-]+)?$/);
+              if (!m) return null;
+              return { major: Number(m[1]), minor: Number(m[2]), patch: m[3] !== undefined ? Number(m[3]) : null, suffix: m[4] || "" };
+            };
+            const a = split(oldTag);
+            const b = split(newTag);
+            if (!a || !b || a.suffix !== b.suffix) {
+              return { ok: false, category: "Major version", reason: `Image tag format changed for ${repo}: ${oldTag} -> ${newTag}` };
+            }
+            if (b.major !== a.major || b.minor !== a.minor) {
+              return { ok: false, category: "Major version", reason: `Image major/minor changed for ${repo}: ${oldTag} -> ${newTag}` };
+            }
+            if (a.patch === null || b.patch === null || b.patch <= a.patch) {
+              return { ok: false, category: "Disallowed change", reason: `Image version did not increase for ${repo}: ${oldTag} -> ${newTag}` };
+            }
+            return { ok: true, kind: "patch" };
+          }
+
+          function checkLineDiffFile(path, oldText, newText, lineChecker) {
+            const a = oldText.split(/\r?\n/);
+            const b = newText.split(/\r?\n/);
+            if (a.length !== b.length) {
+              return fail("Disallowed change", `Line count changed in ${path}`);
+            }
+            const changes = [];
+            let diffs = 0;
+            for (let i = 0; i < a.length; i++) {
+              if (a[i] === b[i]) continue;
+              diffs++;
+              const res = lineChecker(i, a[i], b[i], a, b);
+              if (!res.ok) return res;
+              if (res.change) changes.push(res.change);
+            }
+            if (diffs === 0) {
+              return fail("Disallowed change", `No effective change in ${path}`);
+            }
+            return { ok: true, shippable: true, changes };
+          }
+
+          function checkDockerfileBaseLine(path, oldLine, newLine) {
+            const fromRe = /^(FROM\s+(?:--platform=\S+\s+)?)([^\s]+)(\s+AS\s+\S+)?$/;
+            const ma = oldLine.match(fromRe);
+            const mb = newLine.match(fromRe);
+            if (ma && mb && ma[1] === mb[1] && (ma[3] || "") === (mb[3] || "")) {
+              const ia = parseImageRef(ma[2]);
+              const ib = parseImageRef(mb[2]);
+              if (!ia || !ib || ia.repo !== ib.repo) {
+                return fail("Disallowed change", `Image repository or digest missing/changed in ${path}`);
+              }
+              if (ia.repo === "docker") {
+                return fail("Docker engine", `Docker engine image updated in ${path}`);
+              }
+              if (SERVICE_IMAGES.has(ia.repo)) {
+                return fail("Service", `Service image ${ia.repo} updated in ${path}`);
+              }
+              if (!ALLOWED_BASE_IMAGES.has(ia.repo)) {
+                return fail("Disallowed change", `Non-allowlisted base image ${ia.repo} in ${path}`);
+              }
+              const tagRes = checkImageTagUpgrade(ia.repo, ia.tag, ib.tag);
+              if (!tagRes.ok) return fail(tagRes.category, tagRes.reason);
+              if (ia.tag === ib.tag && ia.digest === ib.digest) {
+                return fail("Disallowed change", `No digest change for ${ia.repo} in ${path}`);
+              }
+              return {
+                ok: true,
+                change: {
+                  ecosystem: "docker",
+                  name: ia.repo,
+                  oldVer: ia.tag || ia.digest.slice(0, 19),
+                  newVer: ib.tag || ib.digest.slice(0, 19),
+                  kind: tagRes.kind === "digest" ? "docker-digest" : "base-image",
+                },
+              };
+            }
+            // Allow matching version comment line like "# golang:1.26.12. ..." or "# node:22.23.5-bookworm-slim..."
+            const cRe = /^#\s+([a-z0-9./-]+):([a-z0-9._-]*[a-z0-9])(.*)$/;
+            const ca = oldLine.match(cRe);
+            const cb = newLine.match(cRe);
+            if (ca && cb && ca[1] === cb[1] && ca[3] === cb[3] && ALLOWED_BASE_IMAGES.has(ca[1])) {
+              const tagRes = checkImageTagUpgrade(ca[1], ca[2], cb[2]);
+              if (tagRes.ok) return { ok: true };
+              return fail(tagRes.category, tagRes.reason);
+            }
+            return null;
+          }
+
+          function checkSandboxDockerfile(oldText, newText) {
+            const seenTools = new Set();
+            const shaStages = new Set();
+            const res = checkLineDiffFile("sandbox.Dockerfile", oldText, newText, (i, oldLine, newLine, a) => {
+              const base = checkDockerfileBaseLine("sandbox.Dockerfile", oldLine, newLine);
+              if (base) return base;
+              const argRe = /^ARG\s+(GH_VERSION|SWIFTLINT_VERSION|PLAYWRIGHT_VERSION)=([0-9.]+)$/;
+              const ma = oldLine.match(argRe);
+              const mb = newLine.match(argRe);
+              if (ma && mb && ma[1] === mb[1]) {
+                const bump = classifyBump(ma[2], mb[2]);
+                if (bump === "major") {
+                  return fail("Major version", `Major version ${ma[1]} ${ma[2]} -> ${mb[2]}`);
+                }
+                if (bump !== "minor" && bump !== "patch") {
+                  return fail("Disallowed change", `Version did not increase for ${ma[1]}: ${ma[2]} -> ${mb[2]}`);
+                }
+                seenTools.add(ma[1]);
+                const map = {
+                  GH_VERSION: { ecosystem: "go", name: "github.com/cli/cli/v2", label: "GitHub CLI" },
+                  SWIFTLINT_VERSION: { ecosystem: "github-releases", name: "realm/SwiftLint", label: "SwiftLint" },
+                  PLAYWRIGHT_VERSION: { ecosystem: "npm", name: "playwright-core", label: "playwright-core" },
+                }[ma[1]];
+                return {
+                  ok: true,
+                  change: { ecosystem: map.ecosystem, name: map.name, label: map.label, oldVer: ma[2], newVer: mb[2], kind: "tool" },
+                };
+              }
+              const shaRe = /^(\s+(?:arm64|amd64)\)\s+SHA=)([0-9a-f]{64})(\s+;;\s+\\)$/;
+              const sa = oldLine.match(shaRe);
+              const sb = newLine.match(shaRe);
+              if (sa && sb && sa[1] === sb[1] && sa[3] === sb[3] && sa[2] !== sb[2]) {
+                const context = a.slice(Math.max(0, i - 12), i).join("\n");
+                if (context.includes("GH_VERSION=")) {
+                  shaStages.add("GH_VERSION");
+                  return { ok: true };
+                }
+                if (context.includes("SWIFTLINT_VERSION=")) {
+                  shaStages.add("SWIFTLINT_VERSION");
+                  return { ok: true };
+                }
+              }
+              return fail("Disallowed change", `Modified non-version line ${i + 1} in sandbox.Dockerfile`);
+            });
+            if (!res.ok) return res;
+            for (const tool of shaStages) {
+              if (!seenTools.has(tool)) {
+                return fail("Disallowed change", `Checksum changed without version bump for ${tool} in sandbox.Dockerfile`);
+              }
+            }
+            return res;
+          }
+
+          function checkComposeYml(oldText, newText) {
+            return checkLineDiffFile("compose.yml", oldText, newText, (i, oldLine, newLine) => {
+              const imgRe = /^(\s*image:\s*)([^\s#]+)(\s*)$/;
+              const ma = oldLine.match(imgRe);
+              const mb = newLine.match(imgRe);
+              if (ma && mb && ma[1] === mb[1]) {
+                const ia = parseImageRef(ma[2]);
+                const ib = parseImageRef(mb[2]);
+                if (!ia || !ib || ia.repo !== ib.repo) {
+                  return fail("Disallowed change", `Image changed unexpectedly in compose.yml line ${i + 1}`);
+                }
+                if (SERVICE_IMAGES.has(ia.repo)) {
+                  return fail("Service", `Service ${ia.repo} updated in compose.yml`);
+                }
+                if (!ALLOWED_BASE_IMAGES.has(ia.repo)) {
+                  return fail("Disallowed change", `Non-allowlisted image ${ia.repo} in compose.yml`);
+                }
+                return {
+                  ok: true,
+                  change: { ecosystem: "docker", name: ia.repo, oldVer: ia.digest.slice(0, 19), newVer: ib.digest.slice(0, 19), kind: "docker-digest" },
+                };
+              }
+              const cRe = /^(\s*#\s+)([a-z0-9./-]+):([a-z0-9._-]*[a-z0-9])(.*)$/;
+              const ca = oldLine.match(cRe);
+              const cb = newLine.match(cRe);
+              if (ca && cb && ca[1] === cb[1] && ca[2] === cb[2] && ca[4] === cb[4]) {
+                if (SERVICE_IMAGES.has(ca[2])) {
+                  return fail("Service", `Service ${ca[2]} updated in compose.yml`);
+                }
+                if (ALLOWED_BASE_IMAGES.has(ca[2])) {
+                  const tagRes = checkImageTagUpgrade(ca[2], ca[3], cb[3]);
+                  if (tagRes.ok) return { ok: true };
+                  return fail(tagRes.category, tagRes.reason);
+                }
+              }
+              return fail("Disallowed change", `Modified non-version line ${i + 1} in compose.yml`);
+            });
+          }
+
+          function checkPinnedScriptImage(path, varName, allowedRepo, oldText, newText) {
+            return checkLineDiffFile(path, oldText, newText, (i, oldLine, newLine) => {
+              const vRe = new RegExp(`^(${varName}=)([^\\s#]+)$`);
+              const ma = oldLine.match(vRe);
+              const mb = newLine.match(vRe);
+              if (ma && mb) {
+                const ia = parseImageRef(ma[2]);
+                const ib = parseImageRef(mb[2]);
+                if (!ia || !ib || ia.repo !== allowedRepo || ib.repo !== allowedRepo) {
+                  return fail("Disallowed change", `Unexpected image in ${path} line ${i + 1}`);
+                }
+                return {
+                  ok: true,
+                  change: { ecosystem: "docker", name: allowedRepo, oldVer: ia.digest.slice(0, 19), newVer: ib.digest.slice(0, 19), kind: "docker-digest" },
+                };
+              }
+              const cRe = new RegExp(`^(#.*\\b)${allowedRepo}:([a-z0-9._-]*[a-z0-9])(.*)$`);
+              const ca = oldLine.match(cRe);
+              const cb = newLine.match(cRe);
+              if (ca && cb && ca[1] === cb[1] && ca[3] === cb[3]) {
+                const tagRes = checkImageTagUpgrade(allowedRepo, ca[2], cb[2]);
+                if (tagRes.ok) return { ok: true };
+                return fail(tagRes.category, tagRes.reason);
+              }
+              return fail("Disallowed change", `Modified non-version line ${i + 1} in ${path}`);
+            });
+          }
+
+          function checkSandboxMakefile(oldText, newText) {
+            const res = checkLineDiffFile("sandbox/Makefile", oldText, newText, (i, oldLine, newLine) => {
+              const imgRe = /^(IMAGE|MESH_IMAGE|NODE_IMAGE)\s*:=\s*(golang|node):([a-z0-9._-]+)$/;
+              const ma = oldLine.match(imgRe);
+              const mb = newLine.match(imgRe);
+              if (ma && mb && ma[1] === mb[1] && ma[2] === mb[2]) {
+                const tagRes = checkImageTagUpgrade(ma[2], ma[3], mb[3]);
+                if (!tagRes.ok) return fail(tagRes.category, tagRes.reason);
+                return {
+                  ok: true,
+                  change: { ecosystem: "docker", name: ma[2], oldVer: ma[3], newVer: mb[3], kind: "base-image" },
+                };
+              }
+              const pwRe = /^(PLAYWRIGHT\s*:=\s*)([0-9.]+)$/;
+              const pa = oldLine.match(pwRe);
+              const pb = newLine.match(pwRe);
+              if (pa && pb) {
+                const bump = classifyBump(pa[2], pb[2]);
+                if (bump === "major") return fail("Major version", `Major version playwright ${pa[2]} -> ${pb[2]}`);
+                if (bump !== "minor" && bump !== "patch") return fail("Disallowed change", `Invalid playwright version: ${pa[2]} -> ${pb[2]}`);
+                return {
+                  ok: true,
+                  change: { ecosystem: "npm", name: "playwright", oldVer: pa[2], newVer: pb[2], kind: "tool" },
+                };
+              }
+              const toolRe = /^(STATICCHECK|GOVULNCHECK)(\s*:=\s*)(honnef\.co\/go\/tools\/cmd\/staticcheck|golang\.org\/x\/vuln\/cmd\/govulncheck)@v([0-9.]+)$/;
+              const ta = oldLine.match(toolRe);
+              const tb = newLine.match(toolRe);
+              if (ta && tb && ta[1] === tb[1] && ta[3] === tb[3]) {
+                const bump = classifyBump(ta[4], tb[4]);
+                if (bump === "major") return fail("Major version", `Major version ${ta[1]} ${ta[4]} -> ${tb[4]}`);
+                if (bump !== "minor" && bump !== "patch") return fail("Disallowed change", `Invalid ${ta[1]} version: ${ta[4]} -> ${tb[4]}`);
+                const modName = ta[1] === "STATICCHECK" ? "honnef.co/go/tools" : "golang.org/x/vuln";
+                return {
+                  ok: true,
+                  change: { ecosystem: "go", name: modName, oldVer: ta[4], newVer: tb[4], kind: "lint-tool" },
+                };
+              }
+              return fail("Disallowed change", `Modified non-version line ${i + 1} in sandbox/Makefile`);
+            });
+            if (res.ok) {
+              // sandbox/Makefile changes do not enter the release image by themselves.
+              res.shippable = false;
+            }
+            return res;
+          }
+
+          function checkFile(repo, baseSha, headSha, entry, mode) {
+            const p = entry.path;
+            if (isDocOnly(p)) {
+              if (mode === "release") {
+                return { ok: true, shippable: false, changes: [] };
+              }
+              return fail("Product code", `Documentation changed in dependency PR: ${p}`, false);
+            }
+            if (isTestOnly(p)) {
+              return fail("Test script", `Modified test file: ${p}`, false);
+            }
+            if (p.endsWith(".npmrc") || p.includes("/.npmrc")) {
+              return fail("Disallowed change", `Disallowed file: ${p}`, true);
+            }
+            if (p.startsWith(".github/workflows/") || p === ".github/dependabot.yml") {
+              return fail("Workflow", `Workflow file changed: ${p}`, false);
+            }
+            if (p.startsWith("opensandbox/")) {
+              return fail("Service", `OpenSandbox changed: ${p}`, true);
+            }
+            if (p === "setup.Dockerfile" || p === "scripts/lib-update.sh") {
+              return fail("Docker engine", `Docker engine or setup changed: ${p}`, true);
+            }
+            if (entry.status !== "M" || entry.oldMode !== entry.newMode || !["100644", "100755"].includes(entry.newMode)) {
+              return fail("Product code", `File added/deleted/renamed or mode changed: ${p}`, true);
+            }
+
+            const oldText = gitShow(repo, baseSha, p);
+            const newText = gitShow(repo, headSha, p);
+
+            if (p === "sandbox/go.mod" || p === "sandbox/meshhost/go.mod") {
+              return checkGoMod(p, oldText, newText);
+            }
+            if (p === "sandbox/go.sum" || p === "sandbox/meshhost/go.sum") {
+              return checkGoSum(p, oldText, newText);
+            }
+            if (p === "portal/package.json") {
+              return checkPackageJson(p, oldText, newText);
+            }
+            if (p === "portal/package-lock.json") {
+              const newPkgJson = gitShow(repo, headSha, "portal/package.json");
+              return checkPackageLock(p, oldText, newText, newPkgJson);
+            }
+            if (p === "sandbox.Dockerfile") {
+              return checkSandboxDockerfile(oldText, newText);
+            }
+            if (p === "broker.Dockerfile" || p === "relay.Dockerfile" || p === "adapters/github-issues/Dockerfile") {
+              return checkLineDiffFile(p, oldText, newText, (i, ol, nl) => {
+                const base = checkDockerfileBaseLine(p, ol, nl);
+                return base || fail("Disallowed change", `Modified non-version line ${i + 1} in ${p}`);
+              });
+            }
+            if (p === "artifacts.Dockerfile") {
+              return checkLineDiffFile(p, oldText, newText, (i, ol, nl) => {
+                const base = checkDockerfileBaseLine(p, ol, nl);
+                if (base) return base;
+                if (ol.includes("OPEN_ARTIFACTS_COMMIT=") || nl.includes("OPEN_ARTIFACTS_COMMIT=")) {
+                  return fail("Service", "Service (open-artifacts) updated in artifacts.Dockerfile");
+                }
+                return fail("Disallowed change", `Modified non-version line ${i + 1} in ${p}`);
+              });
+            }
+            if (p === "adapters/multica/Dockerfile") {
+              return checkLineDiffFile(p, oldText, newText, (i, ol, nl) => {
+                const base = checkDockerfileBaseLine(p, ol, nl);
+                if (base) return base;
+                if (ol.includes("MULTICA_CLI_VERSION=") || nl.includes("MULTICA_CLI_VERSION=") || /\bSHA=[0-9a-f]{64}\b/.test(ol)) {
+                  return fail("Service", "Service (multica-cli) updated in adapters/multica/Dockerfile");
+                }
+                return fail("Disallowed change", `Modified non-version line ${i + 1} in ${p}`);
+              });
+            }
+            if (p === "compose.yml") {
+              return checkComposeYml(oldText, newText);
+            }
+            if (p === "scripts/lib.sh") {
+              return checkPinnedScriptImage(p, "helper_image", "alpine", oldText, newText);
+            }
+            if (p === "scripts/build-execd.sh") {
+              return checkPinnedScriptImage(p, "git_image", "alpine", oldText, newText);
+            }
+            if (p === "macos/install-host-agent.sh") {
+              return checkPinnedScriptImage(p, "GO_IMAGE", "golang", oldText, newText);
+            }
+            if (p === "sandbox/Makefile") {
+              return checkSandboxMakefile(oldText, newText);
+            }
+            return fail("Product code", `Modified non-allowlisted file: ${p}`, true);
+          }
+
+          function listDiffEntries(repo, baseSha, headSha) {
+            const raw = git(repo, ["diff", "--raw", "-z", "--no-renames", baseSha, headSha]);
+            if (!raw) return [];
+            const parts = raw.split("\0");
+            const entries = [];
+            for (let i = 0; i + 1 < parts.length; i += 2) {
+              const meta = parts[i];
+              const path = parts[i + 1];
+              if (!meta || !path) continue;
+              const m = meta.match(/^:(\d{6})\s+(\d{6})\s+[0-9a-f]+\s+[0-9a-f]+\s+([A-Z])/);
+              if (!m) continue;
+              entries.push({ oldMode: m[1], newMode: m[2], status: m[3], path });
+            }
+            return entries;
+          }
+
+          async function defaultAdvisoryLookup(ecosystem, pkgName, version) {
+            const ecoMap = { npm: "npm", go: "go" };
+            const eco = ecoMap[ecosystem];
+            if (!eco) return [];
+            const url = `https://api.github.com/advisories?type=reviewed&ecosystem=${encodeURIComponent(eco)}&affects=${encodeURIComponent(`${pkgName}@${version}`)}&per_page=20`;
+            const headers = {
+              Accept: "application/vnd.github+json",
+              "User-Agent": "groundcrew-gate",
+            };
+            if (process.env.GH_TOKEN) headers.Authorization = `Bearer ${process.env.GH_TOKEN}`;
+            const res = await fetch(url, { headers });
+            if (!res.ok) return [];
+            const items = await res.json();
+            if (!Array.isArray(items)) return [];
+            return items
+              .filter((a) => a && a.type === "reviewed" && !a.withdrawn_at && a.ghsa_id)
+              .map((a) => a.ghsa_id);
+          }
+
+          async function checkSecurityFixes(changes, lookup) {
+            const seen = new Set();
+            const fixed = [];
+            for (const c of changes) {
+              if (c.ecosystem !== "npm" && c.ecosystem !== "go") continue;
+              const key = `${c.ecosystem}:${c.name}:${c.oldVer}:${c.newVer}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              const oldAdv = await lookup(c.ecosystem, c.name, c.oldVer);
+              if (oldAdv.length === 0) continue;
+              const newAdv = new Set(await lookup(c.ecosystem, c.name, c.newVer));
+              const resolved = oldAdv.filter((id) => !newAdv.has(id));
+              if (resolved.length > 0) {
+                fixed.push({ ...c, advisories: resolved });
+              }
+            }
+            return fixed;
+          }
+
+          function buildSummary(changes) {
+            const labels = [];
+            const seen = new Set();
+            let goLibs = 0;
+            let npmLibs = 0;
+            for (const c of changes) {
+              if (c.kind === "go-lib") {
+                goLibs++;
+                continue;
+              }
+              if (c.kind === "npm-lib") {
+                npmLibs++;
+                continue;
+              }
+              if (c.kind === "npm-indirect") continue;
+              const name = c.label || c.name;
+              if (!seen.has(name)) {
+                seen.add(name);
+                labels.push(name);
+              }
+            }
+            if (goLibs > 0) labels.push(`${goLibs} Go ${goLibs === 1 ? "library" : "libraries"}`);
+            if (npmLibs > 0) labels.push(`${npmLibs} npm ${npmLibs === 1 ? "package" : "packages"}`);
+            if (labels.length === 0) return "Updates dependencies.";
+            if (labels.length === 1) return `Updates ${labels[0]}.`;
+            return `Updates ${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}.`;
+          }
+
+          export async function evaluateDiff(repo, baseSha, headSha, options = {}) {
+            const checkAdv = options.checkAdvisories !== false;
+            const lookup = options.advisoryLookup || defaultAdvisoryLookup;
+            if (!SHA_RE.test(baseSha || "")) {
+              return {
+                allow_auto: false,
+                shippable: true,
+                security: false,
+                category: "No baseline",
+                reason: "No verified signed baseline commit.",
+                summary: "",
+                changes: [],
+                dockerDigestOnly: false,
+              };
+            }
+            if (!SHA_RE.test(headSha || "")) {
+              return {
+                allow_auto: false,
+                shippable: true,
+                security: false,
+                category: "Invalid commit",
+                reason: "Target commit SHA is invalid.",
+                summary: "",
+                changes: [],
+                dockerDigestOnly: false,
+              };
+            }
+            if (!gitTry(repo, ["merge-base", "--is-ancestor", baseSha, headSha])) {
+              return {
+                allow_auto: false,
+                shippable: true,
+                security: false,
+                category: "Not descendant",
+                reason: "Target commit is not a descendant of the verified baseline commit.",
+                summary: "",
+                changes: [],
+                dockerDigestOnly: false,
+              };
+            }
+            const entries = listDiffEntries(repo, baseSha, headSha);
+            if (entries.length === 0) {
+              return {
+                allow_auto: false,
+                shippable: false,
+                security: false,
+                category: "No changes",
+                reason: "No changes since baseline.",
+                summary: "",
+                changes: [],
+                dockerDigestOnly: false,
+              };
+            }
+            const changedSet = new Set(entries.map((e) => e.path));
+            let allowAuto = true;
+            let shippable = false;
+            let firstFailure = null;
+            const changes = [];
+            const mode = options.mode || "release";
+            for (const entry of entries) {
+              let res;
+              if (entry.path === "sandbox/go.sum" && !changedSet.has("sandbox/go.mod")) {
+                res = fail("Disallowed change", "sandbox/go.sum changed without sandbox/go.mod");
+              } else if (entry.path === "sandbox/meshhost/go.sum" && !changedSet.has("sandbox/meshhost/go.mod")) {
+                res = fail("Disallowed change", "sandbox/meshhost/go.sum changed without sandbox/meshhost/go.mod");
+              } else {
+                res = checkFile(repo, baseSha, headSha, entry, mode);
+              }
+              if (res.ok && entry.path === "portal/package-lock.json" && !changedSet.has("portal/package.json") && res.changes.length === 0) {
+                res = fail("Disallowed change", "portal/package-lock.json changed without a version bump");
+              }
+              if (res.shippable) shippable = true;
+              if (!res.ok) {
+                allowAuto = false;
+                if (!firstFailure) firstFailure = res;
+              } else if (res.changes) {
+                changes.push(...res.changes);
+              }
+            }
+            const securityFixes = checkAdv && changes.length > 0 ? await checkSecurityFixes(changes, lookup) : [];
+            const security = securityFixes.length > 0;
+            const dockerDigestOnly = changes.length > 0 && changes.every((c) => c.kind === "docker-digest");
+
+            if (!shippable && allowAuto && mode === "release") {
+              return {
+                allow_auto: false,
+                shippable: false,
+                security,
+                category: "Not shippable",
+                reason: "Only non-shippable documentation or lint tools changed.",
+                summary: "",
+                changes,
+                dockerDigestOnly,
+              };
+            }
+            if (allowAuto && changes.length === 0) {
+              return {
+                allow_auto: false,
+                shippable,
+                security: false,
+                category: "Disallowed change",
+                reason: "No allowlisted dependency version bump found.",
+                summary: "",
+                changes,
+                dockerDigestOnly: false,
+              };
+            }
+            if (!allowAuto) {
+              return {
+                allow_auto: false,
+                shippable,
+                security,
+                category: firstFailure.category,
+                reason: firstFailure.reason,
+                summary: buildSummary(changes),
+                changes,
+                dockerDigestOnly,
+              };
+            }
+            return {
+              allow_auto: true,
+              shippable,
+              security,
+              category: "OK",
+              reason: "All changes are allowlisted dependency updates.",
+              summary: buildSummary(changes),
+              changes,
+              dockerDigestOnly,
+            };
+          }
+
+          export async function evaluateCandidates(repo, candidates, options = {}) {
+            const nowMs = options.nowMs ?? Date.now();
+            const threeDaysMs = 3 * 24 * 60 * 60 * 1000;
+            const waiting = [];
+            const eligible = [];
+            for (const pr of candidates) {
+              const res = await evaluateDiff(repo, pr.base_sha, pr.head_sha, { ...options, mode: "merge" });
+              if (!res.allow_auto) {
+                waiting.push({
+                  number: pr.number,
+                  title: pr.title,
+                  head_sha: pr.head_sha,
+                  category: res.category,
+                  reason: res.reason,
+                });
+                continue;
+              }
+              if (!res.security) {
+                if (pr.stability_pending) continue;
+                if (res.dockerDigestOnly) {
+                  const createdMs = Date.parse(pr.created_at || "");
+                  if (!Number.isFinite(createdMs) || nowMs - createdMs < threeDaysMs) continue;
+                }
+              }
+              eligible.push({
+                number: pr.number,
+                title: pr.title,
+                head_sha: pr.head_sha,
+                base_sha: pr.base_sha,
+                security: res.security,
+                summary: res.summary,
+                created_at: pr.created_at || "",
+              });
+            }
+            eligible.sort((a, b) => {
+              if (a.security !== b.security) return a.security ? -1 : 1;
+              return (a.created_at || "").localeCompare(b.created_at || "") || a.number - b.number;
+            });
+            return { selected: eligible[0] || null, waiting, eligible };
+          }
+
+          function writeOutput(name, value) {
+            const out = process.env.GITHUB_OUTPUT;
+            if (!out) return;
+            const str = String(value ?? "");
+            if (str.includes("\n")) {
+              const delim = `EOF_${Math.random().toString(16).slice(2)}`;
+              fs.appendFileSync(out, `${name}<<${delim}\n${str}\n${delim}\n`);
+            } else {
+              fs.appendFileSync(out, `${name}=${str}\n`);
+            }
+          }
+
+          if (process.argv[1] && process.argv[1].endsWith("gate.mjs")) {
+            const mode = process.env.GATE_MODE || "release";
+            const checkAdvisories = process.env.GATE_CHECK_ADVISORIES !== "false";
+            const repo = process.cwd();
+            if (mode === "merge") {
+              const candidates = JSON.parse(process.env.GATE_CANDIDATES_JSON || "[]");
+              const res = await evaluateCandidates(repo, candidates, { checkAdvisories });
+              writeOutput("allow_auto", res.selected ? "true" : "false");
+              writeOutput("shippable", "false");
+              writeOutput("security", res.selected?.security ? "true" : "false");
+              writeOutput("category", res.selected ? "OK" : res.waiting.length ? res.waiting[0].category : "None");
+              writeOutput("reason", res.selected ? "Eligible PR selected." : "No eligible PR ready.");
+              writeOutput("summary", res.selected?.summary || "");
+              writeOutput("selected_json", JSON.stringify(res.selected || {}));
+              writeOutput("waiting_json", JSON.stringify(res.waiting));
+              console.log(JSON.stringify(res, null, 2));
+            } else {
+              const res = await evaluateDiff(repo, process.env.GATE_BASE_SHA || "", process.env.GATE_HEAD_SHA || "", {
+                mode: "release",
+                checkAdvisories,
+              });
+              writeOutput("allow_auto", res.allow_auto ? "true" : "false");
+              writeOutput("shippable", res.shippable ? "true" : "false");
+              writeOutput("security", res.security ? "true" : "false");
+              writeOutput("category", res.category);
+              writeOutput("reason", res.reason);
+              writeOutput("summary", res.summary);
+              writeOutput("selected_json", "{}");
+              writeOutput("waiting_json", "[]");
+              console.log(JSON.stringify(res, null, 2));
+            }
+          }
+          // END GATE SCRIPT
+          GATE_SCRIPT_EOF
+          node "$RUNNER_TEMP/gate.mjs"
