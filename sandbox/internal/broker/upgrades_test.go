@@ -1,11 +1,20 @@
 package broker
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+func nextJob(t *testing.T, h *Helper) (HelperJob, bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	return h.Next(ctx)
+}
 
 func TestUpdateCatalog(t *testing.T) {
 	good := "groundcrew-programs 1\nprogram claude amd64 2.10.0 100 " + strings.Repeat("a", 64)
@@ -49,14 +58,14 @@ func TestProgramsFollowSuccessfulReleaseOnly(t *testing.T) {
 		}
 	}
 	must(t, h.requestUpdate("all", ""))
-	job, ok := h.Next(noWait())
+	job, ok := nextJob(t, h)
 	if !ok || job.Action != "update" {
 		t.Fatal(job)
 	}
 	must(t, h.Note(HelperNote{HelperJob: job, State: stepRunning}))
 	h = f.again()
 	must(t, h.Note(HelperNote{HelperJob: job, State: stepDone}))
-	job, ok = h.Next(noWait())
+	job, ok = nextJob(t, h)
 	if !ok || job.Action != "programs" {
 		t.Fatal(job)
 	}
@@ -135,7 +144,7 @@ func TestUpdateAccess(t *testing.T) {
 	}
 	// A failed network job does not appear as an update failure.
 	must(t, f.h.AskNetwork(true))
-	job, ok := f.h.Next(noWait())
+	job, ok := nextJob(t, f.h)
 	if !ok || job.Action != helperNetwork {
 		t.Fatalf("network job: %+v %v", job, ok)
 	}
@@ -159,7 +168,7 @@ func TestAutomaticOnlyPrograms(t *testing.T) {
 		t.Fatal("no waiting date")
 	}
 	h.upgrades.Offers["grok"] = offer{Version: "2.0.0"}
-	if j, ok := h.Next(noWait()); !ok || j.Action != "programs" {
+	if j, ok := nextJob(t, h); !ok || j.Action != "programs" {
 		t.Fatal(j)
 	}
 }
