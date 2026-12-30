@@ -781,6 +781,8 @@ func serve(ctx context.Context, args []string) error {
 		admin.PageRuns.Continues = m.Continues
 		admin.Update = &broker.UpdateService{File: *updateFile, Runs: server.UpdateRuns}
 		admin.Helper = &broker.Helper{File: *helperFile, A: admin, Ctx: ctx}
+		server.Updates = admin.Helper
+		go admin.Helper.RunUpdates(ctx)
 		admin.PageRuns.EndStream, server.OnNoExit = admin.StopRunsOf, admin.PageRuns.NoExit
 		// The sign-in from the page: the official program signs in, in a
 		// sign-in sandbox. A sign-in sandbox of a broker that stopped is

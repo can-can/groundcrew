@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/can-can/groundcrew/sandbox/internal/broker"
@@ -30,7 +31,11 @@ func helperWait(ctx context.Context, args []string, out io.Writer) error {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&job); err != nil {
 		return fmt.Errorf("helper-wait: %w", err)
 	}
-	_, err = fmt.Fprintln(out, job.Action, job.Platform)
+	if job.Platform == "" {
+		_, err = fmt.Fprintln(out, job.Action)
+	} else {
+		_, err = fmt.Fprintln(out, job.Action, job.Platform)
+	}
 	return err
 }
 
@@ -41,7 +46,9 @@ func helperNote(ctx context.Context, args []string, in io.Reader) error {
 	if err != nil {
 		return err
 	}
-	return resp.Body.Close()
+	defer resp.Body.Close()
+	_, err = io.Copy(os.Stdout, io.LimitReader(resp.Body, 128))
+	return err
 }
 
 // askHelper sends GET /api/helper, or POST with a note. The answer has a good status.
@@ -54,8 +61,8 @@ func askHelper(ctx context.Context, name string, args []string, note io.Reader) 
 		method = http.MethodPost
 	}
 	_ = fs.Parse(args)
-	// The broker answers in 25 s, also when it has no job.
-	resp, err := localDo(ctx, *sock, *base, method, "/api/helper", note, 40*time.Second)
+	// The broker answers in 25 s, also when it has no job, and up to 2 min for a candidate check.
+	resp, err := localDo(ctx, *sock, *base, method, "/api/helper", note, 3*time.Minute)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}

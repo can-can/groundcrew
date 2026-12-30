@@ -271,15 +271,16 @@ type AdminState struct {
 	AudioOn   bool              `json:"audio_on"`
 	// ConnectorsOn: the portal has the page Tools (the broker has the
 	// admin token of the connector).
-	ConnectorsOn bool        `json:"connectors_on"`
-	AudioLimit   AudioUsage  `json:"audio_limit"`
-	Audio        []AudioView `json:"audio"`
-	TestAccounts []string    `json:"test_accounts"`
-	Mobbin       MobbinView  `json:"mobbin"`
-	Limits       *LimitView  `json:"limits,omitempty"`
-	CleanUp      bool        `json:"clean_up"`
-	Update       *UpdateNote `json:"update,omitempty"` // the last update of Groundcrew
-	Log          []LogLine   `json:"log"`
+	ConnectorsOn bool         `json:"connectors_on"`
+	AudioLimit   AudioUsage   `json:"audio_limit"`
+	Audio        []AudioView  `json:"audio"`
+	TestAccounts []string     `json:"test_accounts"`
+	Mobbin       MobbinView   `json:"mobbin"`
+	Limits       *LimitView   `json:"limits,omitempty"`
+	CleanUp      bool         `json:"clean_up"`
+	Upgrades     *upgradeView `json:"upgrades,omitempty"`
+	Update       *UpdateNote  `json:"update,omitempty"` // the last update of Groundcrew
+	Log          []LogLine    `json:"log"`
 }
 
 const (
@@ -842,6 +843,9 @@ func (a *Admin) State() AdminState {
 	st.Doctor = ReadDoctorStatus(a.BackupStatusFile, st.Now)
 	if a.Update != nil {
 		st.Update = a.Update.View().Note
+	}
+	if a.Helper != nil {
+		st.Upgrades = a.Helper.viewUpdates()
 	}
 
 	sbRuns := a.runViews()

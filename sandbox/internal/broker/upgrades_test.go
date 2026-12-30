@@ -1,0 +1,103 @@
+package broker
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestUpdateCatalog(t *testing.T) {
+	good := "groundcrew-programs 1\nprogram claude amd64 2.10.0 100 " + strings.Repeat("a", 64)
+	if !higherPin("2.10.0", "2.9.0") || higherPin("2.9.0", "2.10.0") || higherPin("2.1/evil", "1.0.0") {
+		t.Fatal("version comparison")
+	}
+	if v, err := parsePins(good, "amd64"); err != "" || v["claude"].Version != "2.10.0" {
+		t.Fatal(v, err)
+	}
+	for _, bad := range []string{strings.Replace(good, "programs 1", "programs 2", 1), good + " https://bad.example", strings.Replace(good, "2.10.0", "2.10/0", 1)} {
+		if _, err := parsePins(bad, "amd64"); err == "" {
+			t.Fatal("accepted invalid list")
+		}
+	}
+}
+func TestProgramAnswers(t *testing.T) {
+	for _, tt := range []struct {
+		p, line string
+		want    bool
+	}{
+		{"claude", `{"type":"assistant"}`, true}, {"claude", `{"type":"result","is_error":true}`, false},
+		{"codex", `{"type":"turn.completed"}`, true}, {"codex", `{"method":"turn/completed","params":{"turn":{"status":"failed"}}}`, false},
+		{"claude", `{"type":"system"}`, false}} {
+		if modelAnswer(tt.p, []byte(tt.line)) != tt.want {
+			t.Fatal(tt.line)
+		}
+	}
+}
+
+func TestProgramsFollowSuccessfulReleaseOnly(t *testing.T) {
+	f := newHelperFix(t)
+	f.a.Version = "1.0.0"
+	f.a.Commands = NewCommands("groundcrew", f.a.Version)
+	h := f.h
+	f.there(h)
+	h.inventory("claude 1.0.0")
+	h.upgrades.Offers = map[string]offer{"groundcrew": {Version: "1.1.0"}, "claude": {Version: "2.0.0"}}
+	for _, a := range []string{"works", "return", "update", "retry"} {
+		if h.requestUpdate(a, "claude") == nil {
+			t.Fatal("owner requested", a)
+		}
+	}
+	must(t, h.requestUpdate("all", ""))
+	job, ok := h.Next(noWait())
+	if !ok || job.Action != "update" {
+		t.Fatal(job)
+	}
+	must(t, h.Note(HelperNote{HelperJob: job, State: stepRunning}))
+	h = f.again()
+	must(t, h.Note(HelperNote{HelperJob: job, State: stepDone}))
+	job, ok = h.Next(noWait())
+	if !ok || job.Action != "programs" {
+		t.Fatal(job)
+	}
+	must(t, h.Note(HelperNote{HelperJob: job, State: stepDone, Text: "claude 2.0.0", Output: "claude local"}))
+	if h.viewUpdates().Programs["claude"].State != "New" {
+		t.Fatal("no trial")
+	}
+}
+func TestProgramTrial(t *testing.T) {
+	for _, what := range []string{"cancel", "success", "failure", "restored", "old", "quota"} {
+		t.Run(what, func(t *testing.T) {
+			h := &Helper{A: &Admin{}}
+			h.load()
+			h.upgrades.Programs["claude"] = programStatus{State: "New", Version: "2.0.0"}
+			s := &Server{Updates: h}
+			run := Run{Program: "claude", Command: "claude --output-format stream-json", currentProgram: what != "old"}
+			w := s.newRunWatch(run, 0)
+			w.restored = what == "restored"
+			w.beginTrial()
+			if what == "quota" {
+				w.usage.quotaHit = true
+			}
+			second := s.newRunWatch(run, 0)
+			if what == "success" {
+				second.beginTrial()
+			}
+			code := 1
+			w.endTrial(&code, what == "cancel")
+			want := ""
+			switch what {
+			case "success":
+				if h.upgrades.Programs["claude"].Pending != "" {
+					t.Fatal("did not wait")
+				}
+				second.answerLine([]byte(`{"type":"assistant"}`))
+				second.endTrial(&code, false)
+				want = "works"
+			case "failure":
+				want = "return"
+			}
+			if got := h.upgrades.Programs["claude"].Pending; got != want {
+				t.Fatal(got, want)
+			}
+		})
+	}
+}

@@ -84,6 +84,8 @@ type Helper struct {
 	Ctx  context.Context  // the end of the broker (nil: never)
 	Now  func() time.Time // nil: time.Now
 
+	upgrades upgradeState
+	trials   map[string]*trialCount
 	waitTime time.Duration // 0: helperWait; for tests
 
 	mu      sync.Mutex
@@ -119,6 +121,7 @@ func (h *Helper) load() {
 	if h.loaded {
 		return
 	}
+	h.loadUpdates()
 	h.loaded, h.started, h.news = true, h.now(), make(chan struct{})
 	if h.File == "" {
 		return
@@ -191,7 +194,7 @@ func (h *Helper) Work(platform string) *AdapterWork {
 	h.load()
 	j, active := h.job, h.active()
 	h.mu.Unlock()
-	if j.Action == helperNetwork || j.Platform != platform || j.State == "" {
+	if j.Action != helperAdd && j.Action != helperRemove || j.Platform != platform || j.State == "" {
 		return nil
 	}
 	w := &AdapterWork{Action: j.Action, State: stepRunning, Text: j.Text, Done: j.Done, Total: j.Total}
@@ -342,8 +345,11 @@ func (h *Helper) Ask(action, platform string) error {
 // runsText tells why the runs of the platform stop the job ("": they do not). An adapter
 // must not go while a run needs it.
 func (h *Helper) runsText(j HelperJob) string {
+	if j.Action != helperRemove {
+		return ""
+	}
 	n := h.A.PlatformRuns(j.Platform)
-	if j.Action != helperRemove || n == 0 {
+	if n == 0 {
 		return ""
 	}
 	runs := "runs"
@@ -356,6 +362,9 @@ func (h *Helper) runsText(j HelperJob) string {
 func (h *Helper) busyText(j HelperJob) string {
 	if j.Action == helperNetwork {
 		return "The setup helper changes the network setting of the portal now."
+	}
+	if j.Action != helperAdd && j.Action != helperRemove {
+		return "The setup helper is updating Groundcrew."
 	}
 	verb := map[string]string{helperAdd: "adds", helperRemove: "removes"}[j.Action]
 	return "The setup helper " + verb + " the adapter of " + cmp.Or(h.A.Platforms.titles()[j.Platform], j.Platform) + " now."
@@ -379,6 +388,7 @@ func (h *Helper) Next(ctx context.Context) (HelperJob, bool) {
 		h.keep(HelperNote{HelperJob: h.job.HelperJob, State: stepFailed, Text: helperStopped})
 	}
 	for {
+		h.scheduleUpdate()
 		if h.job.State == helperAsked && ctx.Err() == nil {
 			cause := h.runsText(h.job.HelperJob)
 			if h.silent() {
@@ -417,12 +427,20 @@ func (h *Helper) Note(n HelperNote) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.load()
+	if n.Action == "inventory" && n.State == stepDone {
+		h.inventory(n.Text)
+		h.saveUpdates()
+		return nil
+	}
 	if h.job.HelperJob != n.HelperJob || h.job.State != helperAsked && h.job.State != stepRunning {
 		return errBusy("This is not the job of the setup helper.")
 	}
 	h.seen = h.now()
 	switch n.State {
 	case stepDone:
+		if n.Action != helperAdd && n.Action != helperRemove && n.Action != helperNetwork {
+			return h.completed(n)
+		}
 		return h.set(HelperNote{})
 	case helperWaiting:
 		n.State = helperAsked
@@ -470,6 +488,13 @@ func (h *Helper) Forget(platform string) {
 }
 
 func (h *Helper) routes(mux *http.ServeMux, auth func(http.HandlerFunc) http.HandlerFunc) {
+	mux.HandleFunc("POST /api/updates/{action}", auth(func(w http.ResponseWriter, r *http.Request) {
+		if err := h.requestUpdate(r.PathValue("action"), r.URL.Query().Get("program")); err != nil {
+			apiFail(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
 	for method, action := range map[string]string{"POST": helperAdd, "DELETE": helperRemove} {
 		mux.HandleFunc(method+" /api/platforms/{platform}/adapter", auth(func(w http.ResponseWriter, r *http.Request) {
 			err := h.Ask(action, r.PathValue("platform"))
@@ -495,6 +520,23 @@ func (h *Helper) routes(mux *http.ServeMux, auth func(http.HandlerFunc) http.Han
 		var in HelperNote
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in) != nil {
 			adminFail(w, http.StatusBadRequest, "bad request body")
+			return
+		}
+		if in.Action == "probe" || in.Action == "startup" {
+			h.mu.Lock()
+			h.load()
+			allowed := h.active() && h.job.State == stepRunning && (h.job.Action == "programs" || h.job.Action == "retry" || in.Action == "startup" && (h.job.Action == "return" || h.job.Action == "update"))
+			h.mu.Unlock()
+			if !allowed {
+				adminFail(w, http.StatusConflict, "No update runs.")
+				return
+			}
+			result := h.A.M.checkCandidate(r.Context(), in.Platform, in.Action == "startup")
+			if in.Action == "startup" && result != "started" {
+				adminFail(w, http.StatusConflict, "The program did not start.")
+				return
+			}
+			_, _ = w.Write([]byte(result))
 			return
 		}
 		if err := h.Note(in); err != nil {
