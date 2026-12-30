@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -28,14 +29,35 @@ func echoServer(t *testing.T, prefix string) string {
 	return ln.Addr().String()
 }
 
+var (
+	usedAddrMu sync.Mutex
+	usedAddr   = map[string]bool{}
+)
+
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	usedAddrMu.Lock()
+	defer usedAddrMu.Unlock()
+	var hold []net.Listener
+	defer func() {
+		for _, ln := range hold {
+			_ = ln.Close()
+		}
+	}()
+	for range 64 {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hold = append(hold, ln)
+		addr := ln.Addr().String()
+		if !usedAddr[addr] {
+			usedAddr[addr] = true
+			return addr
+		}
 	}
-	defer ln.Close()
-	return ln.Addr().String()
+	t.Fatal("no unused loopback port")
+	return ""
 }
 
 func ask(t *testing.T, addr string) string {

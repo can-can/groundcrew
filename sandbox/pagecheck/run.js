@@ -463,6 +463,12 @@ function api(u, body, origin, method) {
     if (p === "/api/updates/manual") w.upgrades.automatic = false;
     else if (p === "/api/updates/automatic") w.upgrades.automatic = true;
     else if (p === "/api/updates/all") w.upgrades.busy = "Getting Groundcrew";
+    else if (p === "/api/updates/check") {
+      w.upgrades.checked = w.now || now;
+      if (w.checkClearsError) delete w.upgrades.error;
+      if (w.checkStarted) w.checkStarted();
+      return { status: 202, wait: w.checkHold };
+    }
     else return fail(400,"Unexpected action");
     return {};
   }
@@ -508,6 +514,7 @@ const srv = http.createServer((q, r) => {
       else world.gets.push(u.pathname + u.search);
       const a = api(u, body, "http://" + q.headers.host, q.method);
       if (u.pathname === "/api/state") await world.hold; // a slow answer with the state of now
+      if (a.wait) await a.wait;
       if (a.film) return sendFilm(q, r, a.film);
       if (!a.body) { r.statusCode = a.status || 204; return r.end(); }
       r.statusCode = a.status || 200;
@@ -661,7 +668,10 @@ async function sample() {
   // -- Setup --
   // cutBoxes gives the elements that are cut or that scroll sideways. The output lines, the command boxes, the parts of Settings,
   // the picture of the apron and the bars can.
-  const cutBoxes = p => p.evaluate(() => [...document.querySelectorAll("#page *")].filter(e => !e.closest("dialog:not([open]), .runlog, .cmd, .heard, .log, .settings > nav, .apron, .track") && !["OPTION", "TEXTAREA"].includes(e.tagName) && getComputedStyle(e).display !== "inline" && (e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > innerWidth)).map(e => e.tagName + "." + e.className));
+  const cutBoxes = p => p.evaluate(async () => {
+    await Promise.all([...document.querySelectorAll("dialog.drawer[open]")].flatMap(d => d.getAnimations().map(a => a.finished.catch(() => {}))));
+    return [...document.querySelectorAll("#page *")].filter(e => !e.closest("dialog:not([open]), .runlog, .cmd, .heard, .log, .settings > nav, .apron, .track") && !["OPTION", "TEXTAREA"].includes(e.tagName) && getComputedStyle(e).display !== "inline" && (e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > innerWidth)).map(e => e.tagName + "." + e.className);
+  });
   const row = (p, name) => p.locator(".step", { has: p.locator(".name", { hasText: new RegExp("^" + name + "$") }) });
   // The place Settings has the number of the setup steps that wait for the person.
   const setupTab = p => p.locator('nav[aria-label=Pages] a[href="#settings"]:visible');
@@ -2012,20 +2022,44 @@ async function sample() {
     expect(w.calls.includes('/api/settings/hosts {"hosts":["pypi.org","example.org"]}'), name + ": the clean list was sent: " + posts());
     expect(await hosts.locator(".error").count() === 0, name + ": the error goes after a good save");
   });
-  for (const [size,o] of sizes) for (const mode of ["available","offline","returned","new","busy","failed","automatic","done"]) {
+  for (const [size,o] of sizes) for (const mode of ["available","offline","check-error","recheck","returned","new","busy","failed","automatic","done"]) {
     await check("updates-"+mode+"-"+size,"#settings/health",{...o,prep:x=>{
       x.check=checkResult(ago(1),true);
+      if (mode==="recheck") { x.checkClearsError=true; }
       x.upgrades={can:true,automatic:mode==="automatic",checked:ago(1),
         programs:{claude:{version:mode==="new"?"2.1.358":"2.1.354",state:mode==="new"?"New":mode==="returned"?"Returned":"Works",returned:mode==="returned"?"2.1.358":undefined,check:mode==="new"?"local":undefined},codex:{version:"0.179.0",check:mode==="failed"?"usage-failed":undefined},agy:{version:"1.6.1"},grok:{version:"1.0.116"}},
         offers:["done","new","offline"].includes(mode)?{}:{claude:{version:"2.1.358",note:"Improves recovery after a network error."},groundcrew:{version:"0.2.0",fixed:"0.2.0",note:"Updates the sandbox tools."},grok:{version:"1.0.122",wait:"2027-01-02"}},
-        error:mode==="offline"?"Groundcrew cannot look for updates.":undefined,busy:mode==="busy"?"Waits for 1 run":undefined};
+        error:mode==="offline"?"Groundcrew cannot look for updates. Check the internet connection.":mode==="check-error"?"The program list was not found on GitHub (HTTP 404).":undefined,
+        busy:mode==="busy"?"Waits for 1 run":undefined};
     }},async(p,name)=>{
       await p.waitForSelector(".program-updates");
       const t=await p.locator(".program-updates").innerText();
-      const want={available:"Update all",offline:"cannot look",returned:"Try 2.1.358 again",new:"Only a task",busy:"Waits for 1 run",failed:"Failed",automatic:"Automatic",done:"All is up to date"};
+      const want={available:"Update all",offline:"cannot look","check-error":"HTTP 404",recheck:"Last checked Dec 9 at 07:00",returned:"Try 2.1.358 again",new:"Only a task",busy:"Waits for 1 run",failed:"Failed",automatic:"Automatic",done:"All is up to date"};
       expect(t.includes(want[mode]),name+": "+t);
+      if (mode==="check-error") {
+        expect(!t.toLowerCase().includes("internet"),name+": 404 must not blame internet: "+t);
+        expect(t.includes("Update all") && t.includes("2.1.358"),name+": offers kept on check error: "+t);
+        expect(await p.locator("#update-all").isEnabled(),name+": Update all stays clickable on check error");
+      }
       expect(!(await cutBoxes(p)).length,name+": cut boxes "+(await cutBoxes(p)).join(", "));
-      await full(p,"page-"+name);
+      if (mode!=="recheck") await full(p,"page-"+name);
+      if (mode==="recheck") {
+        let release, arrived;
+        const gotReq = new Promise(r => { arrived = r; });
+        w.checkStarted = arrived;
+        w.checkHold = new Promise(r => { release = r; });
+        const btn=p.locator("#update-check");
+        expect(await btn.innerText()==="Check again" && await btn.isEnabled(),name+": Check again ready");
+        await btn.click();
+        await gotReq;
+        expect(await btn.isDisabled(),name+": button disables during check");
+        await p.evaluate(()=>document.getElementById("update-check")?.click());
+        release();
+        await p.waitForSelector("text=Last checked Dec 9 at 08:00, less than 1 min ago");
+        expect(w.calls.filter(c=>c.startsWith("/api/updates/check")).length===1,name+": rapid click sent only 1 check: "+posts());
+        expect(!(await cutBoxes(p)).length,name+": cut boxes after recheck "+(await cutBoxes(p)).join(", "));
+        await full(p,"page-"+name);
+      }
       if (mode==="failed") {
         await p.locator(".program-updates summary").click();
         await p.waitForSelector("text=gave no usage data");

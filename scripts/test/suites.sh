@@ -38,11 +38,19 @@ in_mesh() { docker run --init --rm --name "$label-go" -e GOFLAGS=-buildvcs=false
 
 # part NAME COMMAND...: runs one part of a suite, with its own log.
 part() {
-  local name="$1" code
+  local name="$1" code fails
   shift
   "$@" > "$out/$suite-$name.log" 2>&1
   code=$?
   echo "part $name exit $code: $(tail -n 1 "$out/$suite-$name.log" | cut -c 1-200)"
+  if [ "$code" != 0 ]; then
+    fails="$(grep -E '^FAIL|^--- FAIL|Error:|error:' "$out/$suite-$name.log" | head -n 40)"
+    if [ -n "$fails" ]; then
+      printf '%s\n' "$fails"
+    else
+      tail -n 30 "$out/$suite-$name.log"
+    fi
+  fi
   return "$code"
 }
 # parts waits for the parts that run in the background.

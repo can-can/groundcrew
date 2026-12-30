@@ -127,6 +127,10 @@ that a test can catch belongs in a test, not here.
   fault of the product.
 - A short time limit in a test is wrong on a slow computer. Wait for an event, not
   for a time.
+- Closing a `127.0.0.1:0` listener before picking the next test port lets Linux
+  reuse the same port and causes silent bind conflicts on side servers; track used
+  addresses while holding colliding listeners open, and wait for every
+  file-writing goroutine before `serve` returns.
 
 **Portal**
 

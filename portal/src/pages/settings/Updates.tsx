@@ -1,18 +1,25 @@
 import { post } from "../../api/client.ts";
 import { useBroker } from "../../api/queries.ts";
 import type { Settings, Upgrades } from "../../api/types.ts";
-import { act } from "../../lib/actions.ts";
-import { ago, clock, day, programLabel } from "../../lib/format.ts";
+import { act, useError } from "../../lib/actions.ts";
+import { ago, clock, day, noTime, programLabel } from "../../lib/format.ts";
 import { ActButton, ErrorLine } from "../../ui/actions.tsx";
 import { Fault, OutLink, Section, ShortRow, Tag } from "../../ui/basics.tsx";
 
 export function Updates({ data: u, check }: { data: Upgrades; check?: Settings["program_check"] }) {
   const { version, now, update } = useBroker();
+  const autoError = useError("automatic");
+  const checkError = useError("update-check");
   const offers = u.offers ?? {};
   const gc = offers.groundcrew;
   const ready = Object.entries(offers).filter(
     ([p, v]) => p !== "groundcrew" && !v.wait && v.version !== u.programs[p]?.returned,
   ).length;
+  const checkedText = u.checking
+    ? "Checking for updates"
+    : !noTime(u.checked)
+      ? `Last checked ${day(u.checked)} at ${clock(u.checked)}, ${ago(u.checked, now)}`
+      : "Not checked yet";
   const button = (action: string, text: string) => {
     const id = `update-${action.replace(/\W/g, "-")}`;
     return (
@@ -25,28 +32,38 @@ export function Updates({ data: u, check }: { data: Upgrades; check?: Settings["
     );
   };
   return (
-    <div className="program-updates">
+    <div className="program-updates stack">
       <Section
         title="Agent programs"
         className="short"
-        sub={u.checked ? `Last checked ${ago(u.checked, now)}` : "Checks daily"}
+        sub={checkedText}
         end={
-          u.can && (
-            <label>
-              <input
-                type="checkbox"
-                checked={u.automatic}
-                disabled={!!u.busy}
-                onChange={() =>
-                  void act("automatic", () => post(`api/updates/${u.automatic ? "manual" : "automatic"}`))
-                }
-              />{" "}
-              Automatic
-            </label>
-          )
+          <div className="updates-controls">
+            {u.can && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={u.automatic}
+                  disabled={!!u.busy}
+                  onChange={() =>
+                    void act("automatic", () => post(`api/updates/${u.automatic ? "manual" : "automatic"}`))
+                  }
+                />{" "}
+                Automatic
+              </label>
+            )}
+            <ActButton
+              id="update-check"
+              disabled={!!u.checking}
+              onClick={() => void act("update-check", () => post("api/updates/check"))}
+            >
+              {u.checking ? "Checking" : "Check again"}
+            </ActButton>
+          </div>
         }
       >
-        <ErrorLine id="automatic" />
+        {autoError && <Fault className="empty error">Not done: {autoError}</Fault>}
+        {checkError && <Fault className="empty error">Not done: {checkError}</Fault>}
         {u.error && <Fault className="empty error">{u.error}</Fault>}
         {u.busy ? (
           <p className="block" role="status">
@@ -59,7 +76,7 @@ export function Updates({ data: u, check }: { data: Upgrades; check?: Settings["
               ready > 0 &&
               button("programs", `Update the ${ready} program${ready === 1 ? "" : "s"}`)}
           </div>
-        ) : !u.error && u.checked && !Object.keys(offers).length ? (
+        ) : !u.error && !noTime(u.checked) && !Object.keys(offers).length ? (
           <p className="block">All is up to date</p>
         ) : null}
         {u.failure && (
