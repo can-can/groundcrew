@@ -138,7 +138,22 @@ interface AudioUse {
 }
 
 /** GET api/state */
+export interface Upgrades {
+  programs: Record<string, { version: string; state?: string; check?: string; returned?: string }>;
+  offers: Record<string, { version: string; note?: string; fixed?: string; wait?: string }> | null;
+  can: boolean;
+  command: string;
+  automatic: boolean;
+  busy?: string;
+  checked?: string;
+  error?: string;
+  failure?: string;
+  log?: string;
+  last_change?: string;
+  by_self?: boolean;
+}
 export interface BrokerState {
+  upgrades?: Upgrades;
   now: string;
   started: string;
   version: string;
