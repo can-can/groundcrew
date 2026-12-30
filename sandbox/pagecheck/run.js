@@ -1758,17 +1758,19 @@ async function sample() {
   // A new read (the one after an action) starts while an older read has no answer yet. The older answer comes last and does not count.
   await check("task-late-answer", "#tasks/3f9a1c22", { prep: x => { x.tasks = [task({ lines: ["l1", "l2"] })]; } }, async (p, name) => {
     await p.waitForSelector("#task-log");
-    let release, first = true;
+    let release, arrived, first = true;
     const held = new Promise(done => { release = done; });
+    const seen = new Promise(done => { arrived = done; });
     w.tasks[0].lines = ["l1", "l2", "l3"];
     await p.route("**/api/tasks/3f9a1c22?after=2", async r => {
-      const response = await r.fetch(), late = first;
+      const late = first;
       first = false;
-      if (late) await held;
+      const response = await r.fetch();
+      if (late) { arrived(); await held; }
       await r.fulfill({ response });
     });
     await p.evaluate(() => { portal.load(); });
-    await p.waitForTimeout(200);
+    await Promise.race([seen, p.waitForTimeout(5000)]);
     expect(!first && await out(p) === "l1\nl2", name + ": the first read waits: " + await out(p));
     await reload(p);
     expect(await out(p) === "l1\nl2\nl3", name + ": the next read has the new line: " + await out(p));
