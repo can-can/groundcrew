@@ -1,52 +1,81 @@
-# The release of a version. A person starts each step by hand (Actions, Release, Run workflow):
+# Automatic and approval-gated release workflow with Sigstore cosign signing.
 #
-#   try      builds the images, installs them on the machine of the job, and publishes nothing
-#   publish  builds the images for ghcr.io, and installs them on four clean machines. Nobody
-#            gets the version yet. The files for the website are in the artifact "release"
-#   newest   makes the version the newest one for "docker run ... ghcr.io/can-can/groundcrew".
-#            Do it together with the files on the website
-#   check    installs the newest version from the website on four clean machines
+# Security boundaries enforced here:
+#   - Baseline commit is extracted from the highest verified signed release.env
+#     certificate (OID 1.3.6.1.4.1.57264.1.13), never from mutable tags or
+#     release metadata.
+#   - The single reusable gate (.github/workflows/gate.yml) checks baseline..HEAD.
+#     Only allowlisted minor/patch dependency updates with no test or product
+#     changes may proceed automatically (weekly, or same-day for reviewed
+#     security fixes) with zero manual inputs.
+#   - Product changes, major versions (including 0.x minor), non-allowlisted
+#     services/tools, modified tests, missing/invalid baselines, and manual
+#     dispatches require one owner click in the "release" environment.
+#   - Image reuse comes only from the previous verified signed release (never
+#     mutable inputs-* tags), and jobs pass immutable digests via artifacts.
+#   - Only ONE job ("sign") has id-token: write, after gate + approval + full
+#     suites + clean-machine install/upgrade/rollback tests. It does not check
+#     out the repository or run repository scripts.
+#   - Moving :latest ("newest") runs after signing, runs no repository scripts,
+#     and uses the immutable digest from the signed release.env.
+#   - No job uses workflow caches.
 name: Release
-run-name: ${{ inputs.step }} ${{ inputs.version }}
+run-name: ${{ inputs.step || 'scheduled' }} ${{ inputs.version }}
 
 on:
+  schedule:
+    - cron: "19 6 * * *"
   workflow_dispatch:
     inputs:
-      note:
-        description: Short release note for the portal
-        type: string
-      fixed:
-        description: First release that fixes a security issue, if applicable
-        type: string
-      version:
-        description: The version, for example 0.1.0
-        required: true
-        type: string
       step:
         description: The step
         required: true
         type: choice
-        options: [try, publish, newest, check]
-        default: try
+        options: [release, try, check]
+        default: release
+      version:
+        description: Optional version (for example 0.2.0; leave empty for next patch)
+        required: false
+        type: string
+      note:
+        description: Optional short release note for the portal
+        required: false
+        type: string
+      fixed:
+        description: First release that fixes a security issue, if applicable
+        required: false
+        type: string
+      manual_below:
+        description: Versions below this require human decision (non-rollbackable)
+        required: false
+        type: string
+      decide_note:
+        description: Short note explaining what to do before updating when manual_below is set
+        required: false
+        type: string
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: release
+  cancel-in-progress: false
 
 env:
-  VERSION: ${{ inputs.version }}
   GC_BUILDER: release
-  GC_RELEASE_NOTE: ${{ inputs.note }}
-  GC_FIXED: ${{ inputs.fixed }}
+  COSIGN_VERSION: v3.1.7
+  COSIGN_SHA256_AMD64: 51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe
+  EXPECTED_REPO_ID: "1515771191"
+  EXPECTED_IDENTITY: https://github.com/can-can/groundcrew/.github/workflows/release.yml@refs/heads/main
+  EXPECTED_ISSUER: https://token.actions.githubusercontent.com
 
 jobs:
-  # Each machine builds for its own type of computer, with a registry of its own.
+  # Local dry-run build and clean-machine install. Never signs or publishes.
   try:
-    if: ${{ inputs.step == 'try' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.step == 'try' }}
     runs-on: ${{ matrix.machine }}
     timeout-minutes: 60
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -54,8 +83,13 @@ jobs:
           - { arch: amd64, machine: ubuntu-latest }
           - { arch: arm64, machine: ubuntu-24.04-arm }
     env:
+      VERSION: ${{ inputs.version || '0.0.1' }}
       GC_REGISTRY: localhost:5000/gc
       GC_PLATFORMS: linux/${{ matrix.arch }}
+      GC_RELEASE_NOTE: ${{ inputs.note }}
+      GC_FIXED: ${{ inputs.fixed }}
+      GC_MANUAL_BELOW: ${{ inputs.manual_below }}
+      GC_DECIDE_NOTE: ${{ inputs.decide_note }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,8 +106,419 @@ jobs:
           name: release-${{ matrix.arch }}
           path: release
 
+  baseline:
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.step == 'release') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      target_sha: ${{ steps.find.outputs.target_sha }}
+      baseline_sha: ${{ steps.find.outputs.baseline_sha }}
+      prev_version: ${{ steps.find.outputs.prev_version }}
+      prev_setup_image: ${{ steps.find.outputs.prev_setup_image }}
+      prev_published_at: ${{ steps.find.outputs.prev_published_at }}
+      prev_release_url: ${{ steps.find.outputs.prev_release_url }}
+      baseline_error: ${{ steps.find.outputs.baseline_error }}
+    steps:
+      - name: Install digest-pinned cosign and fetch Sigstore trusted root
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cosign" "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
+          printf '%s  %s\n' "$COSIGN_SHA256_AMD64" "$RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/cosign"
+          "$RUNNER_TEMP/cosign" initialize
+      - name: Find and verify highest signed release without repo scripts
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          COSIGN: ${{ runner.temp }}/cosign
+        run: |
+          cat > "$RUNNER_TEMP/baseline.mjs" <<'BASELINE_EOF'
+          import { execFileSync } from "node:child_process";
+          import fs from "node:fs";
+          import path from "node:path";
+
+          const repo = process.env.REPO;
+          const targetSha = process.env.TARGET_SHA;
+          const cosign = process.env.COSIGN;
+          const trustedRoot = process.env.TRUSTED_ROOT || path.join(process.env.HOME, ".sigstore/root/targets/trusted_root.json");
+          const expectedIdentity = process.env.EXPECTED_IDENTITY;
+          const expectedIssuer = process.env.EXPECTED_ISSUER;
+          const expectedRepoId = process.env.EXPECTED_REPO_ID;
+          const work = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, "base-"));
+
+          const headers = {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${process.env.GH_TOKEN}`,
+            "User-Agent": "groundcrew-release-baseline",
+          };
+
+          function parseVer(tag) {
+            const m = String(tag || "").match(/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+            return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+          }
+          function cmpVer(a, b) {
+            for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
+            return 0;
+          }
+          function readLen(buf, off) {
+            const first = buf[off++];
+            if ((first & 0x80) === 0) return [first, off];
+            const n = first & 0x7f;
+            let len = 0;
+            for (let i = 0; i < n; i++) len = (len << 8) | buf[off++];
+            return [len, off];
+          }
+          function decodeOID(bytes) {
+            const out = [Math.floor(bytes[0] / 40), bytes[0] % 40];
+            let v = 0;
+            for (let i = 1; i < bytes.length; i++) {
+              v = (v << 7) | (bytes[i] & 0x7f);
+              if ((bytes[i] & 0x80) === 0) { out.push(v); v = 0; }
+            }
+            return out.join(".");
+          }
+          function parseTLV(buf, off, end) {
+            const items = [];
+            while (off < end) {
+              const tag = buf[off++];
+              const [len, next] = readLen(buf, off);
+              items.push({ tag, val: buf.subarray(next, next + len) });
+              off = next + len;
+            }
+            return items;
+          }
+          function extractFulcioOIDs(bundlePath) {
+            const b = JSON.parse(fs.readFileSync(bundlePath, "utf8"));
+            const raw = b?.verificationMaterial?.certificate?.rawBytes || b?.verificationMaterial?.x509CertificateChain?.certificates?.[0]?.rawBytes;
+            if (!raw) throw new Error("bundle missing verificationMaterial.certificate.rawBytes");
+            const der = Buffer.from(raw, "base64");
+            const exts = {};
+            const walk = (buf) => {
+              for (const item of parseTLV(buf, 0, buf.length)) {
+                if (item.tag === 0x30) {
+                  const ch = parseTLV(item.val, 0, item.val.length);
+                  if (ch.length >= 2 && ch[0].tag === 0x06) {
+                    const oid = decodeOID(ch[0].val);
+                    const oct = ch[ch.length - 1];
+                    if (oid.startsWith("1.3.6.1.4.1.57264.1.") && oct.tag === 0x04) {
+                      let s;
+                      if (oct.val[0] === 0x0c) {
+                        const [l, p] = readLen(oct.val, 1);
+                        s = oct.val.subarray(p, p + l).toString("utf8");
+                      } else {
+                        s = oct.val.toString("utf8");
+                      }
+                      exts[oid] = s;
+                    }
+                  }
+                  walk(item.val);
+                } else if ((item.tag & 0x20) !== 0) {
+                  walk(item.val);
+                }
+              }
+            };
+            walk(der);
+            return exts;
+          }
+          function writeOut(k, v) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${String(v ?? "").replace(/\r?\n/g, " ")}\n`);
+          }
+
+          async function downloadAsset(url, dest) {
+            const res = await fetch(url, { headers: { ...headers, Accept: "application/octet-stream" } });
+            if (!res.ok) throw new Error(`download ${url}: HTTP ${res.status}`);
+            fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
+          }
+
+          (async () => {
+            const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=50`, { headers });
+            if (!res.ok) throw new Error(`list releases: HTTP ${res.status}`);
+            const all = await res.json();
+            const semverReleases = all
+              .filter((r) => !r.draft && !r.prerelease && parseVer(r.tag_name))
+              .sort((a, b) => cmpVer(parseVer(b.tag_name), parseVer(a.tag_name)));
+
+            let baselineSha = "";
+            let prevVersion = semverReleases[0] ? semverReleases[0].tag_name.slice(1) : "0.1.0";
+            let prevSetupImage = "";
+            let prevPublishedAt = semverReleases[0]?.published_at || "";
+            let prevReleaseUrl = "https://ez2.dev/groundcrew";
+            let baselineError = "";
+
+            const highestRelease = semverReleases[0] || null;
+            const signedCandidate = semverReleases.find((r) => {
+              const names = new Set((r.assets || []).map((a) => a.name));
+              return names.has("release.env") && names.has("release.env.bundle");
+            });
+
+            if (!signedCandidate) {
+              baselineError = "No signed release found yet.";
+            } else if (highestRelease && highestRelease.tag_name !== signedCandidate.tag_name) {
+              baselineError = `Highest release ${highestRelease.tag_name} is unsigned (latest signed is ${signedCandidate.tag_name}).`;
+            } else {
+              try {
+                const envAsset = signedCandidate.assets.find((a) => a.name === "release.env");
+                const bunAsset = signedCandidate.assets.find((a) => a.name === "release.env.bundle");
+                const envPath = path.join(work, "release.env");
+                const bunPath = path.join(work, "release.env.bundle");
+                await downloadAsset(envAsset.url, envPath);
+                await downloadAsset(bunAsset.url, bunPath);
+
+                execFileSync(cosign, [
+                  "verify-blob",
+                  "--bundle", bunPath,
+                  "--trusted-root", trustedRoot,
+                  "--certificate-oidc-issuer", expectedIssuer,
+                  "--certificate-identity", expectedIdentity,
+                  envPath,
+                ], { stdio: "inherit" });
+
+                const oids = extractFulcioOIDs(bunPath);
+                if (oids["1.3.6.1.4.1.57264.1.15"] !== expectedRepoId) {
+                  throw new Error(`repository ID mismatch: got ${oids["1.3.6.1.4.1.57264.1.15"]}, want ${expectedRepoId}`);
+                }
+                const commitSha = oids["1.3.6.1.4.1.57264.1.13"] || "";
+                if (!/^[0-9a-f]{40}$/.test(commitSha)) {
+                  throw new Error(`invalid commit SHA in certificate OID 1.13: ${commitSha}`);
+                }
+                execFileSync(cosign, [
+                  "verify-blob",
+                  "--bundle", bunPath,
+                  "--trusted-root", trustedRoot,
+                  "--certificate-oidc-issuer", expectedIssuer,
+                  "--certificate-identity", expectedIdentity,
+                  "--certificate-github-workflow-sha", commitSha,
+                  envPath,
+                ], { stdio: "inherit" });
+
+                const envText = fs.readFileSync(envPath, "utf8");
+                const verMatch = envText.match(/^GC_VERSION=((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/m);
+                const imgMatch = envText.match(/^GC_SETUP_IMAGE=(ghcr\.io\/can-can\/groundcrew@sha256:[0-9a-f]{64})$/m);
+                if (!verMatch || !imgMatch) {
+                  throw new Error("verified release.env missing valid GC_VERSION or GC_SETUP_IMAGE");
+                }
+                baselineSha = commitSha;
+                prevVersion = verMatch[1];
+                prevSetupImage = imgMatch[1];
+                prevPublishedAt = signedCandidate.published_at || "";
+                prevReleaseUrl = `https://github.com/${repo}/releases/download/v${prevVersion}`;
+              } catch (err) {
+                baselineSha = "";
+                prevSetupImage = "";
+                baselineError = `Baseline signature check failed: ${err.message}`;
+                console.error(baselineError);
+              }
+            }
+
+            writeOut("target_sha", targetSha);
+            writeOut("baseline_sha", baselineSha);
+            writeOut("prev_version", prevVersion);
+            writeOut("prev_setup_image", prevSetupImage);
+            writeOut("prev_published_at", prevPublishedAt);
+            writeOut("prev_release_url", prevReleaseUrl);
+            writeOut("baseline_error", baselineError);
+            console.log(JSON.stringify({ targetSha, baselineSha, prevVersion, prevSetupImage, prevPublishedAt, prevReleaseUrl, baselineError }, null, 2));
+          })().catch((err) => { console.error(err); process.exit(1); });
+          BASELINE_EOF
+          node "$RUNNER_TEMP/baseline.mjs"
+
+  gate:
+    needs: baseline
+    uses: ./.github/workflows/gate.yml
+    with:
+      mode: release
+      base_sha: ${{ needs.baseline.outputs.baseline_sha }}
+      head_sha: ${{ needs.baseline.outputs.target_sha }}
+      check_advisories: true
+
+  plan:
+    needs: [baseline, gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      should_release: ${{ steps.decide.outputs.should_release }}
+      needs_approval: ${{ steps.decide.outputs.needs_approval }}
+      version: ${{ steps.decide.outputs.version }}
+      note: ${{ steps.decide.outputs.note }}
+      fixed: ${{ steps.decide.outputs.fixed }}
+      manual_below: ${{ steps.decide.outputs.manual_below }}
+      decide_note: ${{ steps.decide.outputs.decide_note }}
+      plan_reason: ${{ steps.decide.outputs.plan_reason }}
+    steps:
+      - name: Decide release path without repo scripts
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASELINE_SHA: ${{ needs.baseline.outputs.baseline_sha }}
+          PREV_VERSION: ${{ needs.baseline.outputs.prev_version }}
+          PREV_PUBLISHED_AT: ${{ needs.baseline.outputs.prev_published_at }}
+          ALLOW_AUTO: ${{ needs.gate.outputs.allow_auto }}
+          SHIPPABLE: ${{ needs.gate.outputs.shippable }}
+          SECURITY: ${{ needs.gate.outputs.security }}
+          GATE_CATEGORY: ${{ needs.gate.outputs.category }}
+          GATE_REASON: ${{ needs.gate.outputs.reason }}
+          GATE_SUMMARY: ${{ needs.gate.outputs.summary }}
+          IN_VERSION: ${{ inputs.version }}
+          IN_NOTE: ${{ inputs.note }}
+          IN_FIXED: ${{ inputs.fixed }}
+          IN_MANUAL_BELOW: ${{ inputs.manual_below }}
+          IN_DECIDE_NOTE: ${{ inputs.decide_note }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const semverRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+            function patchBump(v) {
+              const m = String(v || "").match(semverRe);
+              if (!m) throw new Error(`invalid previous version: ${v}`);
+              return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
+            }
+            const manual = process.env.EVENT_NAME === "workflow_dispatch";
+            const allowAuto = process.env.ALLOW_AUTO === "true" && /^[0-9a-f]{40}$/.test(process.env.BASELINE_SHA || "");
+            const shippable = process.env.SHIPPABLE === "true";
+            const security = process.env.SECURITY === "true";
+            const prevVer = process.env.PREV_VERSION || "0.1.0";
+            const prevAt = Date.parse(process.env.PREV_PUBLISHED_AT || "");
+            const weekElapsed = !Number.isFinite(prevAt) || (Date.now() - prevAt) >= 7 * 24 * 60 * 60 * 1000;
+
+            let shouldRelease = false;
+            let needsApproval = true;
+            let version = "";
+            let note = "";
+            let fixed = "";
+            let manualBelow = "";
+            let decideNote = "";
+            let reason = "";
+
+            if (!manual) {
+              if (!shippable) {
+                shouldRelease = false;
+                reason = "No shippable changes since last signed release.";
+              } else if (!security && !weekElapsed) {
+                shouldRelease = false;
+                reason = "Less than 7 days since previous release and no reviewed security fix.";
+              } else if (allowAuto) {
+                // Automatic path: zero manual inputs.
+                shouldRelease = true;
+                needsApproval = false;
+                version = patchBump(prevVer);
+                note = (process.env.GATE_SUMMARY || "Updates dependencies.").replace(/[\r\n]+/g, " ").slice(0, 160);
+                fixed = security ? version : "";
+                reason = security ? "Automatic same-day security dependency release." : "Automatic weekly dependency release.";
+              } else {
+                shouldRelease = true;
+                needsApproval = true;
+                version = patchBump(prevVer);
+                note = (process.env.GATE_SUMMARY || "").replace(/[\r\n]+/g, " ").slice(0, 160);
+                fixed = security ? version : "";
+                reason = `Owner approval required (${process.env.GATE_CATEGORY}: ${process.env.GATE_REASON}).`;
+              }
+            } else {
+              shouldRelease = true;
+              needsApproval = true;
+              version = (process.env.IN_VERSION || "").trim() || patchBump(prevVer);
+              if (!semverRe.test(version)) throw new Error(`invalid version input: ${version}`);
+              note = (process.env.IN_NOTE || process.env.GATE_SUMMARY || "").replace(/[\r\n]+/g, " ").slice(0, 160);
+              fixed = (process.env.IN_FIXED || "").trim() || (security ? version : "");
+              if (fixed && !semverRe.test(fixed)) throw new Error(`invalid fixed version: ${fixed}`);
+              manualBelow = (process.env.IN_MANUAL_BELOW || "").trim();
+              if (manualBelow && !semverRe.test(manualBelow)) throw new Error(`invalid manual_below version: ${manualBelow}`);
+              decideNote = (process.env.IN_DECIDE_NOTE || "").replace(/[\r\n]+/g, " ").slice(0, 160);
+              reason = `Manual release dispatch (${process.env.GATE_CATEGORY}: ${process.env.GATE_REASON}).`;
+            }
+
+            const out = process.env.GITHUB_OUTPUT;
+            for (const [k, v] of [
+              ["should_release", shouldRelease],
+              ["needs_approval", needsApproval],
+              ["version", version],
+              ["note", note],
+              ["fixed", fixed],
+              ["manual_below", manualBelow],
+              ["decide_note", decideNote],
+              ["plan_reason", reason],
+            ]) {
+              fs.appendFileSync(out, `${k}=${String(v ?? "").replace(/[\r\n]+/g, " ")}\n`);
+            }
+            console.log(JSON.stringify({ shouldRelease, needsApproval, version, note, fixed, manualBelow, decideNote, reason }, null, 2));
+          '
+
+  approve:
+    needs: [baseline, gate, plan]
+    if: ${{ needs.plan.outputs.should_release == 'true' && needs.plan.outputs.needs_approval == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions: {}
+    steps:
+      - name: Owner approved release
+        run: |
+          {
+            echo "## Release approved"
+            echo "- Version: \`${{ needs.plan.outputs.version }}\`"
+            echo "- Target commit: \`${{ needs.baseline.outputs.target_sha }}\`"
+            echo "- Verified baseline: \`${{ needs.baseline.outputs.baseline_sha || 'none' }}\`"
+            echo "- Gate: ${{ needs.gate.outputs.category }} — ${{ needs.gate.outputs.reason }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  suites:
+    needs: [baseline, plan, approve]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.should_release == 'true' && (needs.approve.result == 'success' || (needs.approve.result == 'skipped' && needs.plan.outputs.needs_approval == 'false')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [lint, scripts, broker, others, portal, pages, race, mesh]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.baseline.outputs.target_sha }}
+          persist-credentials: false
+      - run: bash scripts/test/suites.sh ${{ matrix.suite }}
+
+  prev_inputs:
+    needs: [baseline, plan, approve]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.should_release == 'true' && (needs.approve.result == 'success' || (needs.approve.result == 'skipped' && needs.plan.outputs.needs_approval == 'false')) && needs.baseline.outputs.baseline_sha != '' && needs.baseline.outputs.prev_setup_image != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      BASELINE_SHA: ${{ needs.baseline.outputs.baseline_sha }}
+      PREV_SETUP_IMAGE: ${{ needs.baseline.outputs.prev_setup_image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Extract previous signed images.env and baseline input checksums
+        run: |
+          mkdir -p "$RUNNER_TEMP/prev" "$RUNNER_TEMP/base-src"
+          docker pull -q "$PREV_SETUP_IMAGE" >/dev/null
+          cid="$(docker create "$PREV_SETUP_IMAGE")"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp "$cid:/opt/groundcrew/images.env" "$RUNNER_TEMP/prev/images.env"
+          git archive "$BASELINE_SHA" | tar -x -C "$RUNNER_TEMP/base-src"
+          (
+            cd "$RUNNER_TEMP/base-src"
+            echo "GC_INPUTS_EXECD=$(sh scripts/build-execd.sh --checksum)"
+            echo "GC_INPUTS_RELAY=$(sh scripts/build-relay.sh --checksum)"
+            echo "GC_INPUTS_ARTIFACTS=$(sh scripts/build-artifacts.sh --checksum)"
+          ) > "$RUNNER_TEMP/prev/checksums.env"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prev-inputs
+          path: ${{ runner.temp }}/prev
+          retention-days: 1
+
   images:
-    if: ${{ inputs.step == 'publish' && github.ref == 'refs/heads/main' }}
+    needs: [baseline, plan, approve, suites, prev_inputs]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.should_release == 'true' && (needs.approve.result == 'success' || (needs.approve.result == 'skipped' && needs.plan.outputs.needs_approval == 'false')) && needs.suites.result == 'success' && (needs.prev_inputs.result == 'success' || needs.prev_inputs.result == 'skipped') }}
     runs-on: ${{ matrix.machine }}
     timeout-minutes: 60
     strategy:
@@ -83,32 +528,70 @@ jobs:
           - { arch: amd64, machine: ubuntu-latest }
           - { arch: arm64, machine: ubuntu-24.04-arm }
     env:
+      VERSION: ${{ needs.plan.outputs.version }}
       GC_PLATFORMS: linux/${{ matrix.arch }}
+      GC_DIGESTS_DIR: ${{ runner.temp }}/digests
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.baseline.outputs.target_sha }}
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.prev_inputs.result == 'success' }}
+        with:
+          name: prev-inputs
+          path: ${{ runner.temp }}/prev
       - run: docker buildx create --name release --driver-opt network=host --bootstrap
       - name: Sign in to ghcr.io
         env:
           TOKEN: ${{ github.token }}
         run: printf %s "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - run: sh scripts/release.sh "$VERSION" images
+      - name: Build per-architecture images and write immutable digests
+        run: |
+          if [ -f "$RUNNER_TEMP/prev/images.env" ] && [ -f "$RUNNER_TEMP/prev/checksums.env" ]; then
+            export GC_PREV_IMAGES_ENV="$RUNNER_TEMP/prev/images.env"
+            export GC_PREV_CHECKSUMS="$RUNNER_TEMP/prev/checksums.env"
+          fi
+          sh scripts/release.sh "$VERSION" images
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests
+          retention-days: 1
 
-  publish:
-    needs: images
+  join:
+    needs: [baseline, plan, approve, suites, prev_inputs, images]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.should_release == 'true' && (needs.approve.result == 'success' || (needs.approve.result == 'skipped' && needs.plan.outputs.needs_approval == 'false')) && needs.suites.result == 'success' && (needs.prev_inputs.result == 'success' || needs.prev_inputs.result == 'skipped') && needs.images.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
       packages: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      GC_RELEASE_NOTE: ${{ needs.plan.outputs.note }}
+      GC_FIXED: ${{ needs.plan.outputs.fixed }}
+      GC_MANUAL_BELOW: ${{ needs.plan.outputs.manual_below }}
+      GC_DECIDE_NOTE: ${{ needs.plan.outputs.decide_note }}
+      GC_DIGESTS_DIR: ${{ runner.temp }}/digests
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.baseline.outputs.target_sha }}
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digests-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.prev_inputs.result == 'success' }}
+        with:
+          name: prev-inputs
+          path: ${{ runner.temp }}/prev
       - name: Programs of arm64 run in QEMU, for the small setup image
         run: docker run --rm --privileged tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
       - run: docker buildx create --name release --driver-opt network=host --bootstrap
@@ -116,45 +599,236 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
         run: printf %s "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - run: sh scripts/release.sh "$VERSION" join
+      - name: Join immutable digests and build setup image
+        run: |
+          if [ -f "$RUNNER_TEMP/prev/images.env" ] && [ -f "$RUNNER_TEMP/prev/checksums.env" ]; then
+            export GC_PREV_IMAGES_ENV="$RUNNER_TEMP/prev/images.env"
+            export GC_PREV_CHECKSUMS="$RUNNER_TEMP/prev/checksums.env"
+          fi
+          sh scripts/release.sh "$VERSION" join
       - run: sh scripts/release-list.sh release >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release
+          name: release-unsigned
           path: release
+          retention-days: 3
 
-  # With no sign-in to ghcr.io, as each person has it.
+  # Clean-machine verification with no ghcr.io sign-in, no repo permissions, and no secrets.
   install:
-    needs: publish
-    if: ${{ !cancelled() && (needs.publish.result == 'success' || inputs.step == 'check') }}
+    needs: [baseline, plan, approve, join]
+    if: ${{ !cancelled() && needs.join.result == 'success' }}
     runs-on: ${{ matrix.machine }}
     timeout-minutes: 60
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-latest, ubuntu-24.04-arm]
+        way: [direct, container, upgrade]
+    env:
+      PREV_RELEASE_URL: ${{ needs.baseline.outputs.prev_release_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.baseline.outputs.target_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-unsigned
+          path: release
+      - name: Test fresh install, upgrade with active run, and rollback
+        run: |
+          df -h /
+          if [ "${{ matrix.way }}" = upgrade ]; then
+            sh scripts/test/install_real.sh release upgrade "$PREV_RELEASE_URL"
+          else
+            sh scripts/test/install_real.sh release "${{ matrix.way }}"
+          fi
+
+  # ONLY job with id-token: write. Never checks out the repository and never runs
+  # repository scripts. Signs only the tested release.env artifact.
+  sign:
+    needs: [baseline, plan, approve, suites, join, install]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.should_release == 'true' && (needs.approve.result == 'success' || (needs.approve.result == 'skipped' && needs.plan.outputs.needs_approval == 'false')) && needs.suites.result == 'success' && needs.join.result == 'success' && needs.install.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    env:
+      TARGET_SHA: ${{ needs.baseline.outputs.target_sha }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-unsigned
+          path: release
+      - name: Install digest-pinned cosign and sign tested release.env
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cosign" "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
+          printf '%s  %s\n' "$COSIGN_SHA256_AMD64" "$RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/cosign"
+          "$RUNNER_TEMP/cosign" sign-blob --yes --oidc-provider github-actions \
+            --bundle release/release.env.bundle release/release.env
+      - name: Self-verify signature, commit SHA, repository ID, and log Fulcio OIDs
+        run: |
+          "$RUNNER_TEMP/cosign" initialize
+          "$RUNNER_TEMP/cosign" verify-blob \
+            --bundle release/release.env.bundle \
+            --trusted-root "$HOME/.sigstore/root/targets/trusted_root.json" \
+            --certificate-oidc-issuer "$EXPECTED_ISSUER" \
+            --certificate-identity "$EXPECTED_IDENTITY" \
+            --certificate-github-workflow-sha "$TARGET_SHA" \
+            release/release.env
+          if "$RUNNER_TEMP/cosign" verify-blob \
+            --bundle release/release.env.bundle \
+            --trusted-root "$HOME/.sigstore/root/targets/trusted_root.json" \
+            --certificate-oidc-issuer "$EXPECTED_ISSUER" \
+            --certificate-identity "$EXPECTED_IDENTITY" \
+            --certificate-github-workflow-sha 0000000000000000000000000000000000000000 \
+            release/release.env >/dev/null 2>&1; then
+            echo "cosign accepted a wrong commit SHA" >&2
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const b = JSON.parse(fs.readFileSync("release/release.env.bundle", "utf8"));
+            const raw = b?.verificationMaterial?.certificate?.rawBytes || b?.verificationMaterial?.x509CertificateChain?.certificates?.[0]?.rawBytes;
+            if (!raw) throw new Error("bundle missing certificate rawBytes");
+            const der = Buffer.from(raw, "base64");
+            const readLen = (buf, off) => {
+              const f = buf[off++];
+              if ((f & 0x80) === 0) return [f, off];
+              let l = 0;
+              for (let i = 0; i < (f & 0x7f); i++) l = (l << 8) | buf[off++];
+              return [l, off];
+            };
+            const decodeOID = (bytes) => {
+              const o = [Math.floor(bytes[0] / 40), bytes[0] % 40];
+              let v = 0;
+              for (let i = 1; i < bytes.length; i++) {
+                v = (v << 7) | (bytes[i] & 0x7f);
+                if ((bytes[i] & 0x80) === 0) { o.push(v); v = 0; }
+              }
+              return o.join(".");
+            };
+            const tlv = (buf, off, end) => {
+              const items = [];
+              while (off < end) {
+                const tag = buf[off++];
+                const [len, next] = readLen(buf, off);
+                items.push({ tag, val: buf.subarray(next, next + len) });
+                off = next + len;
+              }
+              return items;
+            };
+            const exts = {};
+            const walk = (buf) => {
+              for (const it of tlv(buf, 0, buf.length)) {
+                if (it.tag === 0x30) {
+                  const ch = tlv(it.val, 0, it.val.length);
+                  if (ch.length >= 2 && ch[0].tag === 0x06) {
+                    const oid = decodeOID(ch[0].val);
+                    const oct = ch[ch.length - 1];
+                    if (oid.startsWith("1.3.6.1.4.1.57264.1.") && oct.tag === 0x04) {
+                      let s;
+                      if (oct.val[0] === 0x0c) { const [l, p] = readLen(oct.val, 1); s = oct.val.subarray(p, p + l).toString("utf8"); }
+                      else s = oct.val.toString("utf8");
+                      exts[oid] = s;
+                    }
+                  }
+                  walk(it.val);
+                } else if ((it.tag & 0x20) !== 0) walk(it.val);
+              }
+            };
+            walk(der);
+            console.log("Fulcio certificate OIDs:", JSON.stringify({
+              commit_sha_1_13: exts["1.3.6.1.4.1.57264.1.13"] || "",
+              repo_id_1_15: exts["1.3.6.1.4.1.57264.1.15"] || "",
+              deployment_env_1_23: exts["1.3.6.1.4.1.57264.1.23"] || "",
+            }, null, 2));
+            if (exts["1.3.6.1.4.1.57264.1.13"] !== process.env.TARGET_SHA) {
+              throw new Error(`OID 1.13 mismatch: ${exts["1.3.6.1.4.1.57264.1.13"]} != ${process.env.TARGET_SHA}`);
+            }
+            if (exts["1.3.6.1.4.1.57264.1.15"] !== process.env.EXPECTED_REPO_ID) {
+              throw new Error(`OID 1.15 mismatch: ${exts["1.3.6.1.4.1.57264.1.15"]} != ${process.env.EXPECTED_REPO_ID}`);
+            }
+          '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signed
+          path: release
+
+  publish:
+    needs: [baseline, plan, sign]
+    if: ${{ !cancelled() && needs.sign.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TARGET_SHA: ${{ needs.baseline.outputs.target_sha }}
+      RELEASE_NOTE: ${{ needs.plan.outputs.note }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signed
+          path: release
+      - name: Publish signed GitHub Release without repo scripts
+        run: |
+          tag="v$VERSION"
+          notes="${RELEASE_NOTE:-Groundcrew $VERSION}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" release/release.env release/release.env.bundle release/install.sh release/agent.md --clobber
+          else
+            gh release create "$tag" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$TARGET_SHA" \
+              --title "Groundcrew $VERSION" \
+              --notes "$notes" \
+              release/release.env release/release.env.bundle release/install.sh release/agent.md
+          fi
+
+  # Moves :latest AFTER signing and publishing, without running repository scripts,
+  # strictly by the immutable digest inside the signed release.env (never by tag).
+  newest:
+    needs: [sign, publish]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.sign.result == 'success' && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signed
+          path: release
+      - name: Sign in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf %s "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Move :latest using digest from signed release.env
+        run: |
+          image="$(sed -n 's/^GC_SETUP_IMAGE=//p' release/release.env | head -n 1)"
+          printf '%s\n' "$image" | grep -qxE 'ghcr\.io/can-can/groundcrew@sha256:[0-9a-f]{64}' || {
+            echo "Refusing to move :latest: invalid GC_SETUP_IMAGE in signed release.env: $image" >&2
+            exit 1
+          }
+          docker buildx imagetools create -t ghcr.io/can-can/groundcrew:latest "$image"
+
+  # Manual check of the website installation on four clean machines.
+  check:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.step == 'check' }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    permissions: {}
     strategy:
       fail-fast: false
       matrix:
         machine: [ubuntu-latest, ubuntu-24.04-arm]
         way: [direct, container]
-    env:
-      FROM: ${{ inputs.step == 'check' && 'https://ez2.dev/groundcrew' || 'release' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: ${{ inputs.step == 'publish' }}
-        with:
-          name: release
-          path: release
-      - run: df -h / && sh scripts/test/install_real.sh "$FROM" ${{ matrix.way }}
-
-  newest:
-    if: ${{ inputs.step == 'newest' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
-    permissions:
-      packages: write
-    steps:
-      - name: Sign in to ghcr.io
-        env:
-          TOKEN: ${{ github.token }}
-        run: printf %s "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - run: docker buildx imagetools create -t ghcr.io/can-can/groundcrew:latest "ghcr.io/can-can/groundcrew:$VERSION"
+      - run: df -h / && sh scripts/test/install_real.sh https://ez2.dev/groundcrew ${{ matrix.way }}

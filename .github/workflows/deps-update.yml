@@ -1,0 +1,400 @@
+# Daily dependency test and auto-merge workflow.
+# Uses the shared reusable gate (.github/workflows/gate.yml), tests candidate PRs
+# with zero repository permissions and zero secrets, checks failed suites 3 times
+# on unchanged main to detect flaky tests, merges only the exact tested commit SHA
+# without running repo scripts, and maintains one GitHub issue for waiting items.
+name: Dependency auto-merge
+
+on:
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deps-update
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      has_prs: ${{ steps.find.outputs.has_prs }}
+      candidates_json: ${{ steps.find.outputs.candidates_json }}
+    steps:
+      - name: List open Renovate pull requests without repo scripts
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const repo = process.env.REPO;
+            const headers = {
+              Accept: "application/vnd.github+json",
+              Authorization: `Bearer ${process.env.GH_TOKEN}`,
+              "User-Agent": "groundcrew-deps-update",
+            };
+            (async () => {
+              const res = await fetch(`https://api.github.com/repos/${repo}/pulls?state=open&base=main&per_page=30`, { headers });
+              if (!res.ok) throw new Error(`list pulls: HTTP ${res.status}`);
+              const pulls = await res.json();
+              const out = [];
+              for (const pr of pulls) {
+                if (!pr.head || !pr.head.repo || pr.head.repo.full_name !== repo) continue;
+                if (!String(pr.head.ref || "").startsWith("renovate/")) continue;
+                if (pr.draft) continue;
+                let stabilityPending = false;
+                const stRes = await fetch(`https://api.github.com/repos/${repo}/commits/${pr.head.sha}/status`, { headers });
+                if (stRes.ok) {
+                  const st = await stRes.json();
+                  for (const s of st.statuses || []) {
+                    if (s.context === "renovate/stability-days" && s.state === "pending") {
+                      stabilityPending = true;
+                    }
+                  }
+                }
+                out.push({
+                  number: pr.number,
+                  title: pr.title,
+                  head_sha: pr.head.sha,
+                  base_sha: pr.base.sha,
+                  created_at: pr.created_at,
+                  stability_pending: stabilityPending,
+                });
+              }
+              const outFile = process.env.GITHUB_OUTPUT;
+              fs.appendFileSync(outFile, `has_prs=${out.length > 0}\n`);
+              fs.appendFileSync(outFile, `candidates_json=${JSON.stringify(out)}\n`);
+              console.log(`Found ${out.length} open Renovate PR(s).`);
+            })().catch((err) => { console.error(err); process.exit(1); });
+          '
+
+  gate:
+    needs: discover
+    if: ${{ needs.discover.outputs.has_prs == 'true' }}
+    uses: ./.github/workflows/gate.yml
+    with:
+      mode: merge
+      candidates_json: ${{ needs.discover.outputs.candidates_json }}
+      check_advisories: true
+
+  test:
+    needs: gate
+    if: ${{ needs.gate.outputs.allow_auto == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [lint, scripts, broker, others, portal, pages, race, mesh]
+    env:
+      HEAD_SHA: ${{ fromJSON(needs.gate.outputs.selected_json).head_sha }}
+      SUITE: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - name: Run test suite with no permissions or secrets
+        id: run
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          set +e
+          bash scripts/test/suites.sh "$SUITE" > "$RUNNER_TEMP/result/suite.log" 2>&1
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/result/suite.log"
+          detail="$(grep -E '^ *--- FAIL:|^FAIL|^part .* exit [1-9]|Error:|error:' "$RUNNER_TEMP/result/suite.log" | head -n 5 | tr '\n' ' ' | cut -c 1-240 || true)"
+          OUT="$RUNNER_TEMP/result/$SUITE.json" CODE="$code" DETAIL="$detail" node -e '
+            const fs = require("node:fs");
+            fs.writeFileSync(process.env.OUT, JSON.stringify({
+              suite: process.env.SUITE,
+              code: Number(process.env.CODE),
+              detail: process.env.DETAIL || "",
+            }));
+          '
+          exit "$code"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dep-test-${{ matrix.suite }}
+          path: ${{ runner.temp }}/result/${{ matrix.suite }}.json
+          retention-days: 3
+
+  real_install:
+    needs: gate
+    if: ${{ needs.gate.outputs.allow_auto == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions: {}
+    env:
+      HEAD_SHA: ${{ fromJSON(needs.gate.outputs.selected_json).head_sha }}
+      GC_BUILDER: dep-test
+      GC_REGISTRY: localhost:5000/gc
+      GC_PLATFORMS: linux/amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - name: Build and run clean-machine install test
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          set +e
+          (
+            set -eu
+            docker buildx create --name dep-test --driver-opt network=host --bootstrap
+            docker run -d --name registry -p 127.0.0.1:5000:5000 registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+            sh scripts/release.sh 0.0.1
+            docker buildx rm dep-test
+            sh scripts/test/install_real.sh release direct
+          ) > "$RUNNER_TEMP/result/install.log" 2>&1
+          code=$?
+          set -e
+          tail -n 120 "$RUNNER_TEMP/result/install.log"
+          detail="$(grep -E 'install_real:|release:' "$RUNNER_TEMP/result/install.log" | tail -n 3 | tr '\n' ' ' | cut -c 1-240 || true)"
+          OUT="$RUNNER_TEMP/result/install.json" CODE="$code" DETAIL="$detail" node -e '
+            const fs = require("node:fs");
+            fs.writeFileSync(process.env.OUT, JSON.stringify({
+              suite: "install",
+              code: Number(process.env.CODE),
+              detail: process.env.DETAIL || "",
+            }));
+          '
+          exit "$code"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dep-test-install
+          path: ${{ runner.temp }}/result/install.json
+          retention-days: 3
+
+  flaky_check:
+    needs: [gate, test]
+    if: ${{ !cancelled() && needs.gate.outputs.allow_auto == 'true' && needs.test.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions: {}
+    env:
+      BASE_SHA: ${{ fromJSON(needs.gate.outputs.selected_json).base_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dep-test-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+      - name: Re-run failed suites 3 times on unchanged main
+        run: |
+          mkdir -p "$RUNNER_TEMP/flaky"
+          RESULTS_DIR="$RUNNER_TEMP/results" OUT="$RUNNER_TEMP/flaky/unstable.json" node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { spawnSync } = require("node:child_process");
+            const dir = process.env.RESULTS_DIR;
+            const unstable = [];
+            for (const f of fs.readdirSync(dir)) {
+              if (!f.endsWith(".json")) continue;
+              const info = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
+              if (info.code === 0 || info.suite === "install") continue;
+              let failedOnMain = false;
+              let mainDetail = "";
+              for (let i = 1; i <= 3; i++) {
+                const r = spawnSync("bash", ["scripts/test/suites.sh", info.suite], { encoding: "utf8" });
+                if (r.status !== 0) {
+                  failedOnMain = true;
+                  const out = (r.stdout || "") + "\n" + (r.stderr || "");
+                  const m = out.match(/--- FAIL: ([^\s(]+)/) || out.match(/part ([^\s]+) exit [1-9]/);
+                  mainDetail = m ? m[1] : info.suite;
+                  break;
+                }
+              }
+              if (failedOnMain) {
+                unstable.push({ suite: info.suite, test: mainDetail });
+              }
+            }
+            fs.writeFileSync(process.env.OUT, JSON.stringify(unstable));
+          '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dep-flaky
+          path: ${{ runner.temp }}/flaky/unstable.json
+          retention-days: 3
+
+  merge:
+    needs: [gate, test, real_install]
+    if: ${{ !cancelled() && needs.gate.outputs.allow_auto == 'true' && needs.test.result == 'success' && needs.real_install.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SELECTED_JSON: ${{ needs.gate.outputs.selected_json }}
+    steps:
+      - name: Merge exact tested commit SHA without running repo scripts
+        run: |
+          node -e '
+            const pr = JSON.parse(process.env.SELECTED_JSON || "{}");
+            if (!pr.number || !/^[0-9a-f]{40}$/.test(pr.head_sha || "")) {
+              throw new Error("invalid selected PR");
+            }
+            const repo = process.env.REPO;
+            const headers = {
+              Accept: "application/vnd.github+json",
+              Authorization: `Bearer ${process.env.GH_TOKEN}`,
+              "Content-Type": "application/json",
+              "User-Agent": "groundcrew-deps-update",
+            };
+            (async () => {
+              // GitHub atomically rejects the merge (HTTP 409) if a new commit
+              // arrived after the tested head_sha.
+              const res = await fetch(`https://api.github.com/repos/${repo}/pulls/${pr.number}/merge`, {
+                method: "PUT",
+                headers,
+                body: JSON.stringify({ sha: pr.head_sha, merge_method: "rebase" }),
+              });
+              const body = await res.text();
+              if (!res.ok) {
+                throw new Error(`merge PR #${pr.number} failed (HTTP ${res.status}): ${body}`);
+              }
+              console.log(`Merged PR #${pr.number} at exact commit ${pr.head_sha}.`);
+            })().catch((err) => { console.error(err); process.exit(1); });
+          '
+
+  report:
+    needs: [discover, gate, test, real_install, flaky_check, merge]
+    if: ${{ always() && !cancelled() && needs.discover.outputs.has_prs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      WAITING_JSON: ${{ needs.gate.outputs.waiting_json }}
+      SELECTED_JSON: ${{ needs.gate.outputs.selected_json }}
+      TEST_RESULT: ${{ needs.test.result }}
+      INSTALL_RESULT: ${{ needs.real_install.result }}
+      MERGE_RESULT: ${{ needs.merge.result }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: dep-*
+          path: ${{ runner.temp }}/artifacts
+          merge-multiple: true
+      - name: Update "Dependencies that wait for a person" issue without repo scripts
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const repo = process.env.REPO;
+            const runUrl = process.env.RUN_URL;
+            const title = "Dependencies that wait for a person";
+            const headers = {
+              Accept: "application/vnd.github+json",
+              Authorization: `Bearer ${process.env.GH_TOKEN}`,
+              "Content-Type": "application/json",
+              "User-Agent": "groundcrew-deps-update",
+            };
+            const waiting = JSON.parse(process.env.WAITING_JSON || "[]");
+            const selected = JSON.parse(process.env.SELECTED_JSON || "{}");
+            const rows = [];
+            for (const w of waiting) {
+              rows.push(`| #${w.number} ${w.title} | ${w.category} | ${w.reason} |`);
+            }
+            if (selected.number && (process.env.TEST_RESULT === "failure" || process.env.INSTALL_RESULT === "failure" || process.env.MERGE_RESULT === "failure")) {
+              const artDir = path.join(process.env.RUNNER_TEMP, "artifacts");
+              let unstable = [];
+              const unstablePath = path.join(artDir, "unstable.json");
+              if (fs.existsSync(unstablePath)) {
+                unstable = JSON.parse(fs.readFileSync(unstablePath, "utf8"));
+              }
+              const failedSuites = [];
+              if (fs.existsSync(artDir)) {
+                for (const f of fs.readdirSync(artDir)) {
+                  if (!f.endsWith(".json") || f === "unstable.json") continue;
+                  const r = JSON.parse(fs.readFileSync(path.join(artDir, f), "utf8"));
+                  if (r.code !== 0) failedSuites.push(r);
+                }
+              }
+              let status = "Test failed";
+              let detail = `See [Log](${runUrl})`;
+              if (unstable.length > 0) {
+                status = `${unstable.map((u) => u.suite).join(", ")} failed`;
+                detail = `Unstable test: ${unstable.map((u) => u.test).join(", ")} fails on main too. [Log](${runUrl})`;
+              } else if (failedSuites.length > 0) {
+                status = `${failedSuites.map((s) => s.suite).join(", ")} failed`;
+                detail = `${failedSuites.map((s) => `${s.suite}: ${s.detail || "failed"}`).join("; ")} [Log](${runUrl})`;
+              } else if (process.env.MERGE_RESULT === "failure") {
+                status = "Changed after test";
+                detail = `Head commit changed before merge; will be checked again. [Log](${runUrl})`;
+              }
+              rows.push(`| #${selected.number} ${selected.title} | ${status} | ${detail} |`);
+            }
+            (async () => {
+              const listRes = await fetch(`https://api.github.com/repos/${repo}/issues?state=open&per_page=50`, { headers });
+              if (!listRes.ok) throw new Error(`list issues: HTTP ${listRes.status}`);
+              const issues = await listRes.json();
+              const existing = issues.find((i) => !i.pull_request && i.title === title);
+              if (rows.length === 0) {
+                if (existing) {
+                  await fetch(`https://api.github.com/repos/${repo}/issues/${existing.number}`, {
+                    method: "PATCH",
+                    headers,
+                    body: JSON.stringify({ state: "closed", body: "No dependencies are waiting for a person right now." }),
+                  });
+                }
+                return;
+              }
+              const body = [
+                "Dependencies that need a person before merging:",
+                "",
+                "| Dependency | Status | Details |",
+                "|---|---|---|",
+                ...rows,
+              ].join("\n");
+              if (!existing) {
+                const cRes = await fetch(`https://api.github.com/repos/${repo}/issues`, {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({ title, body }),
+                });
+                if (!cRes.ok) throw new Error(`create issue: HTTP ${cRes.status}`);
+                return;
+              }
+              const oldLines = new Set((existing.body || "").split("\n"));
+              const newRows = rows.filter((r) => !oldLines.has(r));
+              if (existing.body !== body) {
+                await fetch(`https://api.github.com/repos/${repo}/issues/${existing.number}`, {
+                  method: "PATCH",
+                  headers,
+                  body: JSON.stringify({ body }),
+                });
+              }
+              if (newRows.length > 0) {
+                await fetch(`https://api.github.com/repos/${repo}/issues/${existing.number}/comments`, {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({ body: "New items waiting for a person:\n\n" + newRows.join("\n") }),
+                });
+              }
+            })().catch((err) => { console.error(err); process.exit(1); });
+          '
