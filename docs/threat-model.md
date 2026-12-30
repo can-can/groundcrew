@@ -632,23 +632,24 @@ Code: `opensandbox.go` (`Client.do`), `compose.yml`.
 - **The container `groundcrew-agent-update` has the Docker socket too.**
   `onboard.sh update` starts it on the Docker host when the Multica daemon has a
   new version. It runs one script of this repository as root, with no network
-  and no open port, and it ends when the daemon has its new container. The page
-  and the broker cannot start it: an update starts only on the Docker host.
+  and no open port, and it ends when the daemon has its new container. The setup container can also start it during a portal update.
 - **The setup helper, `groundcrew-helper`, has the Docker socket all the time**
-  (`scripts/lib-helper.sh`). It adds or removes an adapter, or opens or closes
-  the portal in the home network, when the owner clicks. It
+  (`scripts/lib-helper.sh`). It adds or removes an adapter, opens or closes
+  the portal in the home network, or starts fixed update jobs for the broker. It
   runs as root, with no network and no open port, and it mounts the installation
   folder and nothing else of the computer.
   - It takes only fixed actions from the broker: `add` or `remove` with the
-    name of a folder in `adapters/`, or `network` with `open` or `close`. It
-    takes no command, path, address or image name. So a person who controls the
-    broker can, through the helper, only add or remove the adapters that we
-    ship or switch the portal between `0.0.0.0` and `127.0.0.1`. This person
-    can do more through OpenSandbox (above).
-  - Nobody can send it a request. It asks the broker with `docker exec`, and the
-    broker answers with a job only after a `POST` or `DELETE` of a signed-in owner
-    (B1). A sandbox and an agent have no way to it, and no route of the run API or of
-    the sandbox API gives it a job.
+    name of a folder in `adapters/`, `network` with `open` or `close`, and for
+    a release `programs` or `update` without arguments and `retry`, `return` or
+    `works` with one name from the program table. No version, command, path,
+    image or download address comes from the broker.
+  - Nobody can send it a request. It asks the broker with `docker exec` over
+    the local channel. A signed-in owner (B1) can request adapter changes,
+    network switches, a release, or a retry. Automatic program updates are off
+    until the owner enables them. The broker can request a one-step return
+    after a failed task or discard the previous copy on success; a compromised
+    broker can do either while that copy exists (and can already control
+    OpenSandbox). No sandbox or agent API exposes a helper action.
   - A remove stops with a message while a run of that platform is active. The
     settings of the platform stay.
   - The files that it runs are those of the installation folder. A person who
@@ -809,11 +810,19 @@ have this boundary: it builds its images from the files that the person has.
 - **The setup container has the Docker socket** (`lib-host.sh`, `start_setup`): it starts the
   services. It runs as root, only for the time of an install, an update or a command
   such as `platform add`. It has no open port. It mounts the installation folder and
-  nothing else of the computer. The broker and the portal cannot start it: an update
-  starts only on the Docker host. For one click in the portal there is the setup helper
-  (B4): the same image, with only the two actions of an adapter.
-- **Claude Code, Antigravity and Grok** come directly from their makers, at a fixed version
-  with a fixed checksum. Our images do not have them. Codex is in our image.
+  nothing else of the computer. The helper can start it for the jobs in B4.
+- **The program catalog is another trust boundary.** The four official downloads
+  use addresses in the installed release. The setup container compares versions
+  and verifies the selected bytes against the catalog. A repository writer can
+  bypass the waiting period and checks or select an unsafe official version.
+  A compromised vendor can supply a bad build. The catalog cannot redirect
+  downloads or request a downgrade. A return uses only the last saved files
+  and verifies their local checksum. Only the program being checked receives
+  its own sign-in. No work volume, code account or connector is attached.
+- With one container the host command checks the container version before each
+  use. It copies only the known regular files when the version differs. A
+  person who controls that container can run code as the host user on the
+  next command. Previously this happened on the next update.
 - **The command does not need root.** A user who can use Docker has, by this, the power of
   root on most computers. The install does not change this.
 

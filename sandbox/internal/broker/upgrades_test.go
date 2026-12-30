@@ -101,3 +101,34 @@ func TestProgramTrial(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateAccess(t *testing.T) {
+	f := newHelperFix(t)
+	for _, path := range []string{"/api/updates/all", "/api/updates/automatic", "/api/updates/retry?program=grok"} {
+		if r, _ := f.do("POST", path, "", "{}", true); r.StatusCode != 401 && r.StatusCode != 403 {
+			t.Fatalf("%s returned %d", path, r.StatusCode)
+		}
+		if r, _ := f.do("POST", path, pageKey, "{}", false); r.StatusCode != 403 {
+			t.Fatalf("%s without page header returned %d", path, r.StatusCode)
+		}
+	}
+}
+
+func TestAutomaticOnlyPrograms(t *testing.T) {
+	f := newHelperFix(t)
+	f.a.Version = "1.0.0"
+	f.a.Commands = NewCommands("groundcrew", f.a.Version)
+	h := f.h
+	f.there(h)
+	h.inventory("grok 1.0.0")
+	h.upgrades.Offers = map[string]offer{"groundcrew": {Version: "1.1.0"}, "grok": {Version: "1.0.0", Pending: "2.0.0", Wait: "2027-01-01"}}
+	must(t, h.requestUpdate("automatic", ""))
+	f.there(h)
+	if h.viewUpdates().Offers["grok"].Wait == "" {
+		t.Fatal("no waiting date")
+	}
+	h.upgrades.Offers["grok"] = offer{Version: "2.0.0"}
+	if j, ok := h.Next(noWait()); !ok || j.Action != "programs" {
+		t.Fatal(j)
+	}
+}

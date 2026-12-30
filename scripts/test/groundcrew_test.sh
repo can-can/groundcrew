@@ -58,7 +58,7 @@ new_case() {
   PATH="$clean_path"
   export HOME FAKE_DOCKER PATH
   mkdir -p "$repo/scripts" "$repo/skills/groundcrew" "$work" "$HOME" "$FAKE_DOCKER"
-  for f in onboard.sh lib.sh lib-host.sh lib-update.sh lib-platform.sh lib-release.sh lib-helper.sh groundcrew; do
+  for f in onboard.sh lib.sh lib-host.sh lib-update.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh groundcrew; do
     cp "$src/scripts/$f" "$repo/scripts/" 2>/dev/null
   done
   cp "$src/skills/groundcrew/SKILL.md" "$repo/skills/groundcrew/" 2>/dev/null

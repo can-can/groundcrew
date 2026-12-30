@@ -82,9 +82,11 @@ grok   amd64 100 ccc1 - https://example.com/grok
 END
   cat > "$folder/scripts/programs.sh" <<'END'
 case "$1" in
+  --newer) cat "$2"; exit ;;
   --sizes) echo 300; exit ;;
   --list) echo claude; echo agy; echo grok; exit ;;
-  --rows) awk -v a="$2" '$2 == a { print $1, "1.0", $3, $4 }' "$(dirname "$0")/programs.txt"; exit ;;
+  --rows) if [ -s "${GC_PROGRAMS:-}" ]; then cat "$GC_PROGRAMS"; exit; fi
+    awk -v a="$2" '$2 == a { print $1, "1.0", $3, $4 }' "$(dirname "$0")/programs.txt"; exit ;;
 esac
 folder="$1"; shift 2
 echo "programs $*" >> "$FAKE_DOCKER/log"
@@ -92,7 +94,7 @@ mkdir -p "$folder/usr/local/bin"
 for name in "$@"; do
   if [ -f "$FAKE_DOCKER/no_$name" ]; then echo "$name failed: the server gave the error 404"; bad=1
   elif [ -f "$folder/usr/local/bin/$name" ]; then echo "$name ok"; echo "kept $name" >> "$FAKE_DOCKER/log"
-  else echo "$name new" > "$folder/usr/local/bin/$name"; echo "$name ok"; fi
+  else echo "$name ${GC_PORTAL:-new}" > "$folder/usr/local/bin/$name"; echo "$name ok"; fi
 done
 exit "${bad:-0}"
 END
@@ -628,6 +630,33 @@ onboard install
 eq "$code" 0 "exit code"
 [ "$code" = 0 ] || cat "$tmp/err"
 [ "$(grep -n '^commit .*groundcrew-multica-agent:dev' "$FAKE_DOCKER/log" | cut -d : -f 1)" -lt "$(grep -n '^compose up -d' "$FAKE_DOCKER/log" | head -n 1 | cut -d : -f 1)" ] || fail "the services started before the image was there"
+
+new_case "programs: keep a failed program, return one and skip that version until retry"
+installed
+export GC_PORTAL=1
+printf 'claude 2.0 100 aaa2\nagy 2.0 100 bbb2\n' > "$FAKE_DOCKER/list"
+onboard change-programs programs ""
+eq "$code" 0 "programs"
+[ "$code" = 0 ] || cat "$tmp/err"
+eq "$(cat "$FAKE_DOCKER/programs/claude")" "claude 1" "the accepted program"
+eq "$(cat "$FAKE_DOCKER/programs/agy")" "agy new" "the failed program"
+eq "$(cat "$folder/.groundcrew/program-report")" "claude local
+agy failed" "the program checks"
+onboard change-programs return claude
+eq "$code" 0 "return"
+eq "$(cat "$FAKE_DOCKER/programs/claude")" "claude new" "the old files"
+eq "$(cat "$folder/.groundcrew/programs-skip")" "claude 2.0" "the skip list"
+onboard change-programs return claude
+[ "$code" != 0 ] || fail "a second return was allowed"
+echo 'claude 2.0 100 aaa2' > "$FAKE_DOCKER/list"
+onboard change-programs programs ""
+[ "$code" != 0 ] || fail "the returned version came back"
+onboard change-programs retry claude
+eq "$code" 0 "retry"
+onboard change-programs works claude
+eq "$code" 0 "works"
+[ ! -d "$folder/.groundcrew/programs-prev/claude" ] || fail "the old copy is still there"
+unset GC_PORTAL
 
 [ -z "${KEEP-}" ] || cp -R "$tmp" "$KEEP"
 echo "$cases cases, $fails failures"

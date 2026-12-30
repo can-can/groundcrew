@@ -76,10 +76,9 @@ gets the images and builds none.
   connection of the Macs from 8093 on, and the relay from 18081 on. The install says
   this. For a port that you choose:
   `curl -fsSL https://ez2.dev/groundcrew/install.sh | sh -s -- --port 3300`.
-- **Claude Code, Antigravity and Grok** come from their makers, at a fixed version with a
+- **Claude Code, Codex, Antigravity and Grok** come from their makers, at a fixed version with a
   fixed checksum (`scripts/programs.txt`). They are not in our images. When one does not
-  come, the install continues without it, and `groundcrew update` tries again. Codex is
-  open source, and it is in our image.
+  come, the install continues without it, and `groundcrew update` tries again.
 - **Docker Desktop.** A service of Groundcrew needs a port at an address in the network of
   Docker, and Docker Desktop does not give that. So the command starts
   [one container](#one-container) there.
@@ -202,7 +201,7 @@ The services after command 6:
 | `work-init` | Runs one time at each start. It makes the top folders of the volumes and sets their owner. | None |
 
 The container `groundcrew-helper` is beside them. It is the **setup helper**: it adds or removes
-an adapter when you click in the portal. It has the Docker socket, no network and no port
+an adapter or starts an update from the portal. It has the Docker socket, no network and no port
 (`docs/threat-model.md`, B4). The install and each update start it. `docker rm -f groundcrew-helper`
 removes it until then, and the portal shows commands in place of the buttons. Do this also when
 you go to an older commit that has no `scripts/lib-helper.sh`: that version does not remove it.
@@ -760,6 +759,13 @@ stay.
 Start again with `docker compose up -d`.
 
 ### Update
+
+After the first update to a release with this feature, open **Settings → Versions
+and health**. Select **Update all** to update Groundcrew first, then the agent
+programs. The portal can reconnect twice. **Automatic** applies only to agent
+programs and starts off. The settings, sign-ins and active tasks stay in place.
+For the checks and the first task after an update, see [Updates](updates.md).
+Use these commands for a repository installation or when the helper is away.
 
 ```sh
 groundcrew update             # one command, one container

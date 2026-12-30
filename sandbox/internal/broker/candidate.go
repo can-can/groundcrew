@@ -54,7 +54,8 @@ func (m *Manager) checkCandidate(ctx context.Context, p string, startup bool) st
 		}
 		defer c.Close()
 		out, code, _, e := talkTo(ctx, &lockedConn{Conn: c}, d)
-		return out, e == nil && code == 0
+		// A server can need a signal after its last RPC answer.
+		return out, e == nil && (code == 0 || d != nil && d.last() != nil)
 	}
 	// The pristine image must have no credentials before the single sign-in
 	// is copied. No output, including error text from the vendor, goes to the page.
@@ -86,7 +87,7 @@ func (m *Manager) checkCandidate(ctx context.Context, p string, startup bool) st
 			LoggedIn bool `json:"loggedIn"`
 		}
 		if !ok || json.Unmarshal(out, &status) != nil || !status.LoggedIn || bytes.Contains(out, []byte(m.claudeToken())) {
-			return "failed"
+			return "auth-failed"
 		}
 		return "local"
 	}
@@ -101,7 +102,7 @@ func (m *Manager) checkCandidate(ctx context.Context, p string, startup bool) st
 		last = d.last()
 	}
 	if !ok || q.Read(out, last) == nil {
-		return "failed"
+		return "usage-failed"
 	}
 	return "signed"
 }

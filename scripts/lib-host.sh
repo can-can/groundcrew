@@ -395,6 +395,7 @@ sync_command() {
   [ "$remote" != "$(installed_version)" ] || return 0
   if [ -n "$remote" ] && copy_command; then
     command_path="$PWD/scripts/groundcrew"
+    # shellcheck disable=SC2154 # scripts/groundcrew remembers the caller directory.
     cd "$start_dir" || exit 1
     GC_SYNCED=1 exec sh "$command_path" "$@"
   fi
