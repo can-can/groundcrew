@@ -1,0 +1,21 @@
+name: Weekly dependency updates
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+  issues: read
+jobs:
+  renovate:
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - run: npm install --prefix "$RUNNER_TEMP/tool" --ignore-scripts --no-audit --no-fund renovate@45.59.1
+      - run: '"$RUNNER_TEMP/tool/node_modules/.bin/renovate" "$GITHUB_REPOSITORY"'
+        env:
+          RENOVATE_TOKEN: ${{ github.token }}
+          RENOVATE_ONBOARDING: "false"
+          RENOVATE_ALLOW_SCRIPTS: "false"

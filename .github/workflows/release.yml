@@ -12,6 +12,12 @@ run-name: ${{ inputs.step }} ${{ inputs.version }}
 on:
   workflow_dispatch:
     inputs:
+      note:
+        description: Short release note for the portal
+        type: string
+      fixed:
+        description: First release that fixes a security issue, if applicable
+        type: string
       version:
         description: The version, for example 0.1.0
         required: true
@@ -32,6 +38,8 @@ concurrency:
 env:
   VERSION: ${{ inputs.version }}
   GC_BUILDER: release
+  GC_RELEASE_NOTE: ${{ inputs.note }}
+  GC_FIXED: ${{ inputs.fixed }}
 
 jobs:
   # Each machine builds for its own type of computer, with a registry of its own.
