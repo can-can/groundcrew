@@ -459,6 +459,13 @@ function api(u, body, origin, method) {
   if (/^\/api\/macs(\/|$)/.test(p)) return mac.api(w, p, method, json, fail);
   if (p === "/api/skills") return w.skillsDown ? fail(w.skillsDown, "the skills are not readable") : { body: skillsData(w) };
   if (p === "/api/settings") return w.settingsDown ? fail(502, "the settings file is not readable") : { body: settingsData(w) };
+  if (method === "POST" && w.upgrades && p.startsWith("/api/updates/")) {
+    if (p === "/api/updates/manual") w.upgrades.automatic = false;
+    else if (p === "/api/updates/automatic") w.upgrades.automatic = true;
+    else if (p === "/api/updates/all") w.upgrades.busy = "Getting Groundcrew";
+    else return fail(400,"Unexpected action");
+    return {};
+  }
   if (p === "/api/settings/check") { if (w.check.running || w.checkStep) return fail(409, "a check runs now"); w.checkStep = 1; return {}; }
   if (p === "/api/settings/hosts") {
     const bad = json().hosts.find(h => /^[0-9.]+$/.test(h));
@@ -2007,7 +2014,7 @@ async function sample() {
     await check("updates-"+mode+"-"+size,"#settings/health",{...o,prep:x=>{
       x.check=checkResult(ago(1),true);
       x.upgrades={can:true,automatic:mode==="automatic",checked:ago(1),
-        programs:{claude:{version:mode==="new"?"2.1.358":"2.1.354",state:mode==="new"?"New":mode==="returned"?"Returned":"Works",returned:mode==="returned"?"2.1.358":undefined,check:mode==="new"?"local":undefined},codex:{version:"0.179.0",check:mode==="failed"?"failed":undefined},agy:{version:"1.6.1"},grok:{version:"1.0.116"}},
+        programs:{claude:{version:mode==="new"?"2.1.358":"2.1.354",state:mode==="new"?"New":mode==="returned"?"Returned":"Works",returned:mode==="returned"?"2.1.358":undefined,check:mode==="new"?"local":undefined},codex:{version:"0.179.0",check:mode==="failed"?"usage-failed":undefined},agy:{version:"1.6.1"},grok:{version:"1.0.116"}},
         offers:["done","new","offline"].includes(mode)?{}:{claude:{version:"2.1.358",note:"Improves recovery after a network error."},groundcrew:{version:"0.2.0",fixed:"0.2.0",note:"Updates the sandbox tools."},grok:{version:"1.0.122",wait:"2027-01-02"}},
         error:mode==="offline"?"Groundcrew cannot look for updates.":undefined,busy:mode==="busy"?"Waits for 1 run":undefined};
     }},async(p,name)=>{
@@ -2017,6 +2024,20 @@ async function sample() {
       expect(t.includes(want[mode]),name+": "+t);
       expect(!(await cutBoxes(p)).length,name+": cut boxes "+(await cutBoxes(p)).join(", "));
       await full(p,"page-"+name);
+      if (mode==="failed") {
+        await p.locator(".program-updates summary").click();
+        await p.waitForSelector("text=gave no usage data");
+      }
+      if (mode==="available") {
+        await p.click("#update-all");
+        await p.waitForSelector("text=Getting Groundcrew");
+        expect(w.calls.filter(c=>c.startsWith("/api/updates/")).join("")==="/api/updates/all {}", name+": only one update request");
+      }
+      if (mode==="automatic") {
+        await p.click(".program-updates input");
+        await p.waitForSelector(".program-updates input:not(:checked)");
+        expect(!w.upgrades.automatic,name+": switch stays off");
+      }
     });
   }
   await check("settings-versions", "#settings/health", {}, async (p, name) => {

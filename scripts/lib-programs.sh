@@ -1,4 +1,5 @@
 # shellcheck shell=sh
+# shellcheck disable=SC2154,SC2034 # State and image names are shared with onboard.sh.
 # The setup image owns the pinned rows, the previous files and the skip list.
 # It never accepts a path, version or address from the broker.
 program_word() {
@@ -41,7 +42,7 @@ portal_install() {
   log="$state_dir/portal.log"
   exec 8>> "$state_dir/portal.active"
   flock -n 8 || exit 1
-  rm -f "$state_dir/helper.phase" "$state_dir/program-report"
+  rm -f "$state_dir/helper.phase" "$state_dir/helper.progress" "$state_dir/program-report"
   (
     if [ "$action" = update ]; then GC_PORTAL=1 gc-setup update
     else GC_PORTAL=1 sh scripts/onboard.sh change-programs "$action" "$name"; fi
@@ -53,7 +54,7 @@ portal_install() {
     sleep 3
   done
   if wait "$pid"; then
-    helper_end done "$(inventory)" "$(cat "$state_dir/program-report" 2>/dev/null || true)"
+    helper_end "done" "$(inventory)" "$(cat "$state_dir/program-report" 2>/dev/null || true)"
   else
     helper_end failed "$(tail -n 1 "$log")" "$(tail -n 16 "$log" | cut -c 1-500)"
   fi
@@ -69,7 +70,7 @@ save_program() (
   mkdir -p "$stage/prev/$1"
   from="$(docker create "$sandbox_image")"
   trap 'docker rm -f "$from" >/dev/null' EXIT
-  cd "$stage/prev/$1"
+  cd "$stage/prev/$1" || exit 1
   grep "^$1 " ../../current > row
   mkdir -p usr/local/bin usr/local/lib
   docker cp "$from:/usr/local/bin/$1" usr/local/bin/
@@ -80,7 +81,7 @@ save_program() (
 )
 
 restore_program() (
-  cd "$1"
+  cd "$1" || exit 1
   sha256sum -c sums >/dev/null || exit 1
   rm -rf ../../image/usr/local/bin/"$2" ../../image/usr/local/lib/"$2"
   tar -xf files.tar -C ../../image
@@ -154,7 +155,7 @@ prepare_programs() {
           awk -v n="$p" '$1!=n' "$stage/skip" > "$stage/tmp"
           mv "$stage/tmp" "$stage/skip" ;;
         *)
-          answer=failed
+          case "$answer" in usage-failed|auth-failed) ;; *) answer=failed ;; esac
           restore_program "$stage/prev/$p" "$p" || die "Cannot restore $p."
           replace_row "$p" "$stage/current" ;;
       esac
@@ -185,6 +186,7 @@ finish_programs() {
   done
   mv "$stage/skip" "$state_dir/programs-skip"
   mv "$stage/rows" "$state_dir/current"
+  GC_PROGRAMS="$state_dir/current"
   rm -rf "$stage"
   docker rmi groundcrew-sandbox:next >/dev/null 2>&1 || true
 }

@@ -585,6 +585,10 @@ func NewAdminAPI(a *Admin, open bool) *AdminAPI {
 		// Also: another site cannot send this header without a CORS answer,
 		// which the broker never gives.
 		post := r.Method == http.MethodPost || r.Method == http.MethodDelete || r.Method == http.MethodPut
+		if post && s.open && !isLocalAdmin(r) && strings.HasPrefix(r.URL.Path, "/api/updates/") {
+			adminFail(w, http.StatusForbidden, "Updates require an owner sign-in.")
+			return
+		}
 		if post && r.Header.Get("X-Broker-Page") == "" || origin.Check(r) != nil {
 			adminFail(w, http.StatusForbidden, "The request is not from the broker page.")
 			return

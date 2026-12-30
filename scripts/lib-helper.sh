@@ -7,7 +7,7 @@
 # the broker for work with "docker exec" (sandbox-broker helper-wait), and tells about it
 # (helper-note).
 #
-# A job is one of two actions and the name of an adapter of this folder. The helper runs
+# A job is an adapter action or a fixed update action from lib-programs.sh. The helper runs
 # nothing else, and it takes no path, address or command from the broker.
 #
 # In the one container (install/start.sh), the helper is a process of that container.
@@ -190,9 +190,9 @@ helper_loop() {
     # After an update, the files of this program are new. The container, or the loop in
     # install/start.sh, starts it again.
     ! is_release || [ "$(installed_version)" = "$files_version" ] || exit 0
-    if is_release; then
-      if ! (flock -n 8) 8>> "$state_dir/portal.active"; then sleep 2; continue; fi
-      if [ -z "$inventory_sent" ] && (action=inventory; name=""; helper_note done "$(inventory)" ""); then inventory_sent=1; fi
+    if [ -f scripts/programs.txt ]; then
+      if is_release && ! (flock -n 8) 8>> "$state_dir/portal.active"; then sleep 2; continue; fi
+      if [ -z "$inventory_sent" ] && (action=inventory; name=""; helper_note "done" "$(inventory)" ""); then inventory_sent=1; fi
     fi
     if job="$(helper_cmd helper-wait </dev/null)"; then
       gone=""

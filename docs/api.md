@@ -1620,7 +1620,28 @@ this platform. `adapter` is its job, while it works or after it failed: `action`
 `remove`), `state` (`running` or `failed`), `text` (the present step, or the cause), `output` (the
 last lines of a job that failed), and `done` and `total` (the bytes of a download).
 
+#### Updates from the portal
+
+`GET /api/state` includes `upgrades` when a setup helper is configured.
+`programs` maps names to the installed version, first-task state, check and returned
+version. `offers` maps names and `groundcrew` to a version, note, wait date or
+security fix. The response also includes the last successful check, errors,
+automatic setting, progress and terminal command. Reading it makes no download.
+
+A signed-in owner with the page header can send `POST /api/updates/all`,
+`/api/updates/programs`, `/api/updates/retry?program=NAME`,
+`/api/updates/automatic` or `/api/updates/manual`. No body is needed. The response
+is 202 on acceptance, 400 for an unknown action, 409 when the helper is unavailable
+or busy. An open portal without an owner key cannot start these actions.
+
 #### The setup helper
+
+Release jobs are `update` and `programs` with no argument, or `retry`, `return`
+and `works` with one program name in the platform field. Only the broker queues
+the last two. The helper reports installed versions with `inventory`. During a
+job the setup container asks for a `probe` of a candidate or a `startup` check
+of the final image. Neither request accepts an image, URL or command.
+
 
 The setup helper asks the broker for its work. It has no network: it runs the commands
 `helper-wait` and `helper-note` of the broker program in the broker container
@@ -1758,7 +1779,7 @@ image, and the install sends the host checks with `download` each 3 seconds. Unt
 end of the download, these requests answer `409` with the text for the person: a sign-in,
 the first run, a new task and the daily check. The step `sandbox_check` is `todo`.
 
-A program of a different company (Claude Code, Antigravity, Grok) can be away from its
+A program of a different company (Claude Code, Codex, Antigravity, Grok) can be away from its
 address. The install goes on without it and names it in `missing`. The daily check does
 not count it as a fault: it is in `missing` of the check and not in `programs`. Its login
 in the state of the page has `missing: true` and `can_sign_in: false`. `groundcrew

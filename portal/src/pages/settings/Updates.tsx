@@ -83,11 +83,11 @@ export function Updates({ data: u, check }: { data: Upgrades; check?: Settings["
           const v = offers[p],
             s = u.programs[p],
             daily = check?.programs?.find((row) => row.program === p);
-          const failed = s?.check === "failed",
+          const failed = s?.check?.endsWith("failed"),
             missing = check?.missing?.includes(p);
           const issue = failed || missing || daily?.ok === false;
           const detail = failed
-            ? "The sandbox or sign-in check failed. The old version stayed."
+            ? "The old version stayed."
             : missing
               ? "Not in the sandbox"
               : daily?.error ||
@@ -107,9 +107,31 @@ export function Updates({ data: u, check }: { data: Upgrades; check?: Settings["
                   {s?.version || daily?.version || "Version unknown"}
                   {v && ` → ${v.version}`}
                   {v?.wait && <div>Waits until {v.wait}</div>}
-                  {v?.note && <div style={{ overflowWrap: "anywhere" }}>{v.note}</div>}
+                  {v?.note && (
+                    <div
+                      style={{
+                        overflowWrap: "anywhere",
+                        display: "-webkit-box",
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: "vertical",
+                        overflow: "hidden",
+                      }}
+                    >
+                      {v.note}
+                    </div>
+                  )}
                   {p === "grok" && v && <OutLink href="https://docs.x.ai/developers/changelog">Release notes</OutLink>}
                   {detail && <div>{detail}</div>}
+                  {failed && (
+                    <details>
+                      <summary>Log</summary>
+                      {s.check === "usage-failed"
+                        ? "The program started, but the signed-in account gave no usage data."
+                        : s.check === "auth-failed"
+                          ? "The program started, but could not confirm its local sign-in."
+                          : "The sandbox, startup or login file check failed."}
+                    </details>
+                  )}
                   {s?.returned && (
                     <div>
                       The new program failed on a task. Run the task again.

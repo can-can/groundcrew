@@ -555,6 +555,7 @@ func (s *Server) relay(run Run, shim, execd *lockedConn) int {
 	exitedCh := make(chan struct{})
 	markExited := func() { exited.Do(func() { close(exitedCh) }) }
 
+	var signaled atomic.Bool
 	var cutShort atomic.Bool // the program got a SIGTERM before its end
 	var stopOnce sync.Once
 	var killWg sync.WaitGroup
@@ -610,6 +611,10 @@ func (s *Server) relay(run Run, shim, execd *lockedConn) int {
 					continue
 				}
 			case ws.TextMessage:
+				var f wire.TextFrame
+				if json.Unmarshal(b, &f) == nil && f.Type == "signal" {
+					signaled.Store(true)
+				}
 			default:
 				continue
 			}
@@ -696,7 +701,7 @@ func (s *Server) relay(run Run, shim, execd *lockedConn) int {
 	killWg.Wait()
 
 	watch.limit(haveExit && exitCode != 0)
-	watch.endTrial(&exitCode, !haveCode || cutShort.Load())
+	watch.endTrial(&exitCode, !haveCode || cutShort.Load() || signaled.Load())
 	if !haveExit {
 		s.noExit(run)
 	}

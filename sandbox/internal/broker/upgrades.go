@@ -393,7 +393,7 @@ func (h *Helper) completed(n HelperNote) error {
 			}
 			s := u.Programs[f[0]]
 			s.Check = f[1]
-			if s.Check != "failed" {
+			if s.Check == "unsigned" || s.Check == "signed" || s.Check == "local" {
 				s.State = "New"
 				s.Returned = ""
 				s.Pending = ""

@@ -8,6 +8,7 @@ set -u
 f="$FAKE_DOCKER"
 for url in "$@"; do :; done
 case "$url" in
+  */candidate/list) cp "$f/list" "$url"; exit ;;
   "http://docker/images/create?fromImage="*"&tag="*) ;;
   *) echo "fake-pull: unknown call: $*" >&2; exit 64 ;;
 esac
