@@ -9,6 +9,7 @@
 
 # ---- Stage 1b: fetch the pinned GitHub CLI and verify its SHA-256 ----
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS gh
+# renovate: datasource=github-releases depName=cli/cli
 ARG GH_VERSION=2.108.0
 ARG TARGETARCH
 RUN apt-get update \
@@ -43,6 +44,7 @@ RUN sh /programs.sh /out "${TARGETARCH}"
 # static binary: the other one needs a newer glibc and SourceKit. It skips the
 # rules that need SourceKit and names them; the build on the Mac checks them.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS swiftlint
+# renovate: datasource=github-releases depName=realm/SwiftLint
 ARG SWIFTLINT_VERSION=0.65.1
 ARG TARGETARCH
 RUN apt-get update \
@@ -67,7 +69,7 @@ RUN set -eu; \
 # node:22-bookworm-slim
 # ---- macos-run (CLI for macOS jobs and, as linux-run, for Linux jobs), web-fetch (CLI for public web pages), usage (CLI for the usage limits), gc-task (CLI for the task platform), audio-mcp and mobbin-mcp (MCP servers), static Go binaries ----
 # golang:1.26.12. TARGETARCH is the type of the computer for the image.
-FROM --platform=$BUILDPLATFORM golang@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS macosrun
+FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS macosrun
 ARG TARGETARCH
 WORKDIR /src
 COPY sandbox/go.mod sandbox/go.sum ./
@@ -77,7 +79,8 @@ RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags
 COPY scripts/licenses.sh /
 RUN sh /licenses.sh go /licenses/groundcrew/go.txt ./cmd/macos-run ./cmd/web-fetch ./cmd/usage ./cmd/gc-task ./cmd/audio-mcp ./cmd/mobbin-mcp
 
-FROM node@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS public
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS public
+# renovate: datasource=npm depName=playwright-core
 ARG PLAYWRIGHT_VERSION=1.66.1
 
 # Telemetry / phone-home off at build time too (npm and Claude Code).

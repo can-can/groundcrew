@@ -5,7 +5,7 @@
 # Build: sh scripts/build-artifacts.sh   (context: repo root, see .dockerignore)
 
 # golang:1.26.12. TARGETARCH is the type of the computer for the image.
-FROM --platform=$BUILDPLATFORM golang@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS source
+FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS source
 ARG TARGETARCH
 WORKDIR /src
 COPY sandbox/go.mod ./
@@ -20,7 +20,7 @@ RUN git init -q /oa && cd /oa \
 
 # node:22.23.5-bookworm-slim. The build result has only JavaScript: it is the same
 # for each type of computer.
-FROM --platform=$BUILDPLATFORM node@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS build
+FROM --platform=$BUILDPLATFORM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS build
 WORKDIR /src
 COPY --from=source /oa .
 RUN npm ci --no-audit --no-fund
@@ -31,7 +31,7 @@ RUN sh /licenses.sh npm /licenses/open-artifacts.txt
 RUN for part in support cli editors shell frame; do node scripts/build.mjs --only "$part" || exit 1; done \
  && node scripts/build-skill.mjs
 
-FROM node@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+FROM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 COPY --from=build /src/skills/open-artifacts /opt/open-artifacts
 COPY --from=build /src/LICENSE /src/NOTICE /opt/open-artifacts/
 COPY LICENSE /usr/share/licenses/groundcrew/

@@ -2005,7 +2005,7 @@ async function sample() {
   });
   for (const [size,o] of sizes) for (const mode of ["available","offline","returned","new","busy","failed","automatic","done"]) {
     await check("updates-"+mode+"-"+size,"#settings/health",{...o,prep:x=>{
-      x.version="0.1.0";
+      x.check=checkResult(ago(1),true);
       x.upgrades={can:true,automatic:mode==="automatic",checked:ago(1),
         programs:{claude:{version:mode==="new"?"2.1.358":"2.1.354",state:mode==="new"?"New":mode==="returned"?"Returned":"Works",returned:mode==="returned"?"2.1.358":undefined,check:mode==="new"?"local":undefined},codex:{version:"0.179.0",check:mode==="failed"?"failed":undefined},agy:{version:"1.6.1"},grok:{version:"1.0.116"}},
         offers:["done","new","offline"].includes(mode)?{}:{claude:{version:"2.1.358",note:"Improves recovery after a network error."},groundcrew:{version:"0.2.0",fixed:"0.2.0",note:"Updates the sandbox tools."},grok:{version:"1.0.122",wait:"2027-01-02"}},
