@@ -160,7 +160,7 @@ new_case "an install runs at the time of the click: the job waits, and it comes 
 with_helper "add acme" "add acme"
 mkdir -p "$repo/.groundcrew/lock"
 echo "1 other-computer" > "$repo/.groundcrew/lock/pid"
-echo '! grep -q "Waiting for" "$FAKE_DOCKER/notes" 2>/dev/null || rm -rf .groundcrew/lock' > "$FAKE_DOCKER/on_sleep"
+echo '! grep -q "Waiting for" "$FAKE_DOCKER/notes" 2>/dev/null || rm -rf .groundcrew/lock "$FAKE_DOCKER/on_sleep"' > "$FAKE_DOCKER/on_sleep"
 onboard helper
 notes .state "waiting,running,done"
 eq "$(jq -r 'select(.state != "done") | .text' "$FAKE_DOCKER/notes" | uniq | head -n 2 | paste -s -d , -)" "Waiting for the end of the install or update,Getting the adapter" "the steps"
