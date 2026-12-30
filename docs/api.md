@@ -1632,7 +1632,7 @@ A signed-in owner with the page header can send `POST /api/updates/all`,
 `/api/updates/programs`, `/api/updates/retry?program=NAME`,
 `/api/updates/automatic` or `/api/updates/manual`. No body is needed. The response
 is 202 on acceptance, 400 for an unknown action, 409 when the helper is unavailable
-or busy. An open portal without an owner key cannot start these actions.
+or busy. A portal started with `--admin-open` cannot start these actions from a browser.
 
 #### The setup helper
 
