@@ -238,7 +238,7 @@ program_title() { case "$1" in claude) echo "Claude Code" ;; codex) echo Codex ;
 # read_sandbox sets $key for this version, and $number, $id and $late from the file
 # sandbox. For a different version, these are 0 and empty.
 read_sandbox() {
-  key="$({ echo "$GC_IMAGE_SANDBOX"; grep -v '^#' scripts/programs.txt; } | sha12)"
+  key="$({ echo "$GC_IMAGE_SANDBOX"; sh scripts/programs.sh --rows "$(engine_arch)"; } | sha12)"
   number=0 id="" late=""
   if read -r has has_number has_id has_late 2>/dev/null < "$state_dir/sandbox" && [ "$has" = "$key" ]; then
     number="$has_number" id="$has_id" late="$has_late"

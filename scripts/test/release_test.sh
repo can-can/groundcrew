@@ -49,7 +49,7 @@ digest() { printf 'sha256:%s\n' "$(printf '%s00000000000000000000000000000000000
 # digit: it makes the images of the broker and of the sandbox different.
 release() {
   mkdir -p "$folder/scripts" "$folder/opensandbox" "$folder/adapters/github-issues" "$folder/adapters/multica"
-  for f in onboard.sh lib.sh lib-update.sh lib-platform.sh lib-release.sh lib-helper.sh setup.sh tested-engines.txt; do
+  for f in onboard.sh lib.sh lib-update.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh tested-engines.txt; do
     cp "$src/scripts/$f" "$folder/scripts/" 2>/dev/null
   done
   cp "$src/compose.yml" "$folder/"

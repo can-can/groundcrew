@@ -78,6 +78,9 @@ broker_bin=/usr/local/bin/sandbox-broker
 . scripts/lib-helper.sh
 # shellcheck source=scripts/lib-release.sh
 . scripts/lib-release.sh
+. scripts/lib-programs.sh
+GC_PROGRAMS="$state_dir/current"
+export GC_PROGRAMS
 # A release has no version from before the adapter for Multica.
 moving=0
 multica_inside() { false; }
@@ -680,6 +683,18 @@ case "$cmd" in
     [ $# -eq 0 ] || usage
     cli
     ;;
+  portal)
+    is_release && [ "$#" = 2 ] || usage
+    portal_install "$1" "$2" ;;
+  change-programs)
+    is_release && [ "$#" = 2 ] && program_word "$1" "$2" || usage
+    program_action="$1" program_name="$2"
+    if [ "$1" = works ]; then
+      lock
+      rm -rf "$state_dir/programs-prev/$2"
+    else
+      update 0
+    fi ;;
   helper) # the program of the setup helper (lib-helper.sh)
     [ $# -eq 0 ] || usage
     helper_loop

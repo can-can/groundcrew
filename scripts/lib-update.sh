@@ -395,7 +395,13 @@ update() {
 
   echo "== 1/4 New version (the services continue) =="
   write_settings
-  build_images all
+  if [ -n "${program_action:-}" ]; then
+    [ "$kept" = 1 ] || die "No previous image for a safe return."
+    prepare_programs
+  else
+    program_phase "Getting Groundcrew"
+    build_images all
+  fi
   version="${commit:-dev}"
   docker compose pull -q --policy missing --ignore-buildable || die "An image is not available. The lines above tell the cause."
   check_macs_port
@@ -412,6 +418,15 @@ update() {
       if [ "$kept" = 0 ]; then
         ending="$active" why="can be lost, because there is no copy of the old version to go back to"
       fi
+      while [ "$ending" -gt 0 ] && [ -n "${GC_PORTAL:-}" ]; do
+        program_phase "Waits for $ending run(s)"
+        sleep 5
+        numbers="$(run_numbers)" || stop_for_runs
+        # shellcheck disable=SC2086
+        set -- $numbers
+        active="$1" ending="$2"
+        [ "$kept" = 1 ] || ending="$active"
+      done
       if [ "$ending" -gt 0 ]; then
         count=0
         if [ "$restart_now" = 0 ]; then
@@ -432,6 +447,7 @@ update() {
     with="$with multica"
   fi
 
+  program_phase "Starting services and checking runs"
   echo "== 3/4 Start (do not stop this command) =="
   trap '' HUP INT TERM
   # shellcheck disable=SC2329 # The functions below call docker.
@@ -454,6 +470,14 @@ update() {
   elif ! adapters_back "$with"; then
     cause="No connection of an adapter to the new version:$not_back."
   fi
+  if [ -z "$cause" ] && [ -n "${GC_PORTAL:-}" ]; then
+    for p in $(sh scripts/programs.sh --list); do
+      if ! printf '{"action":"startup","platform":"%s","state":"running"}' "$p" | helper_cmd helper-note >/dev/null; then
+        cause="The new sandbox cannot start $p."
+        break
+      fi
+    done
+  fi
   if [ -n "$cause" ]; then
     if [ "$can_return" = 0 ]; then
       moving=0
@@ -462,6 +486,7 @@ update() {
     go_back "$cause"
   fi
 
+  [ -z "${program_action:-}" ] || finish_programs
   echo "== 4/4 Result =="
   # The version before this one can come back until here: it reads its own copy.
   [ "$moving" = 1 ] || multica_forget

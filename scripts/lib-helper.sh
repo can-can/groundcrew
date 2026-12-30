@@ -133,7 +133,14 @@ helper_job() {
           return 0 ;;
       esac ;;
     *)
-      helper_end failed "The setup helper cannot do this." ""
+      if is_release && program_word "$action" "$name"; then
+        portal_job || helper_end failed "The setup image could not start the update." ""
+      else
+        echo "Rejected an unknown setup job." >&2
+        action="$(printf %s "$action" | tr -cd 'a-z-')"
+        name="$(printf %s "$name" | tr -cd 'a-z0-9-')"
+        helper_end failed "The setup helper cannot do this." ""
+      fi
       return 0 ;;
   esac
   wait_for_install || return 0
@@ -176,16 +183,21 @@ helper_loop() {
   # A lock of a helper that stopped in the middle.
   [ "$(sed -n 's/^[0-9]* //p' "$state_dir/lock/pid" 2>/dev/null)" != "$helper_name" ] || rm -rf "$state_dir/lock"
   give_files
-  files_version=""
+  inventory_sent="" files_version=""
   ! is_release || files_version="$(installed_version)"
   gone=""
   while :; do
     # After an update, the files of this program are new. The container, or the loop in
     # install/start.sh, starts it again.
     ! is_release || [ "$(installed_version)" = "$files_version" ] || exit 0
+    if is_release; then
+      if ! (flock -n 8) 8>> "$state_dir/portal.active"; then sleep 2; continue; fi
+      if [ -z "$inventory_sent" ] && (action=inventory; name=""; helper_note done "$(inventory)" ""); then inventory_sent=1; fi
+    fi
     if job="$(helper_cmd helper-wait </dev/null)"; then
       gone=""
       action="${job%% *}" name="${job#* }"
+      [ "$name" != "$job" ] || name=""
       [ -z "$job" ] || helper_job
       continue
     fi

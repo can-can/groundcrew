@@ -173,7 +173,7 @@ cp opensandbox/sandbox.toml tree/opensandbox/
 cp adapters/github-issues/compose.yml adapters/github-issues/manifest.json tree/adapters/github-issues/
 cp adapters/multica/compose.yml adapters/multica/manifest.json adapters/multica/update.sh tree/adapters/multica/
 cp -R skills/groundcrew tree/skills/
-for f in groundcrew onboard.sh lib.sh lib-host.sh lib-update.sh lib-platform.sh lib-release.sh lib-helper.sh setup.sh programs.sh programs.txt tested-engines.txt; do
+for f in groundcrew onboard.sh lib.sh lib-host.sh lib-update.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh programs.sh programs.txt tested-engines.txt; do
   cp "scripts/$f" tree/scripts/
 done
 rm .dockerignore

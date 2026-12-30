@@ -142,6 +142,14 @@ update() {
     # the old version runs. Then its files are the correct ones.
     if [ -f "$state/updating" ]; then rm -rf "$state/before"; else put_back; fi
   fi
+  # Keep the installed program pins when a release ships newer defaults.
+  if [ ! -s "$state/current" ] && [ -f "$folder/scripts/programs.txt" ] && grep -q '^codex ' "$folder/scripts/programs.txt"; then
+    sh "$folder/scripts/programs.sh" --rows "$(docker version --format '{{.Server.Arch}}')" > "$state/current.new"
+    mv "$state/current.new" "$state/current"
+  fi
+  if [ -n "${GC_PORTAL:-}" ]; then
+    newer "$(version_in "$tree")" "$(version_in "$folder")" || die "The release is not newer."
+  fi
   keep_files
   write_files
   code=0
