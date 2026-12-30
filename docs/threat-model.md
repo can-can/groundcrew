@@ -794,14 +794,32 @@ Code: `install/install.sh`, `install/start.sh`, `scripts/lib-release.sh`,
 have this boundary: it builds its images from the files that the person has.
 
 - **What a person trusts.** `install.sh` comes over HTTPS from `ez2.dev`, and the shell
-  of the person runs it with the rights of that user. A person who controls that
-  website, or the registry account that has our images, controls each computer that
-  installs or updates after that. There is no signature on the script or on the images.
-  The workflow `.github/workflows/release.yml` builds the images on machines of GitHub,
-  from the branch `main`. A person who has write access to the repository can start it.
-  A release takes three images (execd, relay, artifacts) again from the registry when their
-  inputs did not change (`release.sh`, `publish_changed`). So after a change of the registry
-  by another person, check or delete the tags `inputs-*` before the next release.
+  of the person runs it with the rights of that user. Until client-side signature
+  verification is enabled in the installer, a person who controls that website, or
+  the registry account that has our images, controls each computer that installs or
+  updates after that.
+- **Release signing and pipeline boundaries.** The workflow
+  `.github/workflows/release.yml` builds and tests releases on GitHub-hosted Linux
+  runners from `refs/heads/main`. Its baseline commit comes from the highest
+  verified signed `release.env` certificate (OID `1.3.6.1.4.1.57264.1.13`,
+  repository ID `1515771191`), never from mutable tags. Only the isolated `sign`
+  job has `id-token: write`; it checks out no repository code, runs no repository
+  scripts, uses no caches, and signs `release.env` into `release.env.bundle` with
+  digest-pinned Sigstore `cosign` bound to `can-can/groundcrew`,
+  `.github/workflows/release.yml@refs/heads/main`, and repository ID `1515771191`.
+  Reusable images (`execd`, `relay`, `artifacts`) come only from the previous
+  verified signed release's `images.env` digest (`release.sh`, `reused_digest`),
+  never mutable `inputs-*` tags, and `:latest` moves only after signing by the
+  immutable digest inside the signed `release.env`.
+- **GitHub account boundaries for automated updates.** Dependency auto-merge
+  (`.github/workflows/deps-update.yml`) and automatic dependency releases rely on
+  three GitHub settings: the agent GitHub App has no `Workflows` or `Packages`
+  write permission; only the owner can approve the `release` environment (with 2FA
+  enabled on the GitHub account); and branch protection on `main` blocks force
+  pushes and deletion. A direct push of an allowlisted minor/patch bump to `main`
+  skips the 3-day pull request wait, so harm requires both a compromised writer
+  and a compromised upstream dependency. Write and signing workflows never use
+  workflow caches and never run repository scripts in privileged jobs.
 - **One value fixes all the rest.** `release.env` on the website has the version and the
   digest (SHA-256) of the setup image. The setup image has the digests of all other
   images (`images.env`) and the checksums of the agent programs
@@ -1006,8 +1024,10 @@ Each item was checked in the code.
 - **Not tested on each Docker engine.** `scripts/tested-engines.txt` has those that were
   tested. Docker Desktop is not one of them. The bind address of the relay and of the
   sandbox ports depends on the engine.
-- **No signature on a release** (B8). The digests protect against a changed registry, not
-  against a changed website.
+- **Client-side signature verification is not enabled yet** (B8). The release
+  workflow signs `release.env` with Sigstore `cosign`, but `install.sh` and
+  `groundcrew update` do not verify `release.env.bundle` yet; verification follows
+  once the first Groundcrew signature is verified.
 - **The terms of each provider are yours to read.** Groundcrew runs the official
   programs with your own sign-in. It does not know the terms of your subscription.
 - **Some names of Multica are in the code** (see the table "Names" in

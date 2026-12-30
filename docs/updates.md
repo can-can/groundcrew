@@ -57,14 +57,65 @@ a return, then records the bad version in `programs-skip`.
 | Debian packages and Debian, distroless, Alpine, Go, Node and Docker images | Dockerfiles, compose and build scripts | All suites and real install. Debian packages resolve at image build time. |
 | Build and test utilities | `sandbox/Makefile`, `scripts/test/suites.sh`, workflows | CI and Linux suites |
 
-Renovate runs weekly with the built-in GitHub token. Enable permission for
-Actions to create pull requests. Dependabot handles the Actions pins.
+CI (`.github/workflows/ci.yml`) runs all eight suites on GitHub-hosted Linux
+runners for the public repository (`lint`, `scripts`, `broker`, `others`,
+`portal`, `pages`, `race`, `mesh`).
+
+Renovate (`.github/workflows/renovate.yml`) runs daily using a digest-pinned
+`renovate/renovate` image with `RENOVATE_ALLOW_SCRIPTS=false` and the built-in
+GitHub token. Enable permission for Actions to create pull requests. Each
+dependency gets its own pull request (Playwright's two pins are grouped).
+Dependabot handles GitHub Actions pins.
+
+A shared reusable change gate (`.github/workflows/gate.yml`) runs only `git`
+and an embedded validator — no repository scripts and no workflow caches. It
+enforces the allowlist: minor and patch bumps of Go and npm libraries (0.x
+minor counts as major), base image digest rebuilds and patches (`golang`,
+`node`, `debian`, `alpine`, `distroless`), sandbox tools (`gh`, `SwiftLint`,
+`Playwright` with paired checksums), and lint tools in `sandbox/Makefile`.
+Major versions, services (`OpenSandbox`, `OpenConnector`, `Open Artifacts`,
+`Multica CLI`), the Docker engine, workflow files, modified test scripts,
+product code, and any tampered dependency file wait for a person. Security
+acceleration requires a GitHub-reviewed advisory
+(`api.github.com/advisories?type=reviewed`); pull request titles and labels
+are ignored.
+
+`.github/workflows/deps-update.yml` runs daily, selects at most one eligible
+pull request (after the 3-day wait, or immediately for a reviewed security
+fix), runs all eight suites and a clean-machine install with zero repository
+permissions or secrets, re-runs failed suites three times on unchanged `main`
+to spot flaky tests, merges only the exact tested commit SHA without running
+repository scripts, and maintains one GitHub issue (`Dependencies that wait
+for a person`) for waiting or failed items.
+
+`.github/workflows/release.yml` runs daily and on manual dispatch. It reads
+the baseline commit SHA from the highest verified signed `release.env`
+certificate (OID `1.3.6.1.4.1.57264.1.13`, repository ID `1515771191`) and
+evaluates `baseline..HEAD` through the same change gate. Allowlisted
+dependency-only changes release automatically on a weekly schedule (or same
+day for a reviewed security fix) with zero manual inputs. Product code, major
+versions, services, modified tests, missing or unverified baselines, and
+manual dispatches require one owner approval in the `release` environment.
+After all eight suites pass, `release.sh` builds per-architecture images,
+reuses `execd`, `relay` and `artifacts` only by verified digests from the
+previous signed release (never mutable `inputs-*` tags), passes immutable
+digests between `images` and `join`, and tests fresh installs (`direct`,
+`container`) plus `upgrade` (active run, deliberately broken rollback, and
+rollback compatibility unless `GC_MANUAL_BELOW` covers the previous version).
+Only the isolated `sign` job has `id-token: write`; it checks out no code,
+runs no repository scripts, signs `release.env` with digest-pinned Sigstore
+`cosign`, verifies the commit SHA and repository ID, publishes `release.env`,
+`release.env.bundle`, `install.sh` and `agent.md` to GitHub Releases, and
+moves `:latest` afterwards by the digest inside the signed `release.env`.
+Client-side signature verification during install/update and automatic
+Groundcrew updates in the portal follow once Groundcrew's first signature is
+verified.
+
 Review source commits, patches and corresponding checksums when a version
-changes. Never remove a checksum to get a build to pass. The default CI
-covers six suites. Before merge, record the full Linux run including pages
-and race, and a real install, in the pull request. There is no automatic
-merge or release. For a security release set the release workflow's fixed
-version and short note. These become GC_FIXED and GC_NOTE in release.env.
+changes manually. Never remove a checksum to get a build to pass. For a manual
+security or non-rollbackable release, set `fixed`, `note`, `manual_below` and
+`decide_note` in the release workflow inputs; these become `GC_FIXED`,
+`GC_NOTE`, `GC_MANUAL_BELOW` and `GC_DECIDE_NOTE` in `release.env`.
 
 The Mac tools are separate. A later Mac helper could consume a catalog and
 wait for idle machines before changing Xcode or the build VM. Large VM images

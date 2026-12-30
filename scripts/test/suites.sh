@@ -69,8 +69,10 @@ scripts() {
   part onboard-bash32 "${on[@]}" bash:3.2 bash -c 'apk add -q git jq; ln -sf /usr/local/bin/bash /bin/sh; sh /gc/scripts/test/onboard_test.sh' &
   part setup "${on[@]}" alpine:3 sh /gc/scripts/test/setup_test.sh &
   part catalog "${on[@]}" --network none -w /gc "$node_image" node --test scripts/catalog.test.mjs &
+  part gate "${on[@]}" alpine:3 sh -c 'apk add -q git nodejs && node --test /gc/scripts/test/gate_test.mjs' &
   part programs "${on[@]}" --network none alpine:3 sh /gc/scripts/test/programs_test.sh &
   part release "${on[@]}" --network none alpine:3 sh /gc/scripts/test/release_test.sh &
+  part release-sh "${on[@]}" alpine:3 sh -c 'apk add -q git && sh /gc/scripts/test/release_sh_test.sh' &
   part start "${on[@]}" --network none alpine:3 sh /gc/scripts/test/start_test.sh &
   part install "${on[@]}" --network none alpine:3 sh /gc/scripts/test/install_test.sh &
   # shellcheck disable=SC2016
@@ -78,7 +80,7 @@ scripts() {
   part groundcrew "${on[@]}" alpine:3 sh -c 'apk add -q git && sh /gc/scripts/test/groundcrew_test.sh' &
   part join "${on[@]}" --network none bash:3.2 bash /gc/scripts/test/join_test.sh &
   part join-linux "${on[@]}" --network none bash:3.2 bash /gc/scripts/test/join_linux_test.sh &
-  part shellcheck "${on[@]}" -w /gc koalaman/shellcheck:stable -S warning linux/join.sh adapters/multica/check-instructions.sh scripts/programs.sh scripts/lib-programs.sh scripts/lib-release.sh scripts/lib-helper.sh scripts/release.sh scripts/release-list.sh scripts/test/release_test.sh scripts/test/install_real.sh scripts/test/helper_test.sh scripts/lib-host.sh install/start.sh install/install.sh scripts/test/start_test.sh scripts/test/install_test.sh scripts/test/suites.sh scripts/test/join_linux_test.sh &
+  part shellcheck "${on[@]}" -w /gc koalaman/shellcheck:stable -S warning linux/join.sh adapters/multica/check-instructions.sh scripts/programs.sh scripts/lib-programs.sh scripts/lib-release.sh scripts/lib-helper.sh scripts/release.sh scripts/release-list.sh scripts/test/release_test.sh scripts/test/release_sh_test.sh scripts/test/install_real.sh scripts/test/helper_test.sh scripts/lib-host.sh install/start.sh install/install.sh scripts/test/start_test.sh scripts/test/install_test.sh scripts/test/suites.sh scripts/test/join_linux_test.sh &
   parts
 }
 
