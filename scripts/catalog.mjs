@@ -27,6 +27,18 @@ export function select(version,previous,today,fixed) {
   return {version,wait:date(Date.parse(today)+3*86400000)};
 }
 
+// The installer already knows the architecture. It expects four fields.
+export function installerPin(line, arch) {
+  const [kind, name, cpu, version, bytes, digest, ...extra] = line.split(" ");
+  assert.equal(kind, "program");
+  assert.equal(cpu, arch);
+  assert.equal(extra.length, 0);
+  assert.match(name, /^(claude|codex|agy|grok)$/);
+  assert.match(bytes, /^[1-9][0-9]{0,9}$/);
+  assert.match(digest, /^([a-f0-9]{64}|[a-f0-9]{128})$/);
+  return [name, manifestVersion(version), bytes, digest].join(" ");
+}
+
 function verifyClaude(file,v,cpu,dir) {
   const root="https://downloads.claude.ai/claude-code-releases/"+v+"/";
   for (const name of ["manifest.json","manifest.json.sig"]) run("curl",["-fsSL",root+name,"-o",join(dir,name)]);
@@ -47,7 +59,9 @@ function verifyCodex(version,dist,dir){
   const lock=JSON.parse(readFileSync(join(dir,"package-lock.json")));
   assert.equal(lock.packages["node_modules/@openai/codex"].integrity,dist.integrity);
   const report=run("npm",["audit","signatures","--json"],{cwd:dir});
-  assert.equal(JSON.parse(report).invalid.length,0);
+  const {invalid, missing} = JSON.parse(report);
+  assert.equal(invalid.length,0);
+  assert.equal(missing.length,0);
 }
 
 function discover(p,arch) {
@@ -115,7 +129,7 @@ async function main(){
       let selected=was;
       if(compare(next.version,current)>0){
         if(next.wait){
-          lines.push(["pending",p,arch,next.version,next.wait,data.sha||"-"].join(" "));
+          lines.push(["pending",p,arch,next.version,next.wait,(next.version===data.version?data.sha:pending?.[5])||"-"].join(" "));
         }else{
           const dir=mkdtempSync(join(tmpdir(),"verify-"));
           try{
@@ -124,7 +138,7 @@ async function main(){
         }
       }
       const v=selected.split(" ")[3];
-      pins.push(selected.slice(8));
+      pins.push(installerPin(selected, arch));
       lines.push(selected);
       if(selected===was){
         const note=old.find(l=>l.startsWith("note "+p+" "+arch+" "+v+" "));

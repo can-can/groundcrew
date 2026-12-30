@@ -84,6 +84,10 @@ that a test can catch belongs in a test, not here.
 
 **Update and restart**
 
+- The catalog has a processor column. The installer's GC_PROGRAMS file
+  does not. Test the generated pins with programs.sh --rows. The installer
+  silently falls back to its defaults for an invalid row.
+
 - `scripts/onboard.sh update` keeps the runs. A new start of Docker or of the
   computer ends them.
 - A new folder in a volume must be in `new_folders` (`scripts/lib-update.sh`):
