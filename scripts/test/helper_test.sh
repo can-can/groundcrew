@@ -13,7 +13,7 @@ set -u
 cat > "$tmp/bin/sleep" <<'END'
 #!/bin/sh
 [ "$1" != 2 ] || /bin/sleep 0.05
-echo $(($(date +%s) + $1)) > "$FAKE_DOCKER/now"
+echo $(($(date +%s) + $1)) > "$FAKE_DOCKER/now.$$" && mv -f "$FAKE_DOCKER/now.$$" "$FAKE_DOCKER/now"
 [ ! -f "$FAKE_DOCKER/on_sleep" ] || . "$FAKE_DOCKER/on_sleep"
 END
 
@@ -25,7 +25,9 @@ cat > "$tmp/bin/docker" <<END
 case "\$*" in
   "pull -q "* | "compose build"* | "compose up"* | "compose rm"*)
     n=0
-    while [ -n "\${GC_HELPER:-}" ] && [ "\$n" -lt 40 ] && ! tail -n 1 "\$FAKE_DOCKER/notes" 2>/dev/null | grep -qF "\"\$(cat .groundcrew/helper.phase)\""; do
+    while [ -n "\${GC_HELPER:-}" ] && [ "\$n" -lt 40 ]; do
+      phase="\$(cat .groundcrew/helper.phase 2>/dev/null || true)"
+      [ -n "\$phase" ] && tail -n 1 "\$FAKE_DOCKER/notes" 2>/dev/null | grep -qF "\"\$phase\"" && break
       n=\$((n + 1))
       /bin/sleep 0.1
     done
@@ -188,14 +190,20 @@ notes .state "running,done"
 [ -d /small ] || { echo "helper_test: there is no small disk. Use docker run --tmpfs /small:size=2m" >&2; exit 1; }
 full_disk() {
   touch /small/filling
-  echo 'while [ -e /small/filling ]; do dd if=/dev/zero bs=1k >> /small/fill; done >/dev/null 2>&1 &
-while [ "$(df -Pk /small | awk "END { print \$4 }")" -gt 0 ]; do :; done' > "$FAKE_DOCKER/on_$1"
+  echo '(while [ -e /small/filling ]; do dd if=/dev/zero bs=1k >> /small/fill 2>/dev/null; /bin/sleep 0.05; done) >/dev/null 2>&1 &
+echo $! > "$FAKE_DOCKER/filler.pid"
+while [ "$(df -Pk /small | awk "END { print \$4 }")" -gt 0 ]; do /bin/sleep 0.02; done' > "$FAKE_DOCKER/on_$1"
   # Without an end of the job, the test stops the helper.
   echo 'echo x >> "$FAKE_DOCKER/sleeps"; [ "$(wc -l < "$FAKE_DOCKER/sleeps")" -lt 300 ] || kill -9 "$PPID"' > "$FAKE_DOCKER/on_sleep"
 }
 empty_disk() {
   rm -f /small/filling
-  /bin/sleep 0.2
+  if [ -f "$FAKE_DOCKER/filler.pid" ]; then
+    pid="$(cat "$FAKE_DOCKER/filler.pid")"
+    kill "$pid" 2>/dev/null || true
+    while kill -0 "$pid" 2>/dev/null; do /bin/sleep 0.05; done
+    rm -f "$FAKE_DOCKER/filler.pid"
+  fi
   rm -rf /small/*
 }
 

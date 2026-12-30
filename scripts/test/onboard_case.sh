@@ -19,14 +19,15 @@ cp "$src/scripts/test/fake-docker" "$tmp/bin/docker"
 cat > "$tmp/bin/sleep" <<'END'
 #!/bin/sh
 echo "sleep $*" >> "$FAKE_DOCKER/log"
-echo $(($(date +%s) + $1)) > "$FAKE_DOCKER/now"
+echo $(($(date +%s) + $1)) > "$FAKE_DOCKER/now.$$" && mv -f "$FAKE_DOCKER/now.$$" "$FAKE_DOCKER/now"
 [ ! -f "$FAKE_DOCKER/on_sleep" ] || . "$FAKE_DOCKER/on_sleep"
 END
 # The fake date gives the fake clock for "date +%s".
 cat > "$tmp/bin/date" <<'END'
 #!/bin/sh
 [ "$*" = +%s ] || exec /bin/date "$@"
-cat "$FAKE_DOCKER/now" 2>/dev/null || echo 1000
+v="$(cat "$FAKE_DOCKER/now" 2>/dev/null || true)"
+echo "${v:-1000}"
 END
 chmod +x "$tmp/bin/docker" "$tmp/bin/sleep" "$tmp/bin/date"
 PATH="$tmp/bin:$PATH"

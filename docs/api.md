@@ -1625,14 +1625,21 @@ last lines of a job that failed), and `done` and `total` (the bytes of a downloa
 `GET /api/state` includes `upgrades` when a setup helper is configured.
 `programs` maps names to the installed version, first-task state, check and returned
 version. `offers` maps names and `groundcrew` to a version, note, wait date or
-security fix. The response also includes the last successful check, errors,
-automatic setting, progress and terminal command. Reading it makes no download.
+security fix. The response also includes the last successful check (`checked`),
+whether a check runs now (`checking`), errors, automatic setting, progress and
+terminal command. Reading it makes no download. A failed check keeps the
+previously found `offers`, records the actual cause (network, HTTP 404, or
+upstream HTTP error) and retries automatically with growing intervals (1 min up
+to 24 h). Stopping the broker during a check writes no error.
 
 A signed-in owner with the page header can send `POST /api/updates/all`,
 `/api/updates/programs`, `/api/updates/retry?program=NAME`,
-`/api/updates/automatic` or `/api/updates/manual`. No body is needed. The response
-is 202 on acceptance, 400 for an unknown action, 409 when the helper is unavailable
-or busy. A portal started with `--admin-open` cannot start these actions from a browser.
+`/api/updates/automatic`, `/api/updates/manual` or `/api/updates/check`. No body
+is needed. The response is 202 on acceptance, 400 for an unknown action, 409
+when the helper is unavailable or busy (`check` does not require the setup
+helper, shares an in-flight check, and reuses a recent check within 30 seconds
+so repeated clicks do not send many requests). A portal started with
+`--admin-open` cannot start these actions from a browser.
 
 #### The setup helper
 

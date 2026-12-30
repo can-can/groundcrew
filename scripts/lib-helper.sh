@@ -26,7 +26,15 @@ progress_file="$state_dir/progress"
 phase() {
   [ -n "${GC_HELPER:-}" ] || return 0
   rm -f "$state_dir/helper.progress"
-  printf '%s\n' "$1" > "$state_dir/helper.phase" || true
+  if printf '%s\n' "$1" > "$state_dir/helper.phase.new" 2>/dev/null; then
+    mv -f "$state_dir/helper.phase.new" "$state_dir/helper.phase" 2>/dev/null || {
+      rm -f "$state_dir/helper.phase.new"
+      printf '%s\n' "$1" > "$state_dir/helper.phase" 2>/dev/null || true
+    }
+  else
+    rm -f "$state_dir/helper.phase.new"
+    printf '%s\n' "$1" > "$state_dir/helper.phase" 2>/dev/null || true
+  fi
 }
 
 # give_files gives the files of $state_dir to the person: the user of the helper is root.
@@ -154,11 +162,13 @@ helper_job() {
   job_process=$!
   told="" quiet=0
   while kill -0 "$job_process" 2>/dev/null; do
-    now="$(cat "$state_dir/helper.phase" "$state_dir/helper.progress" 2>/dev/null || true)"
+    step="$(cat "$state_dir/helper.phase" 2>/dev/null || true)"
+    prog="$(cat "$state_dir/helper.progress" 2>/dev/null || true)"
+    now="$step|$prog"
     quiet=$((quiet + 1))
     # The broker has a time limit for a helper that says nothing.
-    if [ -n "$now" ] && { [ "$now" != "$told" ] || [ "$quiet" -gt 5 ]; }; then
-      if helper_note running "$(cat "$state_dir/helper.phase")" ""; then told="$now" quiet=0; fi
+    if [ -n "$step" ] && { [ "$now" != "$told" ] || [ "$quiet" -gt 5 ]; }; then
+      if helper_note running "$step" ""; then told="$now" quiet=0; fi
     fi
     sleep 2
   done

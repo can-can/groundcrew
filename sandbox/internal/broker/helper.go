@@ -84,17 +84,30 @@ type Helper struct {
 	Ctx  context.Context  // the end of the broker (nil: never)
 	Now  func() time.Time // nil: time.Now
 
-	upgrades upgradeState
-	trials   map[string]*trialCount
-	waitTime time.Duration // 0: helperWait; for tests
+	upgrades       upgradeState
+	trials         map[string]*trialCount
+	waitTime       time.Duration   // 0: helperWait; for tests
+	programListURL string          // "": programList; for tests
+	releaseListURL string          // "": releaseList; for tests
+	httpClient     *http.Client    // nil: 20s default client; for tests
+	checkInterval  time.Duration   // 0: defaultCheckInterval; for tests
+	retryDelays    []time.Duration // nil: defaultRetryDelays; for tests
+	minCheckGap    time.Duration   // 0: defaultMinCheckGap; for tests
 
-	mu      sync.Mutex
-	loaded  bool
-	started time.Time     // when this broker read the file
-	job     helperState   // zero: none
-	waits   int           // the open questions for work
-	seen    time.Time     // the last sign of the helper
-	news    chan struct{} // closes when there is a new job
+	mu              sync.Mutex
+	loaded          bool
+	started         time.Time     // when this broker read the file
+	job             helperState   // zero: none
+	waits           int           // the open questions for work
+	seen            time.Time     // the last sign of the helper
+	news            chan struct{} // closes when there is a new job
+	updatesClosed   bool
+	checking        bool
+	checkDone       chan struct{}
+	checkWake       chan struct{}
+	lastCheck       time.Time
+	lastManualCheck time.Time
+	checkFails      int
 }
 
 // helperState is the state file. State is asked (no helper told about the job), running or
@@ -489,7 +502,16 @@ func (h *Helper) Forget(platform string) {
 
 func (h *Helper) routes(mux *http.ServeMux, auth func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("POST /api/updates/{action}", auth(func(w http.ResponseWriter, r *http.Request) {
-		if err := h.requestUpdate(r.PathValue("action"), r.URL.Query().Get("program")); err != nil {
+		action := r.PathValue("action")
+		if action == "check" {
+			if err := h.CheckUpdates(r.Context()); err != nil {
+				apiFail(w, r, err)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if err := h.requestUpdate(action, r.URL.Query().Get("program")); err != nil {
 			apiFail(w, r, err)
 			return
 		}

@@ -782,7 +782,17 @@ func serve(ctx context.Context, args []string) error {
 		admin.Update = &broker.UpdateService{File: *updateFile, Runs: server.UpdateRuns}
 		admin.Helper = &broker.Helper{File: *helperFile, A: admin, Ctx: ctx}
 		server.Updates = admin.Helper
-		go admin.Helper.RunUpdates(ctx)
+		updatesCtx, stopUpdates := context.WithCancel(ctx)
+		updatesDone := make(chan struct{})
+		go func() {
+			defer close(updatesDone)
+			admin.Helper.RunUpdates(updatesCtx)
+		}()
+		defer func() {
+			stopUpdates()
+			admin.Helper.CloseUpdates()
+			<-updatesDone
+		}()
 		admin.PageRuns.EndStream, server.OnNoExit = admin.StopRunsOf, admin.PageRuns.NoExit
 		// The sign-in from the page: the official program signs in, in a
 		// sign-in sandbox. A sign-in sandbox of a broker that stopped is
@@ -941,9 +951,14 @@ func (g *servers) wait() {
 
 // side starts a server that is not the run API (page, job API). A fault there is logged and never stops the broker.
 func (g *servers) side(srv *http.Server, name string, then ...func(context.Context)) {
+	ln, err := net.Listen("tcp", orDefault(srv.Addr, ":http"))
+	if err != nil {
+		log.Printf("%s: %v", name, err)
+		return
+	}
 	g.add(srv, then...)
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Printf("%s: %v", name, err)
 		}
 	}()

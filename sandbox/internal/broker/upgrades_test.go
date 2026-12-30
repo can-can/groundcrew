@@ -2,9 +2,14 @@ package broker
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -120,7 +125,7 @@ func TestUpdateAccess(t *testing.T) {
 	f.there(f.h)
 	openSrv := httptest.NewServer(AdminHandler(f.a, true))
 	t.Cleanup(openSrv.Close)
-	for _, path := range []string{"/api/updates/all", "/api/updates/automatic", "/api/updates/retry?program=grok"} {
+	for _, path := range []string{"/api/updates/all", "/api/updates/automatic", "/api/updates/retry?program=grok", "/api/updates/check"} {
 		if r, _ := f.do("POST", path, "", "{}", true); r.StatusCode != 401 && r.StatusCode != 403 {
 			t.Fatalf("%s returned %d", path, r.StatusCode)
 		}
@@ -141,6 +146,19 @@ func TestUpdateAccess(t *testing.T) {
 	}
 	if r, _ := f.do("POST", "/api/updates/automatic", pageKey, "{}", true); r.StatusCode != 202 {
 		t.Fatalf("signed-in automatic returned %d, want 202", r.StatusCode)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/programs.txt" {
+			_, _ = w.Write([]byte("groundcrew-programs 1\n"))
+			return
+		}
+		_, _ = w.Write([]byte("GC_VERSION=1.0.0\n"))
+	}))
+	t.Cleanup(srv.Close)
+	f.h.programListURL = srv.URL + "/programs.txt"
+	f.h.releaseListURL = srv.URL + "/release.env"
+	if r, _ := f.do("POST", "/api/updates/check", pageKey, "{}", true); r.StatusCode != 202 {
+		t.Fatalf("signed-in check returned %d, want 202", r.StatusCode)
 	}
 	// A failed network job does not appear as an update failure.
 	must(t, f.h.AskNetwork(true))
@@ -170,5 +188,487 @@ func TestAutomaticOnlyPrograms(t *testing.T) {
 	h.upgrades.Offers["grok"] = offer{Version: "2.0.0"}
 	if j, ok := nextJob(t, h); !ok || j.Action != "programs" {
 		t.Fatal(j)
+	}
+}
+
+func sampleCatalog(claudeVer string) string {
+	return fmt.Sprintf("groundcrew-programs 1\nprogram claude %s %s 100 %s\n", runtime.GOARCH, claudeVer, strings.Repeat("a", 64))
+}
+
+// Scenario 1: Given available updates are shown, when the next check fails,
+// the updates stay shown and clickable, and the error explains the real cause.
+func TestUpdateCheckPreservesOffersOnFailure(t *testing.T) {
+	f := newHelperFix(t)
+	f.a.Version = "1.0.0"
+	f.a.Commands = NewCommands("groundcrew", f.a.Version)
+	h := f.h
+	f.there(h)
+	h.inventory("claude 1.0.0")
+	h.minCheckGap = time.Second
+
+	var mode atomic.Int32 // 0=ok, 1=prog404, 2=rel503, 3=both500
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode.Load() {
+		case 0:
+			if r.URL.Path == "/programs.txt" {
+				_, _ = w.Write([]byte(sampleCatalog("2.0.0")))
+				return
+			}
+			_, _ = w.Write([]byte("GC_VERSION=1.1.0\nGC_NOTE=New release\n"))
+		case 1:
+			if r.URL.Path == "/programs.txt" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte("GC_VERSION=1.2.0\nGC_NOTE=Updated release\n"))
+		case 2:
+			if r.URL.Path == "/programs.txt" {
+				_, _ = w.Write([]byte(sampleCatalog("2.1.0")))
+				return
+			}
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+		case 3:
+			http.Error(w, "boom", http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	h.programListURL = srv.URL + "/programs.txt"
+	h.releaseListURL = srv.URL + "/release.env"
+
+	must(t, h.CheckUpdates(t.Context()))
+	v := h.viewUpdates()
+	if v.Error != "" || v.Offers["claude"].Version != "2.0.0" || v.Offers["groundcrew"].Version != "1.1.0" {
+		t.Fatalf("initial check: %+v", v)
+	}
+	firstChecked := v.Checked
+
+	// Program list returns 404: claude offer stays, groundcrew updates to 1.2.0,
+	// error explains 404 without blaming the internet.
+	f.at = f.at.Add(time.Minute)
+	mode.Store(1)
+	must(t, h.CheckUpdates(t.Context()))
+	v = h.viewUpdates()
+	if v.Offers["claude"].Version != "2.0.0" || v.Offers["groundcrew"].Version != "1.2.0" {
+		t.Fatalf("offers after 404: %+v", v.Offers)
+	}
+	if !v.Checked.Equal(firstChecked) {
+		t.Fatalf("checked changed on failed check: got %v, want %v", v.Checked, firstChecked)
+	}
+	if !strings.Contains(v.Error, "404") || strings.Contains(strings.ToLower(v.Error), "internet") {
+		t.Fatalf("404 error message: %q", v.Error)
+	}
+
+	// Release list returns 503: groundcrew stays 1.2.0, claude updates to 2.1.0.
+	f.at = f.at.Add(time.Minute)
+	mode.Store(2)
+	must(t, h.CheckUpdates(t.Context()))
+	v = h.viewUpdates()
+	if v.Offers["claude"].Version != "2.1.0" || v.Offers["groundcrew"].Version != "1.2.0" {
+		t.Fatalf("offers after 503: %+v", v.Offers)
+	}
+	if !strings.Contains(v.Error, "503") {
+		t.Fatalf("503 error message: %q", v.Error)
+	}
+
+	// Both fail with 500: all offers stay, and the owner can still trigger Update all.
+	f.at = f.at.Add(time.Minute)
+	mode.Store(3)
+	must(t, h.CheckUpdates(t.Context()))
+	v = h.viewUpdates()
+	if v.Offers["claude"].Version != "2.1.0" || v.Offers["groundcrew"].Version != "1.2.0" {
+		t.Fatalf("offers after 500: %+v", v.Offers)
+	}
+	if !strings.Contains(v.Error, "GitHub returned HTTP 500") {
+		t.Fatalf("500 error message: %q", v.Error)
+	}
+	f.there(h)
+	must(t, h.requestUpdate("all", ""))
+	if job, ok := nextJob(t, h); !ok || job.Action != "update" {
+		t.Fatalf("owner click after failed check: %+v %v", job, ok)
+	}
+}
+
+// Scenario 3: Accurate error messages for network failure, 404, GitHub HTTP
+// errors, and malformed program lists.
+func TestUpdateCheckErrorReasons(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	deadURL := closed.URL
+	closed.Close()
+
+	for _, tc := range []struct {
+		name     string
+		progCode int
+		progBody string
+		progDead bool
+		relCode  int
+		relBody  string
+		relDead  bool
+		want     string
+		forbid   string
+	}{
+		{
+			name:     "program list 404",
+			progCode: http.StatusNotFound,
+			relCode:  http.StatusOK,
+			relBody:  "GC_VERSION=1.0.0\n",
+			want:     "The program list was not found on GitHub (HTTP 404).",
+			forbid:   "internet",
+		},
+		{
+			name:     "both 404",
+			progCode: http.StatusNotFound,
+			relCode:  http.StatusNotFound,
+			want:     "The update lists were not found (HTTP 404).",
+			forbid:   "internet",
+		},
+		{
+			name:     "github 503",
+			progCode: http.StatusServiceUnavailable,
+			relCode:  http.StatusOK,
+			relBody:  "GC_VERSION=1.0.0\n",
+			want:     "GitHub returned HTTP 503 for the program list.",
+			forbid:   "internet",
+		},
+		{
+			name:     "both unreachable (offline)",
+			progDead: true,
+			relDead:  true,
+			want:     "Groundcrew cannot look for updates. Check the internet connection.",
+		},
+		{
+			name:     "bad program list format",
+			progCode: http.StatusOK,
+			progBody: "not-a-catalog\n",
+			relCode:  http.StatusOK,
+			relBody:  "GC_VERSION=1.0.0\n",
+			want:     "Unknown program list format.",
+			forbid:   "internet",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHelperFix(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/programs.txt" {
+					w.WriteHeader(tc.progCode)
+					_, _ = w.Write([]byte(tc.progBody))
+					return
+				}
+				w.WriteHeader(tc.relCode)
+				_, _ = w.Write([]byte(tc.relBody))
+			}))
+			t.Cleanup(srv.Close)
+			if tc.progDead {
+				f.h.programListURL = deadURL + "/programs.txt"
+			} else {
+				f.h.programListURL = srv.URL + "/programs.txt"
+			}
+			if tc.relDead {
+				f.h.releaseListURL = deadURL + "/release.env"
+			} else {
+				f.h.releaseListURL = srv.URL + "/release.env"
+			}
+			must(t, f.h.CheckUpdates(t.Context()))
+			got := f.h.viewUpdates().Error
+			if got != tc.want {
+				t.Fatalf("error = %q, want %q", got, tc.want)
+			}
+			if tc.forbid != "" && strings.Contains(strings.ToLower(got), tc.forbid) {
+				t.Fatalf("error %q must not mention %q", got, tc.forbid)
+			}
+		})
+	}
+}
+
+// Scenario 2: When a check fails, RunUpdates retries quickly with growing
+// intervals and recovers without waiting 24 hours or restarting.
+func TestUpdateCheckRetriesWithBackoff(t *testing.T) {
+	// Verify default backoff intervals grow monotonically and cap at 24h.
+	h0 := &Helper{A: &Admin{}}
+	if got := h0.nextCheckDelay(); got != 24*time.Hour {
+		t.Fatalf("healthy delay = %s, want 24h", got)
+	}
+	var prev time.Duration
+	for fails := 1; fails <= len(defaultRetryDelays); fails++ {
+		h0.checkFails = fails
+		d := h0.nextCheckDelay()
+		if d <= prev {
+			t.Fatalf("backoff at %d fails (%s) did not grow past %s", fails, d, prev)
+		}
+		prev = d
+	}
+	h0.checkFails = len(defaultRetryDelays) + 5
+	if got := h0.nextCheckDelay(); got != 24*time.Hour {
+		t.Fatalf("capped backoff = %s, want 24h", got)
+	}
+
+	f := newHelperFix(t)
+	f.a.Version = "1.0.0"
+	h := f.h
+	h.inventory("claude 1.0.0")
+	h.checkInterval = 24 * time.Hour
+	h.retryDelays = []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond}
+
+	var calls atomic.Int32
+	recovered := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/programs.txt" {
+			if calls.Add(1) < 3 {
+				http.Error(w, "down", http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(sampleCatalog("2.0.0")))
+			return
+		}
+		_, _ = w.Write([]byte("GC_VERSION=1.1.0\n"))
+	}))
+	t.Cleanup(srv.Close)
+	h.programListURL = srv.URL + "/programs.txt"
+	h.releaseListURL = srv.URL + "/release.env"
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.RunUpdates(ctx)
+	}()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
+			v := h.viewUpdates()
+			if v.Error == "" && v.Offers["claude"].Version == "2.0.0" {
+				close(recovered)
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	select {
+	case <-recovered:
+	case <-time.After(10 * time.Second):
+		cancel()
+		h.CloseUpdates()
+		<-done
+		t.Fatalf("did not recover via backoff retry; view=%+v", h.viewUpdates())
+	}
+	if got := h.nextCheckDelay(); got != 24*time.Hour {
+		t.Fatalf("delay after recovery = %s, want 24h", got)
+	}
+	cancel()
+	h.CloseUpdates()
+	<-done
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("expected 3 attempts (2 fails + 1 recovery), got %d", got)
+	}
+}
+
+// Scenario 4: Owner clicks "Check again": Checked updates on completion, and
+// concurrent or rapid repeated clicks do not send many requests.
+func TestUpdateManualCheckAndDeduplication(t *testing.T) {
+	f := newHelperFix(t)
+	f.a.Version = "1.0.0"
+	// Even on a repository installation without a setup helper, manual check works.
+	f.a.Commands = NewCommands("", f.a.Version)
+	h := f.h
+	h.inventory("claude 1.0.0")
+	h.minCheckGap = 30 * time.Second
+
+	var progHits atomic.Int32
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/programs.txt" {
+			if progHits.Add(1) == 1 {
+				entered <- struct{}{}
+				<-gate
+			}
+			_, _ = w.Write([]byte(sampleCatalog("2.0.0")))
+			return
+		}
+		_, _ = w.Write([]byte("GC_VERSION=1.1.0\n"))
+	}))
+	t.Cleanup(srv.Close)
+	h.programListURL = srv.URL + "/programs.txt"
+	h.releaseListURL = srv.URL + "/release.env"
+
+	// Initialize the test session cookie before firing concurrent requests.
+	if r, b := f.do("GET", "/api/state", pageKey, "", true); r.StatusCode != 200 {
+		t.Fatalf("pre-auth state: %d %s", r.StatusCode, b)
+	}
+
+	// Fire 4 concurrent POST /api/updates/check calls while the first is in flight.
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, b := f.do("POST", "/api/updates/check", pageKey, "{}", true)
+			if r.StatusCode != 202 {
+				errs <- fmt.Errorf("status %d: %s", r.StatusCode, b)
+			}
+		}()
+	}
+	<-entered
+	if !h.viewUpdates().Checking {
+		t.Fatal("expected viewUpdates().Checking to be true while check is in flight")
+	}
+	close(gate)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if got := progHits.Load(); got != 1 {
+		t.Fatalf("concurrent clicks sent %d requests, want 1", got)
+	}
+	firstChecked := h.viewUpdates().Checked
+	if firstChecked.IsZero() {
+		t.Fatal("Checked was not set")
+	}
+
+	// Rapid sequential clicks within minCheckGap send zero additional requests.
+	for range 5 {
+		f.at = f.at.Add(2 * time.Second)
+		r, b := f.do("POST", "/api/updates/check", pageKey, "{}", true)
+		if r.StatusCode != 202 {
+			t.Fatalf("repeat click: %d %s", r.StatusCode, b)
+		}
+	}
+	if got := progHits.Load(); got != 1 {
+		t.Fatalf("rapid clicks within cooldown sent %d requests, want 1", got)
+	}
+
+	// After minCheckGap passes, clicking again sends a fresh request and updates Checked.
+	f.at = f.at.Add(time.Minute)
+	r, b := f.do("POST", "/api/updates/check", pageKey, "{}", true)
+	if r.StatusCode != 202 {
+		t.Fatalf("click after cooldown: %d %s", r.StatusCode, b)
+	}
+	if got := progHits.Load(); got != 2 {
+		t.Fatalf("click after cooldown sent %d requests, want 2", got)
+	}
+	if !h.viewUpdates().Checked.After(firstChecked) {
+		t.Fatalf("Checked did not advance: first=%v now=%v", firstChecked, h.viewUpdates().Checked)
+	}
+
+	// First manual click right after an automatic failure runs immediately
+	// (no cooldown blocking recovery), while a second immediate click is coalesced.
+	f2 := newHelperFix(t)
+	f2.a.Version = "1.0.0"
+	h2 := f2.h
+	h2.minCheckGap = 30 * time.Second
+	var failFirst atomic.Bool
+	failFirst.Store(true)
+	var hits2 atomic.Int32
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/programs.txt" {
+			hits2.Add(1)
+			if failFirst.Load() {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(sampleCatalog("2.0.0")))
+			return
+		}
+		_, _ = w.Write([]byte("GC_VERSION=1.1.0\n"))
+	}))
+	t.Cleanup(srv2.Close)
+	h2.programListURL = srv2.URL + "/programs.txt"
+	h2.releaseListURL = srv2.URL + "/release.env"
+	_, _ = h2.runOneCheck(t.Context(), false)
+	if h2.viewUpdates().Error == "" {
+		t.Fatal("expected initial auto check to fail")
+	}
+	failFirst.Store(false)
+	f2.at = f2.at.Add(2 * time.Second)
+	must(t, h2.CheckUpdates(t.Context()))
+	if h2.viewUpdates().Error != "" || hits2.Load() != 2 {
+		t.Fatalf("manual click after auto fail: err=%q hits=%d", h2.viewUpdates().Error, hits2.Load())
+	}
+	f2.at = f2.at.Add(2 * time.Second)
+	must(t, h2.CheckUpdates(t.Context()))
+	if hits2.Load() != 2 {
+		t.Fatalf("second rapid manual click should be skipped: hits=%d", hits2.Load())
+	}
+}
+
+// Scenario 5: Stopping the broker during an in-flight update check writes no
+// fake error and writes no file after CloseUpdates returns.
+func TestUpdateCheckNoFakeErrorOnStop(t *testing.T) {
+	f := newHelperFix(t)
+	f.a.Version = "1.0.0"
+	h := f.h
+	h.inventory("claude 1.0.0")
+	h.minCheckGap = time.Second
+
+	var block atomic.Bool
+	entered := make(chan struct{}, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if block.Load() {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return
+		}
+		if r.URL.Path == "/programs.txt" {
+			_, _ = w.Write([]byte(sampleCatalog("2.0.0")))
+			return
+		}
+		_, _ = w.Write([]byte("GC_VERSION=1.1.0\n"))
+	}))
+	t.Cleanup(srv.Close)
+	h.programListURL = srv.URL + "/programs.txt"
+	h.releaseListURL = srv.URL + "/release.env"
+
+	// First check succeeds and saves offers.
+	must(t, h.CheckUpdates(t.Context()))
+	wantChecked := h.viewUpdates().Checked
+
+	// Second check starts and blocks; broker stops while it is in flight.
+	f.at = f.at.Add(time.Minute)
+	block.Store(true)
+	ctx, cancel := context.WithCancel(t.Context())
+	h.Ctx = ctx
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.RunUpdates(ctx)
+	}()
+	<-entered
+	cancel()
+	h.CloseUpdates()
+	<-done
+
+	// Restarting the broker reads helper.json.updates: no fake error, prior offers intact.
+	restarted := f.again()
+	v := restarted.viewUpdates()
+	if v.Error != "" {
+		t.Fatalf("fake error after stop/restart: %q", v.Error)
+	}
+	if v.Offers["claude"].Version != "2.0.0" || !v.Checked.Equal(wantChecked) {
+		t.Fatalf("state lost across stop/restart: %+v", v)
+	}
+
+	// Also verify no file is created at all when stopped during the very first check.
+	fresh := &Helper{File: f.t.TempDir() + "/helper.json", A: f.a, programListURL: srv.URL + "/programs.txt", releaseListURL: srv.URL + "/release.env"}
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	fresh.Ctx = ctx2
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		fresh.RunUpdates(ctx2)
+	}()
+	<-entered
+	cancel2()
+	fresh.CloseUpdates()
+	<-done2
+	if _, err := os.Stat(fresh.File + ".updates"); !os.IsNotExist(err) {
+		t.Fatalf("unexpected updates file written on stop: %v", err)
 	}
 }

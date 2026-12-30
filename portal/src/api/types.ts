@@ -145,6 +145,7 @@ export interface Upgrades {
   command: string;
   automatic: boolean;
   busy?: string;
+  checking?: boolean;
   checked?: string;
   error?: string;
   failure?: string;

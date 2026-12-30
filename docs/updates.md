@@ -13,7 +13,11 @@ credentials, starts the version command and, if signed in, asks Codex, Grok or
 Antigravity for usage. For Claude it checks only local sign-in status.
 No task or model request is part of this check. When a check fails, other
 programs that passed can still change. Interrupted downloads resume on retry.
-The portal works offline and shows the time of the last successful check.
+The portal works offline, shows the time of the last successful check and offers
+**Check again** to re-check on demand (repeated clicks share one request). When
+a check fails, previously found updates stay visible and usable, the page shows
+the real cause (no network, missing list or server error), and the broker retries
+with growing intervals instead of waiting 24 hours.
 
 **New** means the first real task is still the test of an answer. A successful
 answer changes the state to **Works**. For Antigravity, Grok and plain output,
