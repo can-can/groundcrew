@@ -7,6 +7,7 @@ import { ago, cap, clock, day, noTime, programLabel } from "../../lib/format.ts"
 import { ActButton, ErrorLine } from "../../ui/actions.tsx";
 import { Empty, Fault, Section, ShortRow, Tag } from "../../ui/basics.tsx";
 import { ReadAgain, readSettings } from "./read.tsx";
+import { Updates } from "./Updates.tsx";
 
 type Check = NonNullable<Settings["program_check"]>;
 const parts: Record<string, string> = {
@@ -26,6 +27,7 @@ export function Versions() {
     if (begun && (!c || c.at !== begun.at || Date.now() > begun.until)) started.current = null;
     return !!c && (c.running || !!started.current);
   };
+  const { upgrades } = useBroker();
   const { data: d, error } = useSettings(checkRuns);
   const bad = error && <Fault className="empty error">The broker cannot read the settings: {textOf(error)}</Fault>;
   const startCheck = async (c: Check) => {
@@ -34,8 +36,9 @@ export function Versions() {
   };
   return (
     <>
+      {upgrades && <Updates data={upgrades} check={d?.program_check} />}
       <Section
-        title="Versions"
+        title={upgrades ? "Services" : "Versions"}
         sub="The services of the foundation"
         className="short"
         end={(d || bad) && <ReadAgain>{d ? "Check" : "Try again"}</ReadAgain>}
@@ -52,8 +55,20 @@ export function Versions() {
           </ShortRow>
         ))}
       </Section>
-      {d?.program_check && (
+      {!upgrades && d?.program_check && (
         <DailyCheck check={d.program_check} runs={checkRuns(d)} onStart={() => startCheck(d.program_check as Check)} />
+      )}
+      {upgrades && d?.program_check && (
+        <div className="block">
+          <ActButton
+            id="do:check"
+            disabled={checkRuns(d)}
+            onClick={() => void act("do:check", () => startCheck(d.program_check as Check), { after: readSettings })}
+          >
+            Check now
+          </ActButton>
+          <ErrorLine id="do:check" />
+        </div>
       )}
     </>
   );

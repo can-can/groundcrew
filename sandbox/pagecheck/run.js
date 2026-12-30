@@ -209,7 +209,7 @@ function state(origin, w) {
   } : variant.startsWith("limit-no-waits") && !w.released ? { blocks: [{ program: "claude", reason: "5 hour limit reached", since: ago(0.5), until: later(2), ...(variant.endsWith("guess") ? { guess: true } : {}) }], waits: [] } : { blocks: [], waits: [] };
   const faults = variant === "fault" && !w.hidden ? [{ id: "f1", at: ago(0.1), label: issue, text: "the sandbox did not start: image missing" }] : [];
   const audio = [{ label: { kind: "issue", issue: "DEMO-2", title: "New game: Puffer Breath" }, used: { voice_chars: 941, sounds: 10, music: 2 } }];
-  return { now: w.now || now, started: w.started || ago(2), version: w.version || "abc1234", image: "img", platforms: { multica: "Multica", ...w.titles }, backup, doctor, faults, code_needs: w.codeNeeds, sandboxes: [...sandboxes, ...(w.moreSandboxes || [])], macs,
+  return { upgrades: w.upgrades, now: w.now || now, started: w.started || ago(2), version: w.version || "abc1234", image: "img", platforms: { multica: "Multica", ...w.titles }, backup, doctor, faults, code_needs: w.codeNeeds, sandboxes: [...sandboxes, ...(w.moreSandboxes || [])], macs,
     queue: w.queued ? w.queued : variant === "jobs" ? [job("job-2", "queued", { position: 1 })] : [],
     last_jobs: variant === "jobs" ? [job("job-0", "passed", { started: ago(3), ended: ago(2.5), exit_code: 0 }), job("job-00", "failed", { started: ago(5), ended: ago(4.5), exit_code: 65 })] : [],
     logins, limits, page_url: variant === "lan" ? "http://localhost:3200" : origin, audio_on: true, connectors_on: !w.noConnectors, audio_limit: { voice_chars: 10000, sounds: 20, music: 3 }, audio,
@@ -2003,6 +2003,22 @@ async function sample() {
     expect(w.calls.includes('/api/settings/hosts {"hosts":["pypi.org","example.org"]}'), name + ": the clean list was sent: " + posts());
     expect(await hosts.locator(".error").count() === 0, name + ": the error goes after a good save");
   });
+  for (const [size,o] of sizes) for (const mode of ["available","offline","returned","new","busy","failed","automatic","done"]) {
+    await check("updates-"+mode+"-"+size,"#settings/health",{...o,prep:x=>{
+      x.version="0.1.0";
+      x.upgrades={can:true,automatic:mode==="automatic",checked:ago(1),
+        programs:{claude:{version:mode==="new"?"2.1.358":"2.1.354",state:mode==="new"?"New":mode==="returned"?"Returned":"Works",returned:mode==="returned"?"2.1.358":undefined,check:mode==="new"?"local":undefined},codex:{version:"0.179.0",check:mode==="failed"?"failed":undefined},agy:{version:"1.6.1"},grok:{version:"1.0.116"}},
+        offers:["done","new","offline"].includes(mode)?{}:{claude:{version:"2.1.358",note:"Improves recovery after a network error."},groundcrew:{version:"0.2.0",fixed:"0.2.0",note:"Updates the sandbox tools."},grok:{version:"1.0.122",wait:"2027-01-02"}},
+        error:mode==="offline"?"Groundcrew cannot look for updates.":undefined,busy:mode==="busy"?"Waits for 1 run":undefined};
+    }},async(p,name)=>{
+      await p.waitForSelector(".program-updates");
+      const t=await p.locator(".program-updates").innerText();
+      const want={available:"Update all",offline:"cannot look",returned:"Try 2.1.358 again",new:"Only a task",busy:"Waits for 1 run",failed:"Failed",automatic:"Automatic",done:"All is up to date"};
+      expect(t.includes(want[mode]),name+": "+t);
+      expect(!(await cutBoxes(p)).length,name+": cut boxes "+(await cutBoxes(p)).join(", "));
+      await full(p,"page-"+name);
+    });
+  }
   await check("settings-versions", "#settings/health", {}, async (p, name) => {
     const s = sec(p, "The services of the foundation");
     await s.waitFor();

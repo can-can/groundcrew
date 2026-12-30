@@ -1,5 +1,5 @@
 import type { BrokerState, CodeNeed, KeyRow, Onboarding } from "../../api/types.ts";
-import { count, moment, sentence } from "../../lib/format.ts";
+import { count, moment, programLabel, sentence } from "../../lib/format.ts";
 import { backupFault, checkFault } from "../../lib/health.ts";
 import { href } from "../../lib/route.ts";
 import { personSteps, personTurn } from "../../lib/steps.ts";
@@ -16,7 +16,10 @@ export interface Need {
   hide?: string;
 }
 
-type State = Pick<BrokerState, "now" | "faults" | "code_needs" | "macs" | "queue" | "update" | "backup" | "doctor">;
+type State = Pick<
+  BrokerState,
+  "now" | "faults" | "code_needs" | "macs" | "queue" | "upgrades" | "update" | "backup" | "doctor"
+>;
 
 /** A key or a sign-in that ends. The broker gives the sentences: the first one is the title. */
 function keyNeed(k: KeyRow): Need {
@@ -73,6 +76,26 @@ function machineNeeds(s: State): Need[] {
 export function needsOf(s: State, keys: KeyRow[], d: Onboarding | undefined): Need[] {
   const out: Need[] = [];
   const health = href("settings", "health");
+  for (const [p, v] of Object.entries(s.upgrades?.offers ?? {})) {
+    if (v.fixed)
+      out.push({
+        id: `security:${p}`,
+        kind: "wait",
+        title: `Security update for ${p === "groundcrew" ? "Groundcrew" : programLabel(p)}`,
+        text: v.note || `Version ${v.version}`,
+        to: [health, "View update"],
+      });
+  }
+  for (const [p, v] of Object.entries(s.upgrades?.programs ?? {})) {
+    if (v.returned)
+      out.push({
+        id: `returned:${p}`,
+        kind: "bad",
+        title: `${programLabel(p)} returned to ${v.version}`,
+        text: "The new program failed on a task. Run the task again.",
+        to: [health, "See why"],
+      });
+  }
   if (s.update?.result === "returned")
     out.push({
       id: "update",
