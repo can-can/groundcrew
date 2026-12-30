@@ -40,6 +40,7 @@ script_name=groundcrew
 # The person can be in the folder of a different Compose project. Its settings
 # must not select the containers of this command.
 unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_ENV_FILES
+sync_command "$@"
 compose_hint="Set COMPOSE_FILE in $PWD/.env"
 
 usage_error() { echo "$*" >&2; exit 2; }

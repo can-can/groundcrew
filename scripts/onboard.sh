@@ -473,10 +473,10 @@ build_images() {
   for name in execd relay artifacts; do
     image_current "$name" || sh "scripts/build-$name.sh" || build_failed
   done
-  build_agent
   GC_NO_HINT=1 sh scripts/build-sandbox.sh || build_failed
   commit="$(installed_version)"
   BROKER_VERSION="${commit:-dev}" docker compose build || build_failed
+  build_agent
 }
 
 install() {

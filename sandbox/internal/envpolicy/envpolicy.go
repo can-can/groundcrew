@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// TelemetryOff are the telemetry-off values of agent.Dockerfile,
+// TelemetryOff are the telemetry-off values of sandbox.Dockerfile,
 // sandbox.Dockerfile and docker-compose.telemetry-off.yml. The request env
 // cannot change them: the shim and the broker drop them from the request,
 // and the broker writes these values.

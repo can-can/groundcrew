@@ -553,7 +553,7 @@ with_agent
 : > "$FAKE_DOCKER/agent_label"
 onboard install
 eq "$code" 0 "exit code"
-called "build -q -t groundcrew-multica-agent:dev --label groundcrew.agent-inputs=$(inputs_sum agent) -f adapters/multica/agent.Dockerfile ."
+called "build -q -t groundcrew-multica-agent:dev --label groundcrew.agent-inputs=$(inputs_sum agent) -f - ."
 
 new_case "install: the adapter for Multica is not in the installation"
 with_settings

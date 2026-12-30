@@ -7,7 +7,7 @@ How to use it: `docs/multica.md`. What an adapter is: `docs/adapters.md`.
 | `manifest.json` | What Multica can do, its relay and its tools volume for its sandboxes. The broker reads it. |
 | `compose.yml` | The services `multica-adapter`, `multica-relay` and `multica-agent`, and the volume `groundcrew-tools-multica`. |
 | `Dockerfile` | The image of `multica-adapter`: `sandbox/cmd/multica-adapter`, the shim and the `multica` CLI. Its folder `/opt/agent` has our files for `multica-agent`. A release has only this image: an installation puts the folder into its own sandbox image (`scripts/lib-release.sh`, `release_agent`), because we cannot give the agent programs to others. |
-| `agent.Dockerfile` | The image of `multica-agent` for an installation from the repository: the Multica daemon and `sandbox/cmd/multica-supervisor`. |
+| `build.sh` | The image of `multica-agent` for an installation from the repository: the Multica daemon and `sandbox/cmd/multica-supervisor`. |
 | `codex.toml` | The settings of Codex in `multica-agent`: no update check, no analytics. |
 | `build.sh` | Builds the image of `multica-agent`. |
 | `update.sh` | Gives `multica-agent` its new container at a moment with no active task. |
@@ -20,7 +20,7 @@ The daemon of Multica writes instructions for an agent: they name the program `m
 A sandbox does not have it, so the package `sandbox/internal/multica/brief` changes them to
 `gc-task`. A new version can have new texts. Do these steps before you use one:
 
-1. Put the version and its checksums into `Dockerfile` and `agent.Dockerfile`.
+1. Put the version and its checksums into `Dockerfile` only.
 2. `sh adapters/multica/build.sh`
 3. `sh adapters/multica/check-instructions.sh`
 

@@ -163,9 +163,8 @@ host_update() {
     check_broker
     in_container update "$@"
     # The command here has the version of the container.
-    { docker exec "$container" gc-setup command-files > command.tar && tar -x -f command.tar; } ||
+    copy_command ||
       echo "The command groundcrew on this computer stays at its old version. The line above tells the cause." >&2
-    rm -f command.tar
     exit "$code"
   fi
   if follow_other update; then exit "$code"; fi
@@ -362,4 +361,42 @@ The installation on this computer:
   groundcrew wait [--minutes N]
                            waits until a step of the setup changes
 EOF
+}
+
+# Extract only the five regular files. Never let tar choose a destination on the host.
+copy_command() (
+  tmp="$(mktemp -d .command.XXXXXX)" || exit 1
+  trap 'rm -rf "$tmp"' EXIT
+  docker exec "$container" gc-setup command-files > "$tmp/files" || exit 1
+  tar -tf "$tmp/files" > "$tmp/names" && tar -tvf "$tmp/files" > "$tmp/types" || exit 1
+  ! grep -q '^[^-d]' "$tmp/types" || exit 1
+  files="scripts/lib.sh scripts/lib-host.sh skills/groundcrew/SKILL.md scripts/groundcrew images.env"
+  for dir in scripts skills skills/groundcrew; do [ ! -L "$dir" ] && [ -d "$dir" ] || exit 1; done
+  while IFS= read -r entry; do
+    case "${entry#./}" in
+      ""|scripts/|skills/|skills/groundcrew/|scripts/groundcrew|scripts/lib.sh|scripts/lib-host.sh|skills/groundcrew/SKILL.md|images.env) ;;
+      *) exit 1 ;;
+    esac
+  done < "$tmp/names"
+  for file in $files; do
+    [ ! -L "$file" ] && [ -f "$file" ] || exit 1
+    entry="$(grep -Fx -e "$file" -e "./$file" "$tmp/names")" || exit 1
+    [ "$entry" = "$file" ] || [ "$entry" = "./$file" ] || exit 1
+    tar -xOf "$tmp/files" "$entry" > "$tmp/${file##*/}" && [ -s "$tmp/${file##*/}" ] || exit 1
+  done
+  grep -Eq '^GC_VERSION=[0-9]+\.[0-9]+\.[0-9]+$' "$tmp/images.env" || exit 1
+  chmod 755 "$tmp/groundcrew" || exit 1
+  for file in $files; do mv "$tmp/${file##*/}" "$file" || exit 1; done
+)
+
+sync_command() {
+  [ -n "$container" ] && [ -z "${GC_SYNCED:-}" ] || return 0
+  remote="$(docker exec "$container" cat /data/groundcrew/images.env 2>/dev/null | sed -n 's/^GC_VERSION=//p')"
+  [ "$remote" != "$(installed_version)" ] || return 0
+  if [ -n "$remote" ] && copy_command; then
+    command_path="$PWD/scripts/groundcrew"
+    cd "$start_dir" || exit 1
+    GC_SYNCED=1 exec sh "$command_path" "$@"
+  fi
+  echo "Cannot sync groundcrew. Continuing with the local command." >&2
 }
