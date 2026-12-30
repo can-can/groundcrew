@@ -10,13 +10,22 @@
 set -eu
 # bash 3.2 (macOS) reads the text in "$(...)" in a simple way. So the pattern of
 # "case" has its "(", and there is no comment in it.
-inputs="$(for f in adapters/multica/agent.Dockerfile adapters/multica/codex.toml sandbox/cmd/multica-supervisor/*.go adapters/multica/build.sh; do
+inputs="$({ for f in adapters/multica/Dockerfile adapters/multica/codex.toml sandbox/cmd/multica-supervisor/*.go adapters/multica/build.sh; do
 	case "$f" in (*_test.go) continue ;; esac
 	echo "$f"
 	cat "$f"
-done | cksum | tr ' ' '-')"
+done
+docker image inspect -f "{{.Id}}" groundcrew-sandbox:dev 2>/dev/null || true
+} | cksum | tr ' ' '-')"
 if [ "${1:-}" = --checksum ]; then
 	echo "$inputs"
 	exit 0
 fi
-docker build -q -t groundcrew-multica-agent:dev --label "groundcrew.agent-inputs=$inputs" -f adapters/multica/agent.Dockerfile .
+docker build -q -t groundcrew-multica-agent:dev --label "groundcrew.agent-inputs=$inputs" -f - . <<'EOF'
+FROM groundcrew-sandbox:dev
+COPY --from=groundcrew-multica-adapter:dev /opt/agent/ /
+USER 1000:1000
+ENV HOME=/home/node
+WORKDIR /home/node
+CMD ["/usr/bin/tini", "--", "/usr/local/bin/multica-supervisor"]
+EOF

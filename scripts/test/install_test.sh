@@ -92,6 +92,7 @@ case "$*" in
       case "$*" in *[:\ ]"$port:$port "*) echo "Bind for 127.0.0.1:$port failed: port is already allocated" >&2; echo false > "$f/one_groundcrew"; exit 125 ;; esac
     done
     echo true > "$f/one_groundcrew" ;;
+  "exec "*" cat /data/groundcrew/images.env") echo "GC_VERSION=$(cat "$f/one_version" 2>/dev/null || echo 0.1.0)" ;;
   "exec "*" gc-setup command-files")
     [ ! -f "$f/no_files" ] || { echo "the container does not answer" >&2; exit 1; }
     mkdir -p "$f/tree/scripts" "$f/tree/skills/groundcrew"
@@ -552,6 +553,9 @@ gc wait --minutes 100
 has "in the container: exec gc2 groundcrew wait --minutes 100"
 eq "$code" 2 "exit code of wait"
 rm "$FAKE/one_exit"
+echo 0.1.1 > "$FAKE/one_version"
+gc info
+eq "$(cat "$folder/images.env")" GC_VERSION=0.1.1 "the command follows a portal update"
 echo 0.2.0 > "$FAKE/one_version"
 gc update
 eq "$code" 0 "exit code of the update"

@@ -146,8 +146,8 @@ get_adapter() {
     return
   fi
   get_bases "adapters/$1/"*Dockerfile
-  [ -z "$own_agent" ] || build_agent
   docker compose build "$1-adapter" || build_failed
+  [ -z "$own_agent" ] || build_agent
   drop_bases
 }
 

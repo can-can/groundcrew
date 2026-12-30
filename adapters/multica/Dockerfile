@@ -4,7 +4,7 @@
 # The folder /opt/agent has all files of ours for the container multica-agent. A release
 # cannot have an image with the agent programs in it: their licenses do not let us give
 # copies to others. So an installation puts this folder into its own sandbox image, which
-# has the programs (scripts/lib-release.sh, release_agent). agent.Dockerfile is for the
+# has the programs (scripts/lib-release.sh, release_agent). This also applies to an
 # installation from a repository.
 # Build: docker compose build multica-adapter (context: repo root).
 # The base images are those of broker.Dockerfile and sandbox.Dockerfile.
