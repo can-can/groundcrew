@@ -40,14 +40,30 @@ func TestLinkCodeEndsAfter30Minutes(t *testing.T) {
 	}
 }
 
-func TestLinkKeepsFiveCodes(t *testing.T) {
+func TestQRLinkCodeEndsAfter5Minutes(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	l := &LinkCodes{Now: func() time.Time { return now }}
+	young := l.NewWith(qrLinkLife, "scan", "Chrome on macOS")
+	old := l.NewWith(qrLinkLife, "scan", "Chrome on macOS")
+	now = now.Add(4 * time.Minute)
+	method, from, ok := l.UseMeta(young)
+	if !ok || method != "scan" || from != "Chrome on macOS" {
+		t.Fatalf("refused after 4 minutes: %q %q %v", method, from, ok)
+	}
+	now = now.Add(time.Minute + time.Second)
+	if l.Use(old) {
+		t.Fatal("QR code accepted after 5 minutes and 1 second")
+	}
+}
+
+func TestLinkKeepsMaxCodes(t *testing.T) {
 	l := &LinkCodes{}
 	var codes []string
-	for range 6 {
+	for range linkMax + 1 {
 		codes = append(codes, l.New())
 	}
 	if l.Use(codes[0]) {
-		t.Error("the oldest of 6 codes is accepted")
+		t.Error("the oldest code beyond linkMax is accepted")
 	}
 	for i, c := range codes[1:] {
 		if !l.Use(c) {
@@ -56,15 +72,15 @@ func TestLinkKeepsFiveCodes(t *testing.T) {
 	}
 }
 
-// newLink asks for a link with the owner key and gives the code of it.
+// newLink asks for a link via the local channel and gives the code of it.
 func newLink(t *testing.T, f *pageFix) string {
 	t.Helper()
-	status, body := f.post("/api/link")
+	resp, body := f.localDo("POST", "/api/link", "", true)
 	var out struct {
 		URL string `json:"url"`
 	}
-	if status != 200 || json.Unmarshal([]byte(body), &out) != nil {
-		t.Fatalf("POST /api/link: %d %s", status, body)
+	if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &out) != nil {
+		t.Fatalf("POST /api/link: %d %s", resp.StatusCode, body)
 	}
 	code, ok := strings.CutPrefix(out.URL, "http://page.test/#link=")
 	if !ok || code == "" {
@@ -82,7 +98,7 @@ func TestLinkSignIn(t *testing.T) {
 	f := newPageFix(t)
 	f.a.PageURL = "http://page.test"
 	if resp, _ := f.do("POST", "/api/link", "", "{}", true); resp.StatusCode != 401 {
-		t.Fatalf("link without the key: %d", resp.StatusCode)
+		t.Fatalf("link without sign-in: %d", resp.StatusCode)
 	}
 	code := newLink(t, f)
 	resp, _ := linkSignIn(f, code)
@@ -99,39 +115,30 @@ func TestLinkSignIn(t *testing.T) {
 	}
 	resp, body := linkSignIn(f, code)
 	if resp.StatusCode != 401 || len(resp.Cookies()) != 0 ||
-		!strings.Contains(body, `"error":"This link was used, or it is more than 30 minutes old."`) {
+		!strings.Contains(body, `"error":"This link was used, or it is too old."`) {
 		t.Fatalf("the same code again: %d %s", resp.StatusCode, body)
 	}
 }
 
-// Another person on the network can lock the sign-in with the owner key. The link is then
-// still a way in for the owner.
-func TestLinkSignsInWhileTheKeyIsLocked(t *testing.T) {
-	f := newPageFix(t)
-	f.a.PageURL = "http://page.test"
-	code := newLink(t, f)
-	for range signInMaxFails {
-		signInStatus(t, f.url, "wrong")
-	}
-	if got := signInStatus(t, f.url, pageKey); got != 429 {
-		t.Fatalf("the owner key during the lock: %d, want 429", got)
-	}
-	if resp, _ := linkSignIn(f, code); resp.StatusCode != 204 {
-		t.Fatalf("a good link during the lock: %d, want 204", resp.StatusCode)
-	}
-}
-
-// With no key (--admin-open), there is nothing to sign in to: the answer is
-// the address of the page, with no code.
+// With --admin-open, there is nothing to sign in to: the answer is the address
+// of the page, with no code.
 func TestLinkWithAdminOpen(t *testing.T) {
 	m, _ := newTestManager(t, &fakeSandboxes{})
 	a := &Admin{M: m, PageURL: "http://page.test"}
 	a.Watch(m)
-	srv := httptest.NewServer(AdminHandler(a, ""))
+	api := NewAdminAPI(a, true)
+	srv := httptest.NewServer(api.LocalHandler())
 	t.Cleanup(srv.Close)
-	f := &pageFix{t: t, a: a, url: srv.URL}
-	resp, body := f.do("POST", "/api/link", "", "{}", true)
-	if resp.StatusCode != 200 || body != `{"url":"http://page.test/"}`+"\n" {
-		t.Fatalf("%d %s", resp.StatusCode, body)
+	rq, _ := http.NewRequest("POST", srv.URL+"/api/link", strings.NewReader("{}"))
+	rq.Header.Set("X-Broker-Page", "1")
+	resp, err := http.DefaultClient.Do(rq)
+	must(t, err)
+	defer resp.Body.Close()
+	var out struct {
+		URL string `json:"url"`
+	}
+	must(t, json.NewDecoder(resp.Body).Decode(&out))
+	if resp.StatusCode != 200 || out.URL != "http://page.test/" {
+		t.Fatalf("%d %+v", resp.StatusCode, out)
 	}
 }

@@ -59,7 +59,7 @@ owner_of() { stat -c '%u:%g' "$repo/$1"; }
 mode_of() { stat -c '%a' "$repo/$1"; }
 
 env_files="secrets/opensandbox.env secrets/connector.env"
-key_files="secrets/broker_token secrets/broker_admin_key secrets/store_key secrets/connector_runtime_token secrets/connector_admin_token secrets/connector_encryption_key"
+key_files="secrets/broker_token secrets/store_key secrets/connector_runtime_token secrets/connector_admin_token secrets/connector_encryption_key"
 
 # new_repo starts a case with a repository folder that belongs to $1 (uid:gid).
 new_repo() {
@@ -103,6 +103,7 @@ check_owners() {
     can 1000 "cat $f >/dev/null"
     [ "$uid" = 1000 ] || [ "$uid" = 0 ] || cannot "$uid" "cat $f >/dev/null"
   done
+  [ ! -e "$repo/secrets/broker_admin_key" ] || fail "setup.sh created secrets/broker_admin_key"
   for other in 1002 1003; do
     # The user 1003 is in the group of the user 1001.
     for f in $env_files $key_files; do cannot "$other" "cat $f >/dev/null"; done

@@ -18,8 +18,6 @@ import (
 	"github.com/can-can/groundcrew/sandbox/internal/key"
 )
 
-const testPageKey = "0123456789abcdef0123456789abcdef"
-
 func freeAddr(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -33,10 +31,10 @@ func freeAddr(t *testing.T) string {
 // testBroker is a broker (serve) in this process, with all its files in one
 // folder.
 type testBroker struct {
-	dir, run, page string
-	args           []string
-	done           chan error
-	cancel         context.CancelFunc
+	dir, run, page, sock string
+	args                 []string
+	done                 chan error
+	cancel               context.CancelFunc
 }
 
 // newTestBroker makes the files and the flags. Start runs it.
@@ -49,20 +47,25 @@ func newTestBroker(t *testing.T, boxURL string) *testBroker {
 			t.Fatal(err)
 		}
 	}
-	for n, text := range map[string]string{"broker_token": "TOK", "admin_key": testPageKey} {
-		if err := os.WriteFile(filepath.Join(secrets, n), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(secrets, "broker_token"), []byte("TOK"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("OPENSANDBOX_SERVER_API_KEY", "key")
-	b := &testBroker{dir: dir, run: freeAddr(t), page: freeAddr(t), done: make(chan error, 1)}
+	b := &testBroker{
+		dir:  dir,
+		run:  freeAddr(t),
+		page: freeAddr(t),
+		sock: filepath.Join(dir, "admin", "admin.sock"),
+		done: make(chan error, 1),
+	}
 	jobs := freeAddr(t)
-	b.args = []string{"--listen", b.run, "--admin-listen", b.page, "--adapters-dir", filepath.Join(dir, "adapters"),
+	b.args = []string{"--listen", b.run, "--admin-listen", b.page, "--admin-socket", b.sock, "--adapters-dir", filepath.Join(dir, "adapters"),
 		"--opensandbox-url", boxURL, "--secrets-dir", secrets, "--token-file", filepath.Join(secrets, "broker_token"),
-		"--admin-key-file", filepath.Join(secrets, "admin_key"), "--login-store", filepath.Join(dir, "logins"), "--managed-logins", "",
+		"--login-store", filepath.Join(dir, "logins"), "--managed-logins", "",
 		"--work-root", filepath.Join(dir, "work"), "--home-root", filepath.Join(dir, "home"),
 		"--settings-file", filepath.Join(dir, "settings.json"), "--check-file", filepath.Join(dir, "check.json"),
 		"--onboarding-file", filepath.Join(dir, "onboarding.json"), "--tasks-file", filepath.Join(dir, "tasks.json"),
+		"--sessions-file", filepath.Join(dir, "sessions.json"), "--passkeys-file", filepath.Join(dir, "passkeys.json"),
 		"--limits-file", filepath.Join(dir, "limits.json"),
 		"--jobs-listen", jobs, "--jobs-url", "http://" + jobs, "--jobs-state-dir", filepath.Join(dir, "jobs"), "--audio-state-file", filepath.Join(dir, "audio.json")}
 	return b
@@ -96,6 +99,33 @@ func (b *testBroker) ask(t *testing.T, method, url, header, value, body string) 
 		rq.Header.Set(header, value)
 		rq.Header.Set("X-Broker-Page", "1")
 		resp, err := http.DefaultClient.Do(rq)
+		if err == nil {
+			defer resp.Body.Close()
+			text, _ := io.ReadAll(resp.Body)
+			return resp.StatusCode, string(text)
+		}
+		select {
+		case err := <-b.done:
+			b.done <- nil
+			t.Fatalf("the broker ended: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+		if i > 200 {
+			t.Fatal(err)
+		}
+	}
+}
+
+// askLocal sends a request over the broker's local Unix socket, retrying until
+// the socket listens.
+func (b *testBroker) askLocal(t *testing.T, method, path, body string) (int, string) {
+	t.Helper()
+	for i := 0; ; i++ {
+		var r io.Reader
+		if body != "" {
+			r = strings.NewReader(body)
+		}
+		resp, err := localDo(t.Context(), b.sock, "", method, path, r, 10*time.Second)
 		if err == nil {
 			defer resp.Body.Close()
 			text, _ := io.ReadAll(resp.Body)
@@ -217,7 +247,7 @@ func TestServeDeletesTheSandboxOfALostTask(t *testing.T) {
 	}
 	b.start(t)
 	next := func() (int, string) {
-		return b.ask(t, "POST", "http://"+b.page+"/api/tasks", "Authorization", "Bearer "+testPageKey, `{"task":"lost","continue":true,"prompt":"more"}`)
+		return b.askLocal(t, "POST", "/api/tasks", `{"task":"lost","continue":true,"prompt":"more"}`)
 	}
 	if code, body := next(); code != 409 || !strings.Contains(body, "The broker must first delete the old sandbox of this task.") {
 		t.Fatalf("a continue before the sandbox is gone: %d %s", code, body)
@@ -260,11 +290,11 @@ func TestTheCodeAccountsStayOverAStart(t *testing.T) {
 		}
 	}
 	b.start(t)
-	_, body := b.ask(t, "GET", "http://"+b.page+"/api/code-accounts", "Authorization", "Bearer "+testPageKey, "")
+	_, body := b.askLocal(t, "GET", "/api/code-accounts", "")
 	if !strings.Contains(body, `"id":"abc"`) || strings.Contains(body, `"all":true`) {
 		t.Fatalf("the accounts after the start: %s", body)
 	}
-	b.ask(t, "POST", "http://"+b.page+"/api/code-accounts/github/repo", "Authorization", "Bearer "+testPageKey, `{"repo":"acme/shop","on":true}`)
+	b.askLocal(t, "POST", "/api/code-accounts/github/repo", `{"repo":"acme/shop","on":true}`)
 	if saved, err := os.ReadFile(file); err != nil || !strings.Contains(string(saved), `"abc"`) || !strings.Contains(string(saved), "acme/shop") {
 		t.Fatalf("the file after a change: %s %v", saved, err)
 	}

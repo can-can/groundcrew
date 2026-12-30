@@ -9,6 +9,7 @@
 #   sh scripts/onboard.sh status
 #   sh scripts/onboard.sh wait [--minutes N]
 #   sh scripts/onboard.sh portal-link
+#   sh scripts/onboard.sh network open | close
 #   sh scripts/onboard.sh mac-join NAME
 #   sh scripts/onboard.sh platform list | add NAME | remove NAME
 #   sh scripts/onboard.sh cli
@@ -28,6 +29,8 @@
 #   wait         waits until a step changes, at most N minutes (default 5),
 #                then prints the status
 #   portal-link  prints a new one-time link to the portal
+#   network      opens or closes the portal in the home network (0.0.0.0 or 127.0.0.1)
+#                without stopping active runs
 #   mac-join     prints a new join command for the Mac NAME, which the person
 #                added in the portal. Run the command on that Mac. It has a
 #                one-time code (30 minutes)
@@ -87,7 +90,7 @@ usage() {
     echo "This argument is not correct. The commands: $(tell help)" >&2
     exit 2
   fi
-  echo "usage: sh scripts/onboard.sh install [--restart-now] | update [--restart-now] | status | wait [--minutes N] | portal-link | mac-join NAME | platform list | platform add NAME | platform remove NAME | cli" >&2
+  echo "usage: sh scripts/onboard.sh install [--restart-now] | update [--restart-now] | status | wait [--minutes N] | portal-link | network open | network close | mac-join NAME | platform list | platform add NAME | platform remove NAME | cli" >&2
   exit 2
 }
 
@@ -152,10 +155,9 @@ secrets_there() {
   # On plain Linux, secrets/ belongs to user 1000 with mode 0710. A different
   # user cannot list it, so a container does the same tests.
   if [ -d secrets ] && { [ ! -x secrets ] || [ ! -r secrets ]; }; then
-    docker run --rm --network none -v "$PWD":/gc:ro "$helper_image" sh -c 'test -s /gc/secrets/broker_token && test -s /gc/secrets/broker_admin_key && test -s /gc/secrets/opensandbox.env' >/dev/null 2>&1
+    docker run --rm --network none -v "$PWD":/gc:ro "$helper_image" sh -c 'test -s /gc/secrets/broker_token && test -s /gc/secrets/opensandbox.env' >/dev/null 2>&1
   else
-    [ -s secrets/broker_token ] && [ -s secrets/broker_admin_key ] &&
-      [ -s secrets/opensandbox.env ]
+    [ -s secrets/broker_token ] && [ -s secrets/opensandbox.env ]
   fi
 }
 
@@ -522,10 +524,54 @@ install() {
 
   echo "== 4/4 Portal link =="
   link="$(portal_link)" || die "The broker gave no link. The lines above tell the cause."
-  echo "Groundcrew runs. Open this link in a browser on this computer (one time, 30 minutes):"
-  echo "$link"
-  [ -z "${SSH_CONNECTION:-}" ] || ssh_hint
+  if open_browser "$link"; then
+    echo "Groundcrew runs. The portal opens in your browser."
+    echo "$link"
+    echo "Not open? Run: $(tell open)"
+  else
+    echo "Groundcrew runs. Open this link in a browser on this computer (one time, 30 minutes):"
+    echo "$link"
+    [ -z "${SSH_CONNECTION:-}" ] || ssh_hint
+  fi
   [ -z "$later" ] || sandbox_later
+}
+
+# network_cmd opens or closes the portal port on the home network without
+# stopping active runs. $1 must be "open" or "close".
+network_cmd() {
+  mode="$1"
+  ! is_one || die "This container sets its ports in \"docker run\" (-p and GC_PAGE_PORT)."
+  case "$mode" in
+    open) new_bind=0.0.0.0 ;;
+    close) new_bind=127.0.0.1 ;;
+    *) usage ;;
+  esac
+  compose_files
+  check_engine
+  [ -z "$engine_error" ] || die "$engine_error"
+  [ -n "$(broker_container)" ] || die "The broker does not run. Run: $(tell install)"
+  lock
+  old_bind="$(env_value GC_BIND_ADDR)"
+  phase "Updating the network setting"
+  set_env GC_BIND_ADDR "$new_bind"
+  phase "Restarting the broker"
+  if ! docker compose up -d --no-deps broker || ! healthy_soon; then
+    if [ -n "$old_bind" ]; then
+      set_env GC_BIND_ADDR "$old_bind"
+    elif [ -f .env ]; then
+      grep -v '^GC_BIND_ADDR=' .env > .env.new && mv .env.new .env || true
+    fi
+    docker compose up -d --no-deps broker >/dev/null 2>&1 || true
+    die "The broker did not start with GC_BIND_ADDR=$new_bind. The old setting is kept."
+  fi
+  save_running
+  host_checks
+  send_host_checks >/dev/null || true
+  if [ "$mode" = open ]; then
+    echo "Your home network can open the portal now. The tasks continue."
+  else
+    echo "This portal now opens only on this computer. The tasks continue."
+  fi
 }
 
 # cli installs the command groundcrew.
@@ -603,6 +649,11 @@ case "$cmd" in
     [ $# -eq 0 ] || usage
     [ -n "$(broker_container)" ] || die "The broker does not run. Run: $(tell install)"
     portal_link
+    ;;
+  network)
+    [ $# -eq 1 ] || usage
+    case "$1" in open | close) ;; *) usage ;; esac
+    network_cmd "$1"
     ;;
   mac-join)
     [ $# -eq 1 ] || usage

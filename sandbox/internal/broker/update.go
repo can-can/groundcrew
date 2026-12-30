@@ -164,7 +164,7 @@ func (u *UpdateService) routes(mux *http.ServeMux, auth func(http.HandlerFunc) h
 
 // StateFiles are the files that the next version of the broker reads.
 type StateFiles struct {
-	Runs, Settings, Limits, Tasks, Onboarding, Macs, Jobs, Helper string
+	Runs, Settings, Limits, Tasks, Onboarding, Macs, Jobs, Helper, Sessions, Passkeys string
 }
 
 // RunCount is the number of the runs that the next broker looks for.
@@ -192,7 +192,7 @@ func (f StateFiles) Check() error {
 	}{
 		{f.Runs, &savedRuns{}}, {f.Settings, &settingsFile{}}, {f.Limits, &limitState{}},
 		{f.Tasks, &taskHistory{}}, {f.Onboarding, &onboardingState{}}, {f.Macs, &macsFile{}}, {f.Jobs, &savedState{}},
-		{f.Helper, &helperState{}},
+		{f.Helper, &helperState{}}, {f.Sessions, &sessionsState{}}, {f.Passkeys, &passkeyFile{}},
 	} {
 		if c.file == "" {
 			continue

@@ -435,7 +435,7 @@ func TestOnboardingOnlyCodexSignIn(t *testing.T) {
 // Host checks with no step do not replace the good checks.
 func TestOnboardingAPIHostChecksWithNoStep(t *testing.T) {
 	f := newOnboardingFix(t, checkGood)
-	srv := httptest.NewServer(AdminHandler(f.a, pageKey))
+	srv := httptest.NewServer(AdminHandler(f.a, false))
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	good := `{"repo":"abc1234","steps":[{"id":"images","state":"done"}]}`
@@ -558,7 +558,7 @@ func TestOnboardingFlow(t *testing.T) {
 
 func TestOnboardingAPIFlow(t *testing.T) {
 	f := newOnboardingFix(t, checkGood)
-	srv := httptest.NewServer(AdminHandler(f.a, pageKey))
+	srv := httptest.NewServer(AdminHandler(f.a, false))
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	for _, c := range []struct {
@@ -771,7 +771,7 @@ func TestOnboardingImagesNotChecked(t *testing.T) {
 func TestOnboardingAPI(t *testing.T) {
 	f := newOnboardingFix(t, checkGood)
 	// The routes of the services are made with the handler.
-	srv := httptest.NewServer(AdminHandler(f.a, pageKey))
+	srv := httptest.NewServer(AdminHandler(f.a, false))
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	release := make(chan struct{})
@@ -877,7 +877,7 @@ func TestOnboardingGitHubSkipWins(t *testing.T) {
 // DELETE removes the token of the page. A token file is used again.
 func TestOnboardingAPIGitHubRemove(t *testing.T) {
 	f := newOnboardingFix(t, checkGood)
-	srv := httptest.NewServer(AdminHandler(f.a, pageKey))
+	srv := httptest.NewServer(AdminHandler(f.a, false))
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	must(t, f.s.Store.Set(secretGitHubToken, "bad"))
@@ -1246,7 +1246,7 @@ func TestOnboardingAPIParts(t *testing.T) {
 	f := newOnboardingFix(t, checkGood)
 	install := f.withTestPlatform()
 	f.coreDone()
-	srv := httptest.NewServer(AdminHandler(f.a, pageKey))
+	srv := httptest.NewServer(AdminHandler(f.a, false))
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	f.s.HasMac = func() bool { return true }

@@ -26,7 +26,7 @@ chmod 0700 secrets
 # store_key is the key of the secret store of the broker (64 hex). The store
 # is in a volume of the broker: a copy of the volume alone, or of secrets/
 # alone, has no secret of the owner that works.
-for f in broker_token broker_admin_key store_key; do
+for f in broker_token store_key; do
   [ -s "secrets/$f" ] || rand > "secrets/$f"
 done
 [ -s secrets/opensandbox.env ] || echo "OPENSANDBOX_SERVER_API_KEY=$(rand)" > secrets/opensandbox.env

@@ -8,9 +8,18 @@ import { replaceHash } from "../lib/route.ts";
 const linkMark = "#link=";
 const noAnswer = "The broker does not answer.";
 
+/** completeSignIn enters the portal after any successful sign-in method (link, code, passkey). */
+export async function completeSignIn() {
+  const steps = await call<Onboarding>("api/onboarding").catch(() => null);
+  if (steps?.flow) replaceHash("#onboarding");
+  const open = session.get().status === "in";
+  signedIn();
+  if (open) await load();
+}
+
 /**
- * start opens the portal. A one-time link (#link=code) signs the browser in without the
- * owner key. The code goes out of the address bar.
+ * start opens the portal. A one-time link (#link=code) signs the browser in.
+ * The code goes out of the address bar.
  */
 export async function start() {
   if (!window.location.hash.startsWith(linkMark)) return signedIn();
@@ -31,25 +40,9 @@ export async function start() {
     } catch {
       return signOutPage(error);
     }
-    if (refused) say("This link was used, or it is more than 30 minutes old. You are signed in already.");
+    if (refused) say("This link was used, or it is too old. You are signed in already.");
   }
-  // The link of a new installation opens the onboarding.
-  const steps = await call<Onboarding>("api/onboarding").catch(() => null);
-  if (steps?.flow) replaceHash("#onboarding");
-  const open = session.get().status === "in";
-  signedIn();
-  if (open) await load();
-}
-
-/** signIn signs the browser in with the owner key. It gives the text of the error. */
-export async function signIn(key: string): Promise<string> {
-  try {
-    await post("api/sign-in", { key });
-  } catch (e) {
-    return statusOf(e) ? textOf(e) : noAnswer;
-  }
-  signedIn();
-  return "";
+  await completeSignIn();
 }
 
 /** signOut ends the session of this browser. */

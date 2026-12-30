@@ -307,7 +307,7 @@ skill() {
 
 if [ -n "$container" ]; then
   case "${1:-}" in
-    info | logs | platform | mac-join | wait)
+    info | logs | platform | network | mac-join | wait)
       check_broker
       in_container "$@"
       exit "$code" ;;
@@ -321,7 +321,7 @@ if is_release; then
       shift
       "$command" "$@"
       exit ;;
-    platform | mac-join | wait)
+    platform | network | mac-join | wait)
       code=0
       in_folder "$@" || code=$?
       exit "$code" ;;
@@ -331,12 +331,19 @@ if is_release; then
       code=0
       in_broker "$@" </dev/null || code=$?
       exit "$code" ;;
+    in-broker-i) # interactive stdin in the broker container
+      shift
+      check_broker
+      code=0
+      in_broker_i "$@" || code=$?
+      exit "$code" ;;
   esac
 else
   case "${1:-}" in
-    install | update | platform | mac-join | wait | cli) exec sh scripts/onboard.sh "$@" ;;
+    install | update | platform | network | mac-join | wait | cli) exec sh scripts/onboard.sh "$@" ;;
     open)
-      host_open
+      shift
+      host_open "$@"
       exit ;;
     logs)
       shift

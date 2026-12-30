@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-// The setup helper gets its work and tells about it with this program.
+// The setup helper gets its work and tells about it with this program over the
+// local Unix socket.
 func TestHelperCommands(t *testing.T) {
 	box := httptest.NewServer(emptyBox)
 	t.Cleanup(box.Close)
@@ -25,10 +26,8 @@ func TestHelperCommands(t *testing.T) {
 	}
 	b.args = append(b.args, "--helper-file", filepath.Join(b.dir, "helper.json"))
 	b.start(t)
-	page := "http://" + b.page
-	owner := []string{"Authorization", "Bearer " + testPageKey}
-	b.ask(t, http.MethodGet, page+"/api/platforms", owner[0], owner[1], "")
-	args := []string{"--url", page, "--key-file", filepath.Join(b.dir, "secrets", "admin_key")}
+	b.askLocal(t, http.MethodGet, "/api/platforms", "")
+	args := []string{"--socket", b.sock}
 
 	// The wait gives the click of the owner at once.
 	type answer struct {
@@ -42,15 +41,8 @@ func TestHelperCommands(t *testing.T) {
 		got <- answer{out.String(), err}
 	}()
 	add := func() int {
-		rq, _ := http.NewRequest(http.MethodPost, page+"/api/platforms/acme/adapter", nil)
-		rq.Header.Set(owner[0], owner[1])
-		rq.Header.Set("X-Broker-Page", "1")
-		resp, err := http.DefaultClient.Do(rq)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		return resp.StatusCode
+		code, _ := b.askLocal(t, http.MethodPost, "/api/platforms/acme/adapter", "")
+		return code
 	}
 	for i := 0; add() != http.StatusAccepted; i++ {
 		if i > 250 {
@@ -74,13 +66,13 @@ func TestHelperCommands(t *testing.T) {
 		t.Errorf("the state file: %s %v", text, err)
 	}
 
-	// No broker, and no key.
+	// No broker socket, and TCP port without session is 401.
 	var out bytes.Buffer
-	if err := helperWait(t.Context(), []string{"--url", "http://127.0.0.1:1"}, &out); err == nil || out.Len() > 0 {
+	if err := helperWait(t.Context(), []string{"--socket", filepath.Join(b.dir, "none.sock")}, &out); err == nil || out.Len() > 0 {
 		t.Errorf("no broker: %q %v", out.String(), err)
 	}
-	if err := helperWait(t.Context(), []string{"--url", page, "--key-file", filepath.Join(b.dir, "none")}, &out); err == nil || !strings.Contains(err.Error(), "HTTP 401") {
-		t.Errorf("no key: %v", err)
+	if err := helperWait(t.Context(), []string{"--url", "http://" + b.page}, &out); err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+		t.Errorf("TCP without session: %v", err)
 	}
 
 	// The broker stops while the helper waits: it does not wait for the end of the question.

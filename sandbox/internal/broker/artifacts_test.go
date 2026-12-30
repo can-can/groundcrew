@@ -357,9 +357,8 @@ func TestArtifactGate(t *testing.T) {
 	s, _, _ := startArtifacts(t)
 	a := &Admin{Artifacts: s, PageURL: "http://localhost:3200", Portal: testPortal()}
 	a.init()
-	h := AdminHandler(a, "owner-key")
-	api := &adminAPI{a: a, key: "owner-key", now: time.Now}
-	cookie := "broker_session_3200=" + api.sessions().New("A browser", time.Hour)
+	h := AdminHandler(a, false)
+	cookie := "broker_session_3200=" + a.Sessions.New("A browser", time.Hour)
 	get := func(host, path, cookies string, head ...string) *http.Response {
 		r := httptest.NewRequest("GET", "http://"+host+path, nil)
 		if cookies != "" {
@@ -465,9 +464,8 @@ func TestArtifactGateRefusesAnotherOrigin(t *testing.T) {
 	s, _, _ := startArtifacts(t)
 	a := &Admin{Artifacts: s, PageURL: "http://localhost:3200", Portal: testPortal()}
 	a.init()
-	h := AdminHandler(a, "owner-key")
-	api := &adminAPI{a: a, key: "owner-key", now: time.Now}
-	cookie := "broker_session_3200=" + api.sessions().New("A browser", time.Hour)
+	h := AdminHandler(a, false)
+	cookie := "broker_session_3200=" + a.Sessions.New("A browser", time.Hour)
 	for site, code := range map[string]int{"same-origin": 200, "same-site": 403, "cross-site": 403} {
 		r := httptest.NewRequest("POST", "http://localhost:3200/api/open-artifacts.comments", strings.NewReader("{}"))
 		r.Header.Set("Cookie", cookie)

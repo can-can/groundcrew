@@ -29,12 +29,14 @@ import (
 const pageKey = "0123456789abcdef0123456789abcdef"
 
 type pageFix struct {
-	t   *testing.T
-	a   *Admin
-	fs  *fakeSandboxes
-	m   *Manager
-	svc RunService
-	url string
+	t        *testing.T
+	a        *Admin
+	fs       *fakeSandboxes
+	m        *Manager
+	svc      RunService
+	url      string
+	localURL string
+	cookie   *http.Cookie
 }
 
 func newPageFix(t *testing.T) *pageFix {
@@ -42,19 +44,50 @@ func newPageFix(t *testing.T) *pageFix {
 	m, _ := newTestManager(t, fs)
 	a := &Admin{M: m, Portal: testPortal()}
 	f := &pageFix{t: t, a: a, fs: fs, m: m, svc: a.Watch(m)}
-	srv := httptest.NewServer(AdminHandler(a, pageKey))
+	api := NewAdminAPI(a, false)
+	srv := httptest.NewServer(api.Handler())
 	t.Cleanup(srv.Close)
-	f.url = srv.URL
+	lsrv := httptest.NewServer(api.LocalHandler())
+	t.Cleanup(lsrv.Close)
+	f.url, f.localURL = srv.URL, lsrv.URL
 	return f
 }
 
-// do sends a request. auth is the bearer key ("" for none).
+// do sends a request. auth == pageKey sends an authenticated session cookie;
+// any other non-empty auth sends Authorization: Bearer (which must be refused).
 func (f *pageFix) do(method, path, auth, body string, page bool) (*http.Response, string) {
 	f.t.Helper()
 	rq, _ := http.NewRequest(method, f.url+path, strings.NewReader(body))
-	if auth != "" {
+	if auth == pageKey {
+		if f.cookie == nil && f.a != nil && f.a.Sessions != nil {
+			tok := f.a.Sessions.New("Test browser", adminSession)
+			name := adminCookie
+			if f.a.PageURL != "" {
+				if api := (&adminAPI{a: f.a}); api.cookieName() != "" {
+					name = api.cookieName()
+				}
+			}
+			f.cookie = &http.Cookie{Name: name, Value: tok}
+		}
+		if f.cookie != nil {
+			rq.AddCookie(f.cookie)
+		}
+	} else if auth != "" {
 		rq.Header.Set("Authorization", "Bearer "+auth)
 	}
+	if page {
+		rq.Header.Set("X-Broker-Page", "1")
+	}
+	resp, err := http.DefaultClient.Do(rq)
+	must(f.t, err)
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, string(b)
+}
+
+func (f *pageFix) localDo(method, path, body string, page bool) (*http.Response, string) {
+	f.t.Helper()
+	rq, _ := http.NewRequest(method, f.localURL+path, strings.NewReader(body))
 	if page {
 		rq.Header.Set("X-Broker-Page", "1")
 	}
@@ -103,18 +136,23 @@ func TestPageNeedsTheOwnerKey(t *testing.T) {
 
 func TestPageSession(t *testing.T) {
 	f := newPageFix(t)
-	if resp, _ := f.do("POST", "/api/sign-in", "", `{"key":"wrong"}`, true); resp.StatusCode != 401 || len(resp.Cookies()) != 0 {
-		t.Fatalf("wrong key: %d", resp.StatusCode)
+	// Old POST /api/sign-in and Bearer tokens on TCP must not work.
+	if resp, _ := f.do("POST", "/api/sign-in", "", `{"key":"`+pageKey+`"}`, true); resp.StatusCode != 404 && resp.StatusCode != 405 {
+		t.Fatalf("removed /api/sign-in: %d", resp.StatusCode)
 	}
-	resp, _ := f.do("POST", "/api/sign-in", "", `{"key":" `+pageKey+`\n"}`, true)
-	if resp.StatusCode != 204 || len(resp.Cookies()) != 1 {
-		t.Fatalf("sign-in: %d", resp.StatusCode)
+	rq, _ := http.NewRequest("GET", f.url+"/api/state", nil)
+	rq.Header.Set("Authorization", "Bearer "+pageKey)
+	resp, err := http.DefaultClient.Do(rq)
+	must(t, err)
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Fatalf("Bearer on TCP: %d, want 401", resp.StatusCode)
 	}
-	c := resp.Cookies()[0]
-	if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || strings.Contains(c.Value, pageKey) || c.MaxAge != 30*24*3600 {
+	c := f.cookieFor(uaChromeMac)
+	if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.MaxAge != 90*24*3600 {
 		t.Fatalf("cookie %+v", c)
 	}
-	api := &adminAPI{a: f.a, key: pageKey, now: time.Now}
+	api := &adminAPI{a: f.a, open: false, now: time.Now}
 	with := func(v string) *http.Request {
 		r := httptest.NewRequest("GET", "/api/state", nil)
 		r.AddCookie(&http.Cookie{Name: c.Name, Value: v})
@@ -124,11 +162,11 @@ func TestPageSession(t *testing.T) {
 		t.Fatal("a good session is refused")
 	}
 	// The cookie of a broker before the sessions: an end time and a signature
-	// with the owner key. It is not a session.
+	// with an old owner key. It is not a session.
 	m := hmac.New(sha256.New, []byte(pageKey))
 	m.Write([]byte("broker-page-session|99999999999"))
 	old := "99999999999." + hex.EncodeToString(m.Sum(nil))
-	for name, v := range map[string]string{"a cookie of an older broker": old, "a different token": c.Value + "x", "empty": "", "the owner key": pageKey} {
+	for name, v := range map[string]string{"a cookie of an older broker": old, "a different token": c.Value + "x", "empty": "", "an old owner key": pageKey} {
 		if api.signedIn(with(v)) {
 			t.Errorf("%s: accepted", name)
 		}
@@ -152,7 +190,7 @@ func TestCookieOfEachInstallation(t *testing.T) {
 		for _, n := range names {
 			r.AddCookie(&http.Cookie{Name: n, Value: jar[n]})
 		}
-		return (&adminAPI{a: f.a, key: pageKey, now: time.Now}).signedIn(r)
+		return (&adminAPI{a: f.a, open: false, now: time.Now}).signedIn(r)
 	}
 	one, two := in("http://localhost:3200"), in("http://localhost:3300")
 	const c1, c2 = "broker_session_3200", "broker_session_3300"
@@ -188,19 +226,31 @@ func TestCookieOfEachInstallation(t *testing.T) {
 	}
 }
 
-// cookieFor signs a browser in with the owner key and gives its session cookie.
+// cookieFor signs a browser in with a one-time link from the local channel and
+// gives its session cookie.
 func (f *pageFix) cookieFor(userAgent string) *http.Cookie {
 	f.t.Helper()
-	rq, _ := http.NewRequest("POST", f.url+"/api/sign-in", strings.NewReader(`{"key":"`+pageKey+`"}`))
+	resp, body := f.localDo("POST", "/api/link", "", true)
+	var out struct {
+		URL string `json:"url"`
+	}
+	if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &out) != nil {
+		f.t.Fatalf("local POST /api/link: %d %s", resp.StatusCode, body)
+	}
+	_, code, ok := strings.Cut(out.URL, "#link=")
+	if !ok || code == "" {
+		f.t.Fatalf("link URL %q has no code", out.URL)
+	}
+	rq, _ := http.NewRequest("POST", f.url+"/api/sign-in/link", strings.NewReader(`{"code":"`+code+`"}`))
 	rq.Header.Set("X-Broker-Page", "1")
 	rq.Header.Set("User-Agent", userAgent)
-	resp, err := http.DefaultClient.Do(rq)
+	resp2, err := http.DefaultClient.Do(rq)
 	must(f.t, err)
-	resp.Body.Close()
-	if resp.StatusCode != 204 || len(resp.Cookies()) != 1 {
-		f.t.Fatalf("sign-in: %d", resp.StatusCode)
+	resp2.Body.Close()
+	if resp2.StatusCode != 204 || len(resp2.Cookies()) != 1 {
+		f.t.Fatalf("link sign-in: %d", resp2.StatusCode)
 	}
-	return resp.Cookies()[0]
+	return resp2.Cookies()[0]
 }
 
 // as sends a request with the session cookie c.
@@ -259,8 +309,13 @@ func TestOwnerSeesTheBrowsersAndSignsOneOut(t *testing.T) {
 	if code, _ := f.as(nil, "GET", "/api/sessions"); code != 401 {
 		t.Fatalf("the list with no session: %d", code)
 	}
-	if resp, _ := f.do("POST", "/api/sessions/"+l.Sessions[1].ID+"/sign-out", pageKey, "", false); resp.StatusCode != 403 {
-		t.Fatalf("sign-out with no page header: %d", resp.StatusCode)
+	rqNoHdr, _ := http.NewRequest("POST", f.url+"/api/sessions/"+l.Sessions[1].ID+"/sign-out", nil)
+	rqNoHdr.AddCookie(mac)
+	respNoHdr, err := http.DefaultClient.Do(rqNoHdr)
+	must(t, err)
+	respNoHdr.Body.Close()
+	if respNoHdr.StatusCode != 403 {
+		t.Fatalf("sign-out with no page header: %d", respNoHdr.StatusCode)
 	}
 	if code, _ := f.as(mac, "POST", "/api/sessions/"+l.Sessions[1].ID+"/sign-out"); code != 204 {
 		t.Fatalf("sign the phone out: %d", code)
@@ -286,7 +341,7 @@ func TestOwnerSeesTheBrowsersAndSignsOneOut(t *testing.T) {
 	}
 }
 
-// "Sign out of all" ends each session. The owner key still works for the
+// "Sign out of all" ends each session. The local channel still works for the
 // commands on the host, and a new link signs a browser in again.
 func TestOwnerSignsAllBrowsersOut(t *testing.T) {
 	f := newPageFix(t)
@@ -299,10 +354,10 @@ func TestOwnerSignsAllBrowsersOut(t *testing.T) {
 			t.Errorf("%s after Sign out of all: %d", name, code)
 		}
 	}
-	if resp, _ := f.do("GET", "/api/state", pageKey, "", false); resp.StatusCode != 200 {
-		t.Fatalf("the owner key after Sign out of all: %d", resp.StatusCode)
+	if resp, _ := f.localDo("GET", "/api/state", "", false); resp.StatusCode != 200 {
+		t.Fatalf("the local channel after Sign out of all: %d", resp.StatusCode)
 	}
-	resp, body := f.do("POST", "/api/link", pageKey, "", true)
+	resp, body := f.localDo("POST", "/api/link", "", true)
 	var link struct{ URL string }
 	if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &link) != nil {
 		t.Fatalf("a new link: %d %s", resp.StatusCode, body)
@@ -318,44 +373,75 @@ func TestOwnerSignsAllBrowsersOut(t *testing.T) {
 }
 
 // Given sessions in the file of the broker. When the broker starts again.
-// Then the browsers are signed in. The file has no value that signs in. A
-// new owner key ends all sessions, and a session ends after its time.
+// Then the browsers are signed in. The file has no value that signs in, preserves
+// key_sum from an older version (for rollback), extends 90 days on use, and ends
+// after 90 idle days.
 func TestSessionsStayOverAStartOfTheBroker(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings", "sessions.json")
 	now := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
-	first := &PageSessions{File: file, Key: pageKey, Now: clock}
+	// Seed an older v0.1.0 sessions.json with key_sum to verify preservation.
+	oldTok := "old-session-token-from-v010"
+	oldState := sessionsState{
+		KeySum: "old-key-sum-preserved-for-rollback",
+		Sessions: []pageSession{{
+			ID: "old1", Sum: tokenSum(oldTok), Browser: "Chrome on macOS",
+			SignedIn: now, LastUse: now, Ends: now.Add(30 * 24 * time.Hour),
+		}},
+	}
+	must(t, os.MkdirAll(filepath.Dir(file), 0o700))
+	b, _ := json.Marshal(oldState)
+	must(t, os.WriteFile(file, b, 0o600))
+
+	first := &PageSessions{File: file, Now: clock}
+	if !first.Use(oldTok) {
+		t.Fatal("upgraded session from v0.1.0 was dropped")
+	}
 	token := first.New("Chrome on macOS", adminSession)
 	raw, err := os.ReadFile(file)
 	must(t, err)
-	if strings.Contains(string(raw), token) || strings.Contains(string(raw), pageKey) {
-		t.Fatalf("the file has the token or the owner key: %s", raw)
+	if strings.Contains(string(raw), token) || strings.Contains(string(raw), oldTok) {
+		t.Fatalf("the file has a session token: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"key_sum":"old-key-sum-preserved-for-rollback"`) {
+		t.Fatalf("key_sum was not preserved for rollback: %s", raw)
 	}
 	if fi, _ := os.Stat(file); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode of the file: %v", fi.Mode())
 	}
-	next := &PageSessions{File: file, Key: pageKey, Now: clock}
+	next := &PageSessions{File: file, Now: clock}
 	if !next.Use(token) || next.Use(token+"x") || next.Use("") {
 		t.Fatal("the next broker does not know the session, or knows a wrong one")
 	}
-	// The last use goes to the file after 10 minutes, not at each request.
-	now = now.Add(11 * time.Minute)
-	next.Use(token)
-	if l := (&PageSessions{File: file, Key: pageKey, Now: clock}).List(token); len(l) != 1 || !l[0].LastUse.Equal(now) || !l[0].Current {
-		t.Fatalf("the list of the next broker: %+v", l)
+	// BDD 5: come back after 42 days -> still signed in, end time slides to +90d,
+	// cookie refreshes (at most once per day).
+	now = now.Add(42 * 24 * time.Hour)
+	ok, refresh := next.UseRefresh(token, adminSession)
+	if !ok || !refresh {
+		t.Fatalf("after 42 days: ok=%v refresh=%v, want true/true", ok, refresh)
 	}
-	// A new owner key ends all sessions.
-	if (&PageSessions{File: file, Key: pageKey + "x", Now: clock}).Use(token) {
-		t.Fatal("a session of a different owner key is good")
+	// Immediate second use on same day does not refresh cookie again.
+	now = now.Add(time.Hour)
+	ok, refresh = next.UseRefresh(token, adminSession)
+	if !ok || refresh {
+		t.Fatalf("1h later: ok=%v refresh=%v, want true/false", ok, refresh)
 	}
-	// After 30 days the session ends.
-	now = now.Add(adminSession)
+	if l := (&PageSessions{File: file, Now: clock}).List(token); len(l) != 2 {
+		t.Fatalf("expected 2 sessions after 42d slide: %+v", l)
+	}
+	// Another 89 days after last use -> still valid! (42 + 89 = 131 days total > 90)
+	now = now.Add(89 * 24 * time.Hour)
+	if !next.Use(token) {
+		t.Fatal("session expired before 90 idle days after last use")
+	}
+	// BDD 5: 91 idle days after last use -> expired and removed from list.
+	now = now.Add(91 * 24 * time.Hour)
 	if next.Use(token) || len(next.List("")) != 0 {
-		t.Fatal("a session is good after its end")
+		t.Fatal("a session is good after 91 idle days")
 	}
 	// A file that cannot be read signs each browser out, and does not stop the broker.
 	must(t, os.WriteFile(file, []byte("{broken"), 0o600))
-	bad := &PageSessions{File: file, Key: pageKey, Now: clock}
+	bad := &PageSessions{File: file, Now: clock}
 	if bad.Use(token) {
 		t.Fatal("a session from a damaged file")
 	}
@@ -367,7 +453,7 @@ func TestSessionsStayOverAStartOfTheBroker(t *testing.T) {
 // One more sign-in than the limit ends the session with the oldest last use.
 func TestSessionLimit(t *testing.T) {
 	now := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
-	p := &PageSessions{Key: pageKey, Now: func() time.Time { return now }}
+	p := &PageSessions{Now: func() time.Time { return now }}
 	var tokens []string
 	for range sessionMax {
 		tokens = append(tokens, p.New("A browser", adminSession))

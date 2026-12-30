@@ -166,6 +166,7 @@
   .dot.bad {
     background: #ff8a7a;
   }
+  a,
   button {
     justify-self: start;
     min-height: 28px;
@@ -177,7 +178,10 @@
     font-weight: 400;
     text-decoration: underline;
     text-underline-offset: 3px;
+    display: inline-flex;
+    align-items: center;
   }
+  a:hover,
   button:hover {
     color: #fff;
   }

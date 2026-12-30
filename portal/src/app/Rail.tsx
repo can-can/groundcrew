@@ -58,6 +58,9 @@ export function Rail({ place, d, lost }: { place: PlaceID; d: OnboardingData | u
             ? `This data is from ${clock(new Date(lost).toISOString())}.`
             : `Build ${s.version || "unknown"}, ${span(s.started, s.now)}`}
         </span>
+        <a id="add-device-link" href={href("settings", "browsers", "add")}>
+          Add a device
+        </a>
         <button type="button" id="sign-out" onClick={() => void signOut()}>
           Sign out
         </button>

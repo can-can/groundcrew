@@ -50,7 +50,7 @@ flowchart LR
     end
   end
 
-  owner -- "B1: owner key, HTTP, port 3200" --> broker
+  owner -- "B1: portal session / pairing / passkey, HTTP, port 3200" --> broker
   owner -- "B7: portal session, HTTP, port 3200" --> broker
   broker -- "B7" --> arts
   caller -- "B2: broker token" --> broker
@@ -89,9 +89,10 @@ of the default bridge, in the range 40000 to 60000
 | **The Docker socket** | Mounted in `opensandbox-server` (`compose.yml`), in `groundcrew-agent-update` while an update of the Multica daemon waits (`adapters/multica/update.sh`), in `groundcrew-helper` ([B4](#b4-broker-to-opensandbox)), and in the container `groundcrew-setup` while an install or update from a release runs ([B8](#b8-the-install-and-the-update-of-a-release)) | OpenSandbox. This is the place with the most power: the socket gives control of the Docker engine, and usually of the computer. |
 | **The Mac hosts** (optional module) | Each Mac runs the host agent `gc-host` | The broker can make, start, stop and delete build VMs and run commands in them. See `docs/macos.md`. |
 | **The code of the owner** | Volume `groundcrew-work` (`/work/ws/...`), and on GitHub | A sandbox reads and writes the work folders that its run names. Through the GitHub proxy an agent reaches each repository that its code accounts can reach. |
-| **Owner key, broker token, OpenSandbox API key** | `secrets/broker_admin_key`, `secrets/broker_token`, `secrets/opensandbox.env` | Plain files on the host. The broker container has the full `secrets/` folder, read-only. |
+| **Broker token, OpenSandbox API key** | `secrets/broker_token`, `secrets/opensandbox.env` | Plain files on the host. The broker container has the full `secrets/` folder, read-only. |
 | **The key of the secret store** | `secrets/store_key`: 32 random bytes as 64 hexadecimal characters (`scripts/setup.sh`) | A plain file on the host. The broker reads it at its start (`secretstore/builtin.go`, `ReadKey`). It opens each secret of the built-in store. |
-| **The sessions of the portal** | `/work/home/.settings/sessions.json` in the volume `groundcrew-key-homes` (`sessions.go`) | The broker. The file has the SHA-256 of the token of each session, the name of the browser and three times. It has no value that signs a browser in. |
+| **The sessions of the portal** | `/work/home/.settings/sessions.json` in the volume `groundcrew-key-homes` (`sessions.go`) | The broker. The file has the SHA-256 of the token of each session, the name of the browser, sign-in method/source/address, and times. It has no value that signs a browser in. |
+| **The passkeys of the portal** | `/work/home/.settings/passkeys.json` in the volume `groundcrew-key-homes` (`passkeys.go`) | The broker. Public keys, credential metadata, and per-host random user handles only. Never private keys. |
 
 ## What is inside a run sandbox
 
@@ -111,8 +112,8 @@ read all of this.
 | Network | Deny by default. The permitted hosts are in boundary B3. |
 
 Not in the sandbox: the Docker socket, `secrets/`, the secret store, the
-owner key, the broker token, the OpenSandbox API key, connector tokens, the
-refresh tokens of Codex and Grok.
+local admin socket, the broker token, the OpenSandbox API key, connector tokens,
+the refresh tokens of Codex and Grok.
 
 The broker gives the environment in a file of mode 0600. The start command
 reads the file and deletes it before the program starts
@@ -124,42 +125,66 @@ program or from its child processes.
 
 ### B1. Owner browser to portal
 
-Code: `admin_api.go` (`AdminHandler`, `adminAPI.signedIn`).
+Code: `admin_api.go` (`AdminAPI`, `AdminHandler`), `sessions.go`, `link.go`,
+`pair.go`, `passkeys.go`.
 
 What protects it:
 
-- **The owner key.** `scripts/setup.sh` makes it from 32 random bytes. The
-  broker refuses a key file with less than 24 characters (`ReadAdminKey`),
-  and then the portal is off. The compare is in constant time (`same`).
-- **The session cookie.** `HttpOnly`, `SameSite=Strict`, 30 days. Its name has
-  the port of the installation (`broker_session_<port>`), because a browser
-  sends the cookies of `localhost` to all its ports. So a second installation
-  on this computer gets this cookie too, as each program there that listens
-  on a port of `localhost`. Its value
+- **No fixed owner key.** There is no `secrets/broker_admin_key` file and no
+  `Authorization: Bearer` check on TCP. A backup of `secrets/` cannot open the
+  portal.
+- **Local channel.** Host commands (`portal-link`, `approve`, `status`, `api`,
+  `helper-wait`, `helper-note`, and the other broker CLI subcommands) talk to
+  the broker over a Unix domain socket inside the broker container
+  (`/tmp/groundcrew-admin/admin.sock`, folder mode `0700`, socket mode `0600`,
+  owned by the broker user). It is not in any volume and not published on TCP.
+  Anyone who can run `docker exec` on the Docker host can use it — the same
+  boundary as before, when `portal-link` read the key file. Task sandboxes and
+  other containers cannot reach it.
+- **The session cookie.** `HttpOnly`, `SameSite=Strict`, 90 days of no use
+  (sliding: active use extends the session and refreshes the cookie at most
+  once in 24 hours). Its name has the port of the installation
+  (`broker_session_<port>`), because a browser sends the cookies of `localhost`
+  to all its ports. So a second installation on this computer gets this cookie
+  too, as each program there that listens on a port of `localhost`. Its value
   is a random token of 32 bytes for this browser. The broker keeps only the
   SHA-256 of the token, in a file (`sessions.go`, `PageSessions`), so a new
-  start of the broker does not sign a browser out. There are 20 sessions at
-  most: one more ends the session with the oldest use.
-- **The list of the browsers.** The page Settings shows each session: the
-  name of the browser, the time of the sign-in and the last use. The owner
-  can end one session, or all (`sessionRoutes`). A new owner key also ends
-  all sessions.
-- **A header on each `POST`.** A `POST` with no `X-Broker-Page` header gets
-  `403`. A different web site cannot add this header to a request from the
-  browser of the owner, because the broker sends no CORS answer.
+  start or update of the broker does not sign a browser out. There are 20
+  sessions at most: one more ends the session with the oldest use.
+- **The list of browsers and passkeys.** The page Settings → Browsers shows
+  each session (browser, sign-in method, source, address, sign-in time, last
+  use) and each passkey. The owner can end one session, remove one passkey, or
+  end all sessions and delete all passkeys (`Sign out of all`).
+- **One-time links and QR codes** (`link.go`, `LinkCodes`). Only a signed-in
+  browser or the local socket can make one (`POST /api/link`). A QR code link
+  lasts 5 minutes; a terminal link lasts 30 minutes. Both work once, the broker
+  keeps only a SHA-256 hash in memory (at most 10 unused links), and the code
+  stays after `#` so it is not sent in request URLs. The address in a QR code
+  uses only a verified signed-in non-loopback origin, `GC_PAGE_URL`, or a host
+  LAN address when open — never an unauthenticated `Host` header.
+- **6-character pairing requests** (`pair.go`, `PairCodes`). A new browser
+  generates a waiting request with a 256-bit secret kept on that browser (only
+  its SHA-256 stays in broker memory) and a 6-character display code (5-minute
+  TTL). A signed-in browser or terminal looks up the code, sees the requesting
+  browser and address, and explicitly permits or refuses it. After 10 wrong
+  codes in 1 minute, authenticated code checks wait 1 minute (`429`,
+  `Retry-After: 60`); unauthenticated callers have no endpoint to guess codes.
+  At most 20 requests wait at once.
+- **Passkeys** (`passkeys.go`, `PasskeyStore`). WebAuthn discoverable passkeys
+  work only on `localhost` or an `https` hostname (never IP addresses or plain
+  `http` LAN hosts), scoped per hostname (`rp_id`), with user verification
+  (biometric or device PIN) required. Only public keys and random handles are
+  stored.
+- **A header on each `POST` and `DELETE`.** Over TCP, a request without
+  `X-Broker-Page` gets `403`. A different web site cannot add this header
+  because the broker sends no CORS answer, and `http.CrossOriginProtection`
+  rejects cross-origin browser writes.
 - **A content security policy** and other headers on each answer: scripts,
   styles, fonts and videos only from the portal, no frames.
-- **The default address.** `compose.yml` publishes the portal on
-  `127.0.0.1`.
-- **The one-time link** (`link.go`, `LinkCodes`) signs a browser in with no
-  owner key. Only a caller that is signed in can make one (`POST /api/link`):
-  a browser with a session, or a program with the owner key. The command
-  `sandbox-broker portal-link` in the broker container reads that key, so
-  each user who can use Docker on the host can make a link. A link works one
-  time, for 30 minutes. The broker keeps only a SHA-256 hash of its code, in
-  memory, and at most 5 links that are not used. The code is after the `#` of
-  the address, so the browser does not send it in the address of a request.
-  A wrong code counts for the lock of the sign-in.
+- **The default address.** `compose.yml` publishes the portal on `127.0.0.1`.
+  Opening or closing the portal in the home network goes through the setup
+  helper, which accepts only the fixed words `open` or `close` — never an
+  arbitrary bind address or command.
 - **No token in the data.** `GET /api/state` has no token (`Admin`, comment
   and `LoginView`). The page builds text as text, never as HTML: React does
   this, and no file of `portal/` uses `dangerouslySetInnerHTML`.
@@ -171,40 +196,37 @@ What protects it:
 What does not protect it:
 
 - **No TLS.** The portal is plain HTTP. On `127.0.0.1` this is not a problem.
-  If the owner sets `GC_BIND_ADDR` to an address of the LAN, the owner key
-  (at sign-in) and the cookie go over the network as plain text. The cookie
-  has the `Secure` flag only when the request came with TLS or with the
-  header `X-Forwarded-Proto: https` (`setCookie`).
-- **The lock on `POST /api/sign-in` is simple.** A wrong key costs 500
-  milliseconds. After 10 incorrect keys in 1 minute, each sign-in gets `429`
-  until the oldest of them is out of the window (`adminAPI.signInLocked`).
-  So a search gets about 10 tries each minute. With the key of
-  `scripts/setup.sh` (256 random bits) a guess is not practical. The count
-  is for all callers together: a person who can reach the port can keep the
-  owner out of the portal, because the broker also refuses the correct key
-  in that time. A session that is open continues to work. The count is in
-  memory and starts again with the broker.
-- **A stolen cookie is a session.** It is good until its end time, or until
-  the owner ends it in the list of the browsers. The person who has it can
-  also make a one-time link, and so a new session of 30 days. That session
-  is a new row in the list. The same person can end the session of the
-  owner. The name of a browser in the list comes from the `User-Agent`
-  header of the sign-in, so it is not a proof: the broker takes only words
-  of a fixed list from it (`browserName`).
-- **The owner key has no end,** and the sign-in page still accepts it.
-- **A one-time link is a key for 30 minutes.** Each person who gets the link
-  before its use, and who can reach the port, gets full control of the
-  portal. The link is in the output of the terminal, and a coding agent that
-  runs the install sees it (`ONBOARD.md`, rule 5).
-- **`--admin-open`.** With this flag the broker makes no key check
-  (`servePage`; `signedIn` gives true for an empty key). Each person and each
-  program that can reach the port has full control of the portal. A web site
-  in the browser of the owner cannot: the `X-Broker-Page` check stays, and
-  the portal answers only to the names `localhost`, an IP address and the name in
-  `GC_PAGE_URL` (`ownName`). So a site that gives its own name the address of the
-  portal (DNS rebinding) gets `421`. `compose.yml` does not use the flag. Use it
-  only when a different layer does the sign-in (for example a private mesh
-  network), and know that each device on that network is then an owner.
+  If the owner opens it to the home network (`GC_BIND_ADDR=0.0.0.0` or the
+  "Open it in my home network" button), session cookies, one-time link exchange
+  requests, and pairing secrets go over the LAN as plain text. Put a TLS
+  reverse proxy (for example Tailscale Serve or Caddy) in front for encrypted
+  access and passkey support. The cookie gets the `Secure` flag only when the
+  request came with TLS or `X-Forwarded-Proto: https` (`setCookie`).
+- **A stolen session cookie stays alive while used.** Because sessions slide on
+  each use (90 days idle), a stolen session that keeps being used does not
+  expire on its own until the owner signs it out in Settings → Browsers (the
+  same as before, when a session holder could mint fresh links). A session
+  holder can also open the portal in the home network, make links, approve
+  codes, add a passkey (visible in Settings and deleted by `Sign out of all`),
+  or sign out other browsers. Browser names come from `User-Agent` and are not
+  proof.
+- **A one-time link is a key until used or expired** (5 minutes for a QR code,
+  30 minutes for a terminal link). Anyone who reads it and can reach the port
+  gets full control of the portal. Terminal links appear in terminal output
+  (so a coding agent running the install sees them, `ONBOARD.md`, rule 5).
+- **Waiting pairing slots can be filled on an opened port.** Anyone who can
+  reach an opened portal port can create 20 waiting requests and block
+  6-character code pairing for up to 5 minutes (`429`). Active sessions,
+  passkeys, QR/one-time links, and `groundcrew open` keep working.
+- **`--admin-open`.** With this flag the broker makes no session check
+  (`open: true`). Each person and each program that can reach the port has full
+  control of the portal. A web site in the browser of the owner cannot: the
+  `X-Broker-Page` check stays, and the portal answers only to the names
+  `localhost`, an IP address and the name in `GC_PAGE_URL` (`ownName`). So a
+  site that gives its own name the address of the portal (DNS rebinding) gets
+  `421`. `compose.yml` does not use the flag. Use it only when a different
+  layer does the sign-in (for example a private mesh network), and know that
+  each device on that network is then an owner.
 - **One owner.** There are no users and no roles.
 
 What a person with portal control can do: stop runs, delete idle sandboxes,
@@ -613,14 +635,16 @@ Code: `opensandbox.go` (`Client.do`), `compose.yml`.
   and no open port, and it ends when the daemon has its new container. The page
   and the broker cannot start it: an update starts only on the Docker host.
 - **The setup helper, `groundcrew-helper`, has the Docker socket all the time**
-  (`scripts/lib-helper.sh`). It adds or removes an adapter when the owner clicks. It
+  (`scripts/lib-helper.sh`). It adds or removes an adapter, or opens or closes
+  the portal in the home network, when the owner clicks. It
   runs as root, with no network and no open port, and it mounts the installation
   folder and nothing else of the computer.
-  - It takes only two words from the broker: `add` or `remove`, and a name. It
-    compares the name with the folders in `adapters/` of the installation. It takes no
-    command, path, address or image name. So a person who controls the broker can,
-    through the helper, only add or remove the adapters that we ship. This
-    person can do more through OpenSandbox (above).
+  - It takes only fixed actions from the broker: `add` or `remove` with the
+    name of a folder in `adapters/`, or `network` with `open` or `close`. It
+    takes no command, path, address or image name. So a person who controls the
+    broker can, through the helper, only add or remove the adapters that we
+    ship or switch the portal between `0.0.0.0` and `127.0.0.1`. This person
+    can do more through OpenSandbox (above).
   - Nobody can send it a request. It asks the broker with `docker exec`, and the
     broker answers with a job only after a `POST` or `DELETE` of a signed-in owner
     (B1). A sandbox and an agent have no way to it, and no route of the run API or of
@@ -907,10 +931,10 @@ Secrets at rest:
 |---|---|---|
 | **An agent that follows injected instructions** (text in a web page, an issue, a file of a repository), in a run sandbox | Commands as uid 1000 in that sandbox. The model sign-in of the program (B3d). All files of the work folders and of the key home. All rights of the GitHub token on GitHub during the run (B3e). The read actions of all connected services, and the write or destructive actions of each service where the owner set that level (B3f). 60 web fetches. Ways to send data out: the model host, GitHub, web fetch. Files that stay for the next run of the same key, and, with `groundcrew run --direct`, for the next Claude task of the same agent name. | No route to the broker run API, the portal, OpenSandbox, OpenConnector, the LAN or other sandboxes. No Docker socket. No `secrets/`. No copy of the GitHub token (proxy on, no macOS jobs). No connector token. No refresh token of Codex or Grok. The work folders of other keys are not mounted. |
 | **A malicious dependency** that runs in a sandbox (an npm package, a build script, a test) | The same as the row above. It runs as the same user, with the same files, environment and network. It needs no injected text: a normal `npm install` is enough. | The same as the row above. The package host is `registry.npmjs.org` only, so the code cannot download a second stage from a different host; it can get one from npm or from GitHub. |
-| **A person on the LAN**, default settings | Nothing. The portal is on `127.0.0.1`. The relay and the execd ports are on the gateway address of the Docker bridge. If that address answers from the LAN on the Docker engine in use: not verified. | The bind addresses. And for each port a token: owner key, run token, execd token. |
-| **A person on the LAN**, portal opened to the LAN (`GC_BIND_ADDR`) | The sign-in page, and a way to keep the owner out of it: 10 incorrect keys each minute (B1). With a view of the network traffic: the owner key or the cookie, because there is no TLS; then full portal control (B1). With `--admin-open`: full portal control at once. | The owner key, when the traffic is not visible to them. |
+| **A person on the LAN**, default settings | Nothing. The portal is on `127.0.0.1`. The relay and the execd ports are on the gateway address of the Docker bridge. If that address answers from the LAN on the Docker engine in use: not verified. | The bind addresses. And for each port its own authentication: portal sessions/pairing/passkeys, run token, execd token. |
+| **A person on the LAN**, portal opened to the LAN (`GC_BIND_ADDR=0.0.0.0`) | The sign-in page (and can fill the 20 waiting pairing slots for 5 minutes, blocking 6-character code sign-in while other methods still work). With a view of the network traffic: the session cookie or pairing exchange, because there is no TLS; then full portal control (B1). With `--admin-open`: full portal control at once. | No fixed key to guess; explicit owner approval for pairing codes, one-time links, or passkeys, when the traffic is not visible to them. |
 | **A person on the LAN**, with a Mac or an open join code | Port 8093 (default bind `0.0.0.0`). With no token: the join script, the install script and the program `gc-host` (no secret), and tries of a join code. They can end the open codes with 10 bad ones. | TLS 1.3, and a token for each Mac; a wrong token gets "refused" and a log line. The limit for bad codes. At most 128 connections with no token, each with a time limit; one more ends the oldest one. A flood of new connections can still keep a new connection out, but not end the one of a Mac. |
-| **A person with a copy of `secrets/`** | `gh_pat`: the GitHub rights of the token, from each place, until the owner removes the token. `claude_oauth_token`, `codex_auth.json`, `grok_auth.json`, `agy_auth.json`, if the owner put them there: the model accounts. `broker_admin_key`: the portal, if they reach its port. `broker_token` and the OpenSandbox key: the run API with the prompts and the output of all tasks, and the Docker engine, if they get on the compose network. The connector tokens and its encryption key: the connector, if they reach it; with a copy of the volume `groundcrew_connector_data` probably the tokens of the outside services (not verified). `hosts_key.pem` and `mac_<name>.join`: they can act as the broker to a Mac, or as a Mac to the broker. | Sign-ins and a GitHub token that were given in the portal are **not** in `secrets/`; they are in the secret store, in the volume `groundcrew-login-store`. `store_key` opens them only together with that volume. A backup that has the two together has all. |
+| **A person with a copy of `secrets/`** | `gh_pat`: the GitHub rights of the token, from each place, until the owner removes the token. `claude_oauth_token`, `codex_auth.json`, `grok_auth.json`, `agy_auth.json`, if the owner put them there: the model accounts. `broker_token` and the OpenSandbox key: the run API with the prompts and the output of all tasks, and the Docker engine, if they get on the compose network. The connector tokens and its encryption key: the connector, if they reach it; with a copy of the volume `groundcrew_connector_data` probably the tokens of the outside services (not verified). `hosts_key.pem` and `mac_<name>.join`: they can act as the broker to a Mac, or as a Mac to the broker. **Cannot open the portal:** there is no fixed owner key in `secrets/`. | Sign-ins and a GitHub token that were given in the portal are **not** in `secrets/`; they are in the secret store, in the volume `groundcrew-login-store`. `store_key` opens them only together with that volume. A backup that has the two together has all. |
 | **A person with a copy of the volume `groundcrew-login-store` alone** | The names of the secrets, their versions and times. No value, when the store is encrypted. The plain files of an older version, in the first 24 hours after the update. A session of the portal: nothing (the list is not in this volume, and it has only hashes). | AES-256-GCM with `secrets/store_key`, which is not in a volume. Not verified by a person outside the project. |
 | **A person who controls the broker container** | All of the two rows above together, with each secret of the secret store as plain text, plus control of the Docker engine through OpenSandbox. | Nothing in Groundcrew. |
 
@@ -936,10 +960,6 @@ Each item was checked in the code.
   and the runs use the sign-in until it ends. The portal shows the error.
 - **The full sign-in file of Antigravity**, with the refresh token, goes
   into each `agy` sandbox.
-- **The lock on the portal sign-in is one count for all callers**
-  (`admin_api.go`, `POST /api/sign-in`: 10 incorrect keys in 1 minute, then
-  `429`). There is no limit for each address, and a person who can reach
-  the port can keep the owner out.
 - **No TLS** on the portal, the run API, the sandbox API, or between the
   broker and OpenSandbox, execd and OpenConnector. Only the listener for the
   Macs has TLS.
@@ -950,7 +970,7 @@ Each item was checked in the code.
   (`logring.go`). There is no separate record that an attacker with portal
   control cannot fill or that stays after the container is made again. The
   call log of connector actions is a file (the last 500 calls).
-- **No users and no roles.** One owner key, with no end.
+- **No users and no roles.** One owner.
 - **Encryption at rest is only for the secret store.** The files of
   `secrets/` are plain text, also `store_key` and each file that a person
   made there. The tokens of a task platform are in the volume of its

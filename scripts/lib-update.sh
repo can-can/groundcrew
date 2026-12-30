@@ -467,6 +467,11 @@ update() {
   [ "$moving" = 1 ] || multica_forget
   moving=0
   save_running
+  # Remove the old fixed owner key only after the new version is confirmed running.
+  # The file belongs to uid 1000 inside secrets/, so delete it in a container.
+  if [ -e secrets/broker_admin_key ] || { [ -d secrets ] && { [ ! -x secrets ] || [ ! -r secrets ]; }; }; then
+    apart docker run --rm --network none -v "$PWD/secrets":/s "$helper_image" rm -f /s/broker_admin_key >/dev/null 2>&1 || true
+  fi
   if [ "$(broker_container)" = "$old" ]; then
     numbers="$(run_numbers)" || numbers=0
     back="${numbers%% *}" how="The broker did not stop."

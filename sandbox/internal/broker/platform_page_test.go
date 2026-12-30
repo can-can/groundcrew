@@ -74,7 +74,7 @@ func newPlatformPageFix(t *testing.T, ps ...Platform) (*pageFix, *syncBuffer) {
 	m, _ := newTestManager(t, fs)
 	a := &Admin{M: m, Platforms: NewPlatforms(ps...)}
 	f := &pageFix{t: t, a: a, fs: fs, m: m, svc: a.Watch(m)}
-	srv := httptest.NewServer(AdminHandler(a, pageKey))
+	srv := httptest.NewServer(AdminHandler(a, false))
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	buf := &syncBuffer{}

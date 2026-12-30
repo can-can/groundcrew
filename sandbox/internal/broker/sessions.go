@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/can-can/groundcrew/sandbox/internal/filestore"
+	"github.com/can-can/groundcrew/sandbox/internal/safetext"
 )
 
 const (
@@ -25,6 +26,8 @@ const (
 	sessionMax = 20
 	// sessionSaveEvery is how often the last use of a session goes to the file.
 	sessionSaveEvery = 10 * time.Minute
+	// cookieRefreshEvery is how often a browser gets a refreshed session cookie.
+	cookieRefreshEvery = 24 * time.Hour
 )
 
 // PageSessions are the sessions of the portal: one for each browser that is
@@ -33,10 +36,7 @@ const (
 // can end one session, or all.
 type PageSessions struct {
 	File string // "": the sessions are only in the memory of the broker
-	// Key is the owner key. A different key ends all sessions: to write a new
-	// key and start the broker again signs each browser out.
-	Key string
-	Now func() time.Time
+	Now  func() time.Time
 
 	mu     sync.Mutex
 	loaded bool
@@ -47,15 +47,20 @@ type pageSession struct {
 	ID       string    `json:"id"`  // the name of the session in the API (not a secret)
 	Sum      string    `json:"sum"` // SHA-256 of the token, hex
 	Browser  string    `json:"browser"`
+	Method   string    `json:"method,omitempty"`  // scan, code, link, passkey
+	From     string    `json:"from,omitempty"`    // the browser, passkey or terminal that permitted it
+	Address  string    `json:"address,omitempty"` // origin where the browser signed in
 	SignedIn time.Time `json:"signed_in"`
 	LastUse  time.Time `json:"last_use"`
 	Ends     time.Time `json:"ends"`
+	CookieAt time.Time `json:"cookie_at,omitzero"` // last time a refreshed cookie was sent
 	saved    time.Time // the last use that the file has
 }
 
 type sessionsState struct {
-	// KeySum is the SHA-256 of a text with the owner key of these sessions.
-	KeySum   string        `json:"key_sum"`
+	// KeySum is kept unchanged if it came from an older version, so a rollback
+	// to that version keeps existing sessions signed in.
+	KeySum   string        `json:"key_sum,omitempty"`
 	Sessions []pageSession `json:"sessions"`
 }
 
@@ -63,6 +68,9 @@ type sessionsState struct {
 type SessionView struct {
 	ID       string    `json:"id"`
 	Browser  string    `json:"browser"`
+	Method   string    `json:"method,omitempty"`
+	From     string    `json:"from,omitempty"`
+	Address  string    `json:"address,omitempty"`
 	SignedIn time.Time `json:"signed_in"`
 	LastUse  time.Time `json:"last_use"`
 	Current  bool      `json:"current"` // the session of the request
@@ -73,11 +81,6 @@ func (p *PageSessions) now() time.Time {
 		return p.Now()
 	}
 	return time.Now()
-}
-
-func (p *PageSessions) keySum() string {
-	sum := sha256.Sum256([]byte("groundcrew-page-sessions|" + p.Key))
-	return hex.EncodeToString(sum[:])
 }
 
 func tokenSum(token string) string {
@@ -101,12 +104,6 @@ func (p *PageSessions) load() {
 			case !errors.Is(err, os.ErrNotExist):
 				log.Printf("broker page: the sessions cannot be read, so each browser signs in again: %v", err)
 			}
-		}
-		if p.st.KeySum != p.keySum() {
-			if len(p.st.Sessions) > 0 {
-				log.Printf("broker page: the owner key is new, so %d session(s) ended", len(p.st.Sessions))
-			}
-			p.st = sessionsState{KeySum: p.keySum()}
 		}
 		for i := range p.st.Sessions {
 			p.st.Sessions[i].saved = p.st.Sessions[i].LastUse
@@ -140,6 +137,11 @@ func (p *PageSessions) save() {
 // New makes a session for a browser and gives its token. The token is in no
 // file and in no log.
 func (p *PageSessions) New(browser string, life time.Duration) string {
+	return p.NewWith(browser, "", "", "", life)
+}
+
+// NewWith makes a session with the sign-in method, approver and origin.
+func (p *PageSessions) NewWith(browser, method, from, address string, life time.Duration) string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b) // it never gives an error
 	token := base64.RawURLEncoding.EncodeToString(b)
@@ -149,8 +151,12 @@ func (p *PageSessions) New(browser string, life time.Duration) string {
 	defer p.mu.Unlock()
 	p.load()
 	now := p.now().UTC()
-	p.st.Sessions = append(p.st.Sessions, pageSession{ID: hex.EncodeToString(id), Sum: tokenSum(token), Browser: browser,
-		SignedIn: now, LastUse: now, Ends: now.Add(life)})
+	p.st.Sessions = append(p.st.Sessions, pageSession{
+		ID: hex.EncodeToString(id), Sum: tokenSum(token),
+		Browser: safetext.Line(browser, 80), Method: safetext.Line(method, 32),
+		From: safetext.Line(from, 80), Address: safetext.Line(address, 200),
+		SignedIn: now, LastUse: now, Ends: now.Add(life), CookieAt: now,
+	})
 	for len(p.st.Sessions) > sessionMax {
 		oldest := 0
 		for i, s := range p.st.Sessions {
@@ -177,22 +183,82 @@ func (p *PageSessions) find(token string) int {
 
 // Use tells if token is the token of a session, and records the use.
 func (p *PageSessions) Use(token string) bool {
+	ok, _ := p.UseRefresh(token, adminSession)
+	return ok
+}
+
+// UseRefresh checks token, extends its end time by life from now, and tells if
+// the browser should get a refreshed session cookie (at most once per day).
+func (p *PageSessions) UseRefresh(token string, life time.Duration) (ok, refreshCookie bool) {
 	if p == nil {
-		return false
+		return false, false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.load()
 	i := p.find(token)
 	if i < 0 {
-		return false
+		return false, false
 	}
+	now := p.now().UTC()
 	s := &p.st.Sessions[i]
-	s.LastUse = p.now().UTC()
-	if s.LastUse.Sub(s.saved) >= sessionSaveEvery {
+	s.LastUse = now
+	s.Ends = now.Add(life)
+	if s.CookieAt.IsZero() || now.Sub(s.CookieAt) >= cookieRefreshEvery {
+		s.CookieAt = now
+		refreshCookie = true
+		p.save()
+	} else if s.LastUse.Sub(s.saved) >= sessionSaveEvery {
 		p.save()
 	}
-	return true
+	return true, refreshCookie
+}
+
+// NoteAddress records the verified non-loopback origin of an authenticated
+// session when it had none yet (for example a session kept across an update).
+func (p *PageSessions) NoteAddress(token, address string) {
+	if p == nil || token == "" || address == "" || isLoopbackOrigin(address) {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.load()
+	i := p.find(token)
+	if i < 0 {
+		return
+	}
+	if p.st.Sessions[i].Address == "" {
+		p.st.Sessions[i].Address = safetext.Line(address, 200)
+		p.save()
+	}
+}
+
+// KnownOrigin gives the most recently used non-loopback origin from active
+// sessions, preferring https over http.
+func (p *PageSessions) KnownOrigin() string {
+	if p == nil {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.load()
+	var bestHTTPS, bestHTTP pageSession
+	for _, s := range p.st.Sessions {
+		if s.Address == "" || isLoopbackOrigin(s.Address) {
+			continue
+		}
+		if strings.HasPrefix(s.Address, "https://") {
+			if bestHTTPS.Address == "" || s.LastUse.After(bestHTTPS.LastUse) {
+				bestHTTPS = s
+			}
+		} else if bestHTTP.Address == "" || s.LastUse.After(bestHTTP.LastUse) {
+			bestHTTP = s
+		}
+	}
+	if bestHTTPS.Address != "" {
+		return bestHTTPS.Address
+	}
+	return bestHTTP.Address
 }
 
 // End ends the session of token (a browser signs out).
@@ -243,7 +309,10 @@ func (p *PageSessions) List(current string) []SessionView {
 	cur := p.find(current)
 	out := make([]SessionView, 0, len(p.st.Sessions))
 	for i, s := range p.st.Sessions {
-		out = append(out, SessionView{ID: s.ID, Browser: s.Browser, SignedIn: s.SignedIn, LastUse: s.LastUse, Current: i == cur})
+		out = append(out, SessionView{
+			ID: s.ID, Browser: s.Browser, Method: s.Method, From: s.From, Address: s.Address,
+			SignedIn: s.SignedIn, LastUse: s.LastUse, Current: i == cur,
+		})
 	}
 	slices.SortStableFunc(out, func(a, b SessionView) int {
 		if a.Current != b.Current {
@@ -308,18 +377,31 @@ func browserName(ua string) string {
 // sessionRoutes adds the routes of the list "Browsers that are signed in".
 func (s *adminAPI) sessionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sessions", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		rpID, _, eligible := passkeyOrigin(r)
 		out := struct {
-			// Open: the portal has no owner key (--admin-open), so it has no sessions.
-			Open     bool          `json:"open"`
-			Sessions []SessionView `json:"sessions"`
-		}{Open: s.key == "", Sessions: []SessionView{}}
-		if s.key != "" {
+			// Open: the portal has --admin-open, so it has no sessions or passkeys.
+			Open            bool          `json:"open"`
+			Sessions        []SessionView `json:"sessions"`
+			Passkeys        []PasskeyView `json:"passkeys"`
+			PasskeyEligible bool          `json:"passkey_eligible"`
+			PasskeyRPID     string        `json:"passkey_rpid,omitempty"`
+			Network         NetworkView   `json:"network"`
+		}{
+			Open:            s.open,
+			Sessions:        []SessionView{},
+			Passkeys:        []PasskeyView{},
+			PasskeyEligible: eligible,
+			PasskeyRPID:     rpID,
+			Network:         s.networkView(r),
+		}
+		if !s.open {
 			out.Sessions = s.sessions().List(s.cookieOf(r))
+			out.Passkeys = s.passkeys().List()
 		}
 		adminReply(w, http.StatusOK, out)
 	}))
 	mux.HandleFunc("POST /api/sessions/{id}/sign-out", s.auth(func(w http.ResponseWriter, r *http.Request) {
-		if s.key == "" || !s.sessions().EndID(r.PathValue("id")) {
+		if s.open || !s.sessions().EndID(r.PathValue("id")) {
 			adminFail(w, http.StatusNotFound, "This browser is not in the list. It signed out already, or its session ended.")
 			return
 		}
@@ -327,8 +409,10 @@ func (s *adminAPI) sessionRoutes(mux *http.ServeMux) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	mux.HandleFunc("POST /api/sessions/sign-out-all", s.auth(func(w http.ResponseWriter, r *http.Request) {
-		if s.key != "" {
-			log.Printf("broker page: the owner signed all browsers out (%d)", s.sessions().EndAll())
+		if !s.open {
+			n := s.sessions().EndAll()
+			pk := s.passkeys().RemoveAll()
+			log.Printf("broker page: the owner signed all browsers out (%d session(s), %d passkey(s))", n, pk)
 			s.dropCookie(w, r)
 		}
 		w.WriteHeader(http.StatusNoContent)

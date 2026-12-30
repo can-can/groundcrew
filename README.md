@@ -134,8 +134,8 @@ Coding agents run without interactive permission prompts inside their sandbox,
 so the sandbox and broker proxies are the security boundary.
 
 - Sandboxes are Docker containers, not virtual machines.
-- Connected service credentials, the owner key, and the Docker socket never
-  enter task sandboxes.
+- Connected service credentials, the local admin socket, and the Docker socket
+  never enter task sandboxes.
 - GitHub tokens and the keys of GitHub Apps stay in the broker. An agent can use
   its accounts through a proxy during its run, with all their rights, but cannot copy a token. Two
   exceptions: a macOS or Linux job gets the token itself, and so does a sandbox

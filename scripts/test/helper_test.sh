@@ -249,6 +249,26 @@ onboard platform add acme
 eq "$code" 0 "exit code of a person"
 not_called "build -q -t groundcrew-multica-agent:dev"
 
+new_case "a job opens and closes the home network"
+with_helper "network open" "network close"
+onboard helper
+eq "$code" 0 "exit code"
+notes '[.action, .platform, .state] | join(" ")' "network open running,network open done,network close running,network close done"
+grep -qxF 'GC_BIND_ADDR=127.0.0.1' "$repo/.env" || fail "GC_BIND_ADDR after open+close: $(cat "$repo/.env")"
+called "compose up -d --no-deps broker"
+
+for job in "network 0.0.0.0" "network open;id" "network ../open" "network" "network open extra"; do
+  new_case "bad network job: $job"
+  with_helper "$job"
+  before="$(cat "$repo/.env")"
+  onboard helper
+  eq "$code" 0 "exit code"
+  notes .state failed
+  eq "$(cat "$repo/.env")" "$before" ".env unchanged"
+  not_called "compose up"
+  [ ! -e "$repo/.groundcrew/helper.log" ] || fail "a command ran"
+done
+
 new_case "a wrong use"
 onboard helper now
 eq "$code" 2 "exit code"

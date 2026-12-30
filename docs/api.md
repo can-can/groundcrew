@@ -13,7 +13,7 @@ authentication.
 |---|---|---|---|---|
 | Run API | An adapter | 8090 | `http://broker:8090`, only on the compose network `groundcrew_default`. The port is not published. | Header `X-GC-Token` |
 | Sandbox API | A program in a sandbox | 8091 | `$GC_JOBS_URL` in the sandbox. This is the relay on the bridge gateway, port 18081. | `Authorization: Bearer $GC_JOBS_TOKEN` (one token for each run) |
-| Portal API | The browser of the owner | 8092 | `http://localhost:3200` on the Docker host (`GC_BIND_ADDR`, `GC_PAGE_PORT`) | Owner key, then a cookie; or `Authorization: Bearer <owner key>` |
+| Portal API | The browser of the owner | 8092 | `http://localhost:3200` on the Docker host (`GC_BIND_ADDR`, `GC_PAGE_PORT`) | Session cookie (from a one-time link, a 6-character code, or a passkey); local Unix socket inside the broker container for host commands |
 
 A fourth listener (port 8093, TLS) is for the host agents of the Macs. It is
 not an API for adapters. See `docs/macos.md`.
@@ -1249,52 +1249,69 @@ and have settings of that setup in the code (for example a fixed voice).
 
 ## Portal API
 
-Code: `sandbox/internal/broker/admin_api.go` (`AdminHandler`), `admin.go`,
+Code: `sandbox/internal/broker/admin_api.go` (`AdminAPI`, `AdminHandler`), `admin.go`,
 `connector_admin.go` (`ConnectorAdmin.routes`), `settings.go`
 (`SettingsService.routes`), `onboarding_api.go` (`OnboardingService.routes`),
 `tasks_api.go` (`OnboardingService.taskRoutes`), `skills_api.go`
 (`SkillService.routes`), `platform_page.go` (`Admin.platformPageRoutes`),
-`link.go` (the one-time link), `sessions.go` (`adminAPI.sessionRoutes`),
+`link.go` (the one-time link and QR code), `pair.go` (the 6-character pairing
+code), `passkeys.go` (WebAuthn passkeys), `sessions.go` (`adminAPI.sessionRoutes`),
 `keys.go` (`Admin.keyRoutes`).
 
-The page of the portal uses this API. A script of the owner can use it too.
-`compose.yml` publishes it on `127.0.0.1:3200` of the Docker host, with plain
+The page of the portal uses this API. A script on the Docker host can use it
+too, through the local Unix socket inside the broker container. `compose.yml`
+publishes the TCP listener on `127.0.0.1:3200` of the Docker host, with plain
 HTTP.
 
 ### Authentication
 
-- **Sign in:** `POST /api/sign-in` with `{"key":"<owner key>"}`. The owner key
-  is the content of `secrets/broker_admin_key` (24 characters or more). The
-  answer `204` sets the cookie `broker_session_<port>`. The port is that of
+There is no fixed owner key, and the TCP listener does not accept
+`Authorization: Bearer`.
+
+- **Sign in from a browser:** use a one-time link (`POST /api/sign-in/link`,
+  from `groundcrew open`, `sh scripts/onboard.sh portal-link`, or a QR code),
+  a 6-character pairing code confirmed in a signed-in browser or terminal
+  (`POST /api/sign-in/request` + `POST /api/sign-in/requests/permit` +
+  `POST /api/sign-in/poll`), or a WebAuthn passkey
+  (`POST /api/sign-in/passkey/begin` + `finish`, only on `localhost` or
+  `https`). Each sets the cookie `broker_session_<port>`. The port is that of
   `--page-url`: a browser has the same cookies for all ports of a computer, and
   each installation needs a cookie of its own.
-- **The cookie:** good for 30 days, `HttpOnly`, `SameSite=Strict`. Its value
-  is a random token for this browser. Each sign-in makes a session, and the
-  broker keeps the SHA-256 of its token in the file
-  `/work/home/.settings/sessions.json` (`--sessions-file`), so a session
-  stays after a new start of the broker. There are 20 sessions at most: one
-  more sign-in ends the session with the oldest use. A new owner key ends
-  all sessions. A cookie of a broker before this version is not a session:
-  that browser signs in one more time.
-- **A script** can send `Authorization: Bearer <owner key>` in place of the
-  cookie.
-- **Each `POST` and `DELETE`** must have the header `X-Broker-Page` with a value that is
-  not empty (the page sends `1`). Without it the answer is `403`
-  `The request is not from the broker page.` A page of a different site cannot
-  send this header, because the broker gives no CORS answer.
+- **The cookie:** good for 90 days of no use (sliding: each use extends the
+  end time by 90 days, and the broker sends a fresh `Set-Cookie` header at most
+  once in 24 hours), `HttpOnly`, `SameSite=Strict`, and `Secure` when the
+  request came over TLS or with `X-Forwarded-Proto: https`. Its value is a
+  random token for this browser. Each sign-in makes a session, and the broker
+  keeps the SHA-256 of its token, the sign-in method (`link`, `code`, or
+  `passkey`), source, and address in `/work/home/.settings/sessions.json`
+  (`--sessions-file`), so a session stays after a new start or update of the
+  broker. There are 20 sessions at most: one more sign-in ends the session with
+  the oldest use. If an installation upgraded from a version with a fixed key,
+  the broker preserves any existing `key_sum` field in `sessions.json` so a
+  rollback keeps working.
+- **A script or host command** runs inside the broker container over the local
+  Unix socket `/tmp/groundcrew-admin/admin.sock` (`--admin-socket`, folder
+  `0700`, socket `0600`, not in any volume): use
+  `sandbox-broker api METHOD PATH` (or `status`, `portal-link`, `approve`,
+  `mac-join`, `platform-state`, `onboarding`, `update-state`, `helper-wait`,
+  `helper-note`). Requests on the local socket count as signed in.
+- **Each `POST` and `DELETE`** over TCP must have the header `X-Broker-Page`
+  with a value that is not empty (the page sends `1`). Without it the answer is
+  `403` `The request is not from the broker page.` A page of a different site
+  cannot send this header, because the broker gives no CORS answer.
 - A `POST`, `PUT` or `DELETE` that a browser sends from another origin (a
   different site, or a different port of the same host) gets the same `403`
-  (`http.CrossOriginProtection`); a request with no browser headers, such as
-  one of `curl`, is not from a browser and passes.
-- A wrong key gets `401` after a wait of 500 milliseconds. A request with no
-  session gets `401` `Sign in first.`
-- After 10 incorrect keys in 1 minute, each `POST /api/sign-in` gets `429`
-  with the header `Retry-After: 60` and the text `Too many incorrect keys.
-  Wait 1 minute, then try again.` This continues until the oldest of the 10
-  is out of the 1-minute window. In that time the broker also refuses the
-  correct key. The count is for all callers together, and it is in the
-  memory of the broker. A one-time link stays good in that time.
-- With the flag `--admin-open` the broker makes no key check: each request
+  (`http.CrossOriginProtection`); a request with no browser headers passes.
+- A request with no session gets `401` `Sign in first.`
+- **Code check limit:** after 10 wrong 6-character codes in 1 minute on
+  `POST /api/sign-in/requests/{check,permit,refuse}` (authenticated callers
+  only), each wrong or further check gets `429` with `Retry-After: 60` and the
+  text `Too many incorrect codes. Wait 1 minute, then try again.` Active
+  sessions, one-time links, and passkeys are not affected.
+- **Waiting device cap:** at most 20 unapproved 6-character sign-in requests
+  wait at once (each expires in 5 minutes). A 21st gets `429`. Active sessions,
+  one-time links, and passkeys are not affected.
+- With the flag `--admin-open` the broker makes no session check: each request
   is signed in. The portal then answers only to the names `localhost`, an IP
   address and the name in `GC_PAGE_URL`; another name gets `421`. `compose.yml`
   does not use the flag.
@@ -1310,13 +1327,24 @@ for other faults.
 | Method | Path | Session | What it does |
 |---|---|---|---|
 | `GET` | `/`, `/assets/{name}` | No | The portal. The files of `/assets/` have a hash of their content in the name, so the browser keeps them. `503` at `/` when the broker was built with no portal (`make -C sandbox portal`) |
-| `POST` | `/api/sign-in` | No | Body `{"key":"..."}`. Sets the cookie. `204`, `401`, or `429` after too many incorrect keys. |
-| `POST` | `/api/link` | Yes | Makes a one-time link to the portal. No body. `200` with `{"url":"..."}`. The code in the link is good for one use and for 30 minutes; at most 5 codes that are not used are good at the same time. With `--admin-open` the URL has no code. |
-| `POST` | `/api/sign-in/link` | No | Body `{"code":"..."}`, the code of a one-time link. Sets the cookie. `204`, or `401` for a code that was used or is too old. |
+| `GET` | `/api/sign-in/options` | No | Tells the sign-in page what this address supports: `{"open":false,"passkey":true,"passkey_eligible":true}`. `passkey` is `true` only on `localhost` or `https` when at least one passkey is stored for that hostname. |
+| `POST` | `/api/link` | Yes | Makes a one-time link to the portal. Optional body: `{"ttl":300,"method":"qr","qr":true,"qr_only":false}`. `200` with `{"url":"..."}` (plus `qr_png` data URL when `qr:true`, or `qr_text` terminal blocks when `qr_only:true`). Default TTL is 30 minutes (terminal) or 5 minutes (`qr:true`); at most 10 unused links stay open. The URL origin uses only a verified signed-in non-loopback address, `GC_PAGE_URL`, or a host LAN address when open — never an unauthenticated `Host` header. With `--admin-open` the URL has no code. |
+| `POST` | `/api/sign-in/link` | No | Body `{"code":"..."}`, the code of a one-time link. Sets the cookie. `204`, or `401` `This link was used, or it is too old.` |
+| `POST` | `/api/sign-in/request` | No | Starts a 6-character pairing request for a new browser. No body. `200` with `{"code":"...","secret":"...","expires_in":300}`. The 6-character code uses an unambiguous 32-character alphabet (no `0/O/1/I`); the 256-bit `secret` stays on the new browser (only its SHA-256 is kept in memory). `429` when 20 requests already wait. |
+| `POST` | `/api/sign-in/poll` | No | Body `{"secret":"..."}`. Checks the state of a pairing request: `200` with `{"status":"pending"}`, `{"status":"refused"}`, `{"status":"expired"}`, or `{"status":"approved"}` (which sets the session cookie and removes the request). |
+| `POST` | `/api/sign-in/requests/check` | Yes | Body `{"code":"..."}`. Looks up a waiting 6-character request without approving it: `200` with `{"code":"...","browser":"...","address":"...","expires_in":...}`, `404` when no waiting request matches, or `429` (`Retry-After: 60`) after 10 wrong codes in 1 minute. |
+| `POST` | `/api/sign-in/requests/permit` | Yes | Body `{"code":"..."}`. Approves a waiting request so the new browser receives its session on its next poll. `204`, `404`, or `429`. |
+| `POST` | `/api/sign-in/requests/refuse` | Yes | Body `{"code":"..."}`. Refuses a waiting request so the new browser stops waiting. `204`, `404`, or `429`. |
+| `POST` | `/api/sign-in/passkey/begin` | No | Starts a discoverable WebAuthn login on `localhost` or `https` (`userVerification: "required"`). `200` with `{"ceremony_id":"...","publicKey":{...}}`, `400` on an ineligible address, `404` when no passkey exists for this host. |
+| `POST` | `/api/sign-in/passkey/finish` | No | Body `{"ceremony_id":"...","response":{...}}`. Verifies the WebAuthn assertion, updates sign count and `last_use`, and sets the session cookie (`204`), or `401`. |
+| `POST` | `/api/passkeys/register/begin` | Yes | Starts WebAuthn passkey creation for the current host (`localhost` or `https`, discoverable resident key + user verification required). `200` with `{"ceremony_id":"...","publicKey":{...}}`, or `400` on an ineligible address. |
+| `POST` | `/api/passkeys/register/finish` | Yes | Body `{"ceremony_id":"...","name":"...","response":{...}}`. Verifies the attestation and stores the public key in `/work/home/.settings/passkeys.json` (`--passkeys-file`). `200` with `{"passkey":{...}}`. |
+| `DELETE` | `/api/passkeys/{id}` | Yes | Deletes one stored passkey. `204`, or `404` when not in the list. |
+| `POST` | `/api/network` | Yes | Body `{"open":true}` or `{"open":false}`. Asks the setup helper to open (`GC_BIND_ADDR=0.0.0.0`) or close (`GC_BIND_ADDR=127.0.0.1`) the portal in the home network without stopping active runs. `202` when queued, `409` in one-container mode, when already in that state, or when no helper runs. |
 | `POST` | `/api/sign-out` | No | Ends the session of this browser and removes the cookie. `204`. |
-| `GET` | `/api/sessions` | Yes | The browsers that are signed in: `{"open":false,"sessions":[...]}`. Each session has `id` (not a secret), `browser` (for example `Chrome on macOS`: words of a fixed list that the broker found in the `User-Agent` header of the sign-in, or `A browser`), `signed_in`, `last_use` and `current` (`true` for the session of the request). The newest use is first. `open` is `true` with `--admin-open`: then there are no sessions. A request with the owner key in the `Authorization` header has no session. |
+| `GET` | `/api/sessions` | Yes | The browsers, passkeys, and home-network state: `{"open":false,"sessions":[...],"passkeys":[...],"passkey_eligible":true,"passkey_rpid":"localhost","network":{...}}`. Each session has `id` (not a secret), `browser`, `method` (`link`, `code`, or `passkey`), `from`, `address`, `signed_in`, `last_use`, `expires`, and `current`. The newest use is first. `open` is `true` with `--admin-open`. |
 | `POST` | `/api/sessions/{id}/sign-out` | Yes | Ends one session. `204`, or `404` when the session is not in the list. |
-| `POST` | `/api/sessions/sign-out-all` | Yes | Ends all sessions, also that of the request, and removes its cookie. `204`. |
+| `POST` | `/api/sessions/sign-out-all` | Yes | Ends all sessions (also that of the request), removes its cookie, and deletes all stored passkeys. `204`. |
 | `GET` | `/api/keys` | Yes | For the page Sign-ins and keys: the secret store and each thing that the owner gave to Groundcrew. See [The keys](#the-keys). It has no value of a key. |
 | `GET` | `/api/state` | Yes | All data of the page as JSON (`AdminState`): sandboxes and runs, faults, sign-ins and usage, limits, Macs and jobs, the last log lines. It has no token. A run has `step` and `step_at`: what its agent did last, from the output of its program. A Mac has `places` and `plans`: how many jobs and test plans it can run at the same time. `platforms` has the title of each task platform by its name. Each `label` has `platform`. The `label` of a sandbox, run or job of a task of the [task service](#tasks) has `task`, the task ID. The `label` of a task whose platform has `transcript` has `workspace_id` and `issue_id`. |
 | `POST` | `/api/runs/{id}/stop` | Yes | Stops a run. The adapter gets the `OWNER_STOPPED` frame. |
@@ -1596,11 +1624,11 @@ last lines of a job that failed), and `done` and `total` (the bytes of a downloa
 
 The setup helper asks the broker for its work. It has no network: it runs the commands
 `helper-wait` and `helper-note` of the broker program in the broker container
-(`scripts/lib-helper.sh`), and they send these requests with the owner key.
+(`scripts/lib-helper.sh`), and they send these requests over the local Unix socket.
 
 | Method | Path | What it does |
 |---|---|---|
-| `GET` | `/api/helper` | Waits at most 25 seconds for a job: `200` with `{"action":"add","platform":"multica"}`, or `204`. A job comes again until there is a note about it. A remove whose platform has an active run now becomes `failed`. |
+| `GET` | `/api/helper` | Waits at most 25 seconds for a job: `200` with `{"action":"add","platform":"multica"}` or `{"action":"network","platform":"open"}` (`open` or `close`), or `204`. A job comes again until there is a note about it. A remove whose platform has an active run now becomes `failed`. |
 | `POST` | `/api/helper` | Tells about the job: `action`, `platform`, `state` (`waiting`, `running`, `done`, `failed`), `text`, `output`, `done`, `total`. `waiting` gives the job back: an install or update runs, and the helper asks again after it. |
 
 There is a helper when it asked in the last 15 seconds. A job with no news for 1 minute is
@@ -1856,15 +1884,15 @@ there has the state `lost`.
 
 ### Example
 
+Run Portal API calls from the Docker host through the local Unix socket inside
+the broker container (pass a JSON body on stdin when needed):
+
 ```sh
-curl -sS http://localhost:3200/api/state \
-  -H "Authorization: Bearer $(cat secrets/broker_admin_key)"
+docker compose exec -T broker /usr/local/bin/sandbox-broker api GET /api/state
 ```
 
 ```sh
-curl -sS -X POST http://localhost:3200/api/limits/claude/release \
-  -H "Authorization: Bearer $(cat secrets/broker_admin_key)" \
-  -H "X-Broker-Page: 1"
+docker compose exec -T broker /usr/local/bin/sandbox-broker api POST /api/limits/claude/release
 ```
 
 `sandbox-broker status` in the broker container prints the same data as the

@@ -27,8 +27,9 @@ import (
 
 // The actions of the helper.
 const (
-	helperAdd    = "add"
-	helperRemove = "remove"
+	helperAdd     = "add"
+	helperRemove  = "remove"
+	helperNetwork = "network"
 )
 
 const (
@@ -190,7 +191,7 @@ func (h *Helper) Work(platform string) *AdapterWork {
 	h.load()
 	j, active := h.job, h.active()
 	h.mu.Unlock()
-	if j.Platform != platform || j.State == "" {
+	if j.Action == helperNetwork || j.Platform != platform || j.State == "" {
 		return nil
 	}
 	w := &AdapterWork{Action: j.Action, State: stepRunning, Text: j.Text, Done: j.Done, Total: j.Total}
@@ -208,6 +209,71 @@ func (h *Helper) Work(platform string) *AdapterWork {
 		w.State, w.Output, w.Done, w.Total = stepFailed, j.Output, 0, 0
 	}
 	return w
+}
+
+// NetworkWork gives the network-toggle job of the helper (nil: none).
+func (h *Helper) NetworkWork() *AdapterWork {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	h.load()
+	j, active := h.job, h.active()
+	h.mu.Unlock()
+	if j.Action != helperNetwork || j.State == "" {
+		return nil
+	}
+	w := &AdapterWork{Action: j.Platform, State: stepRunning, Text: j.Text, Done: j.Done, Total: j.Total}
+	switch {
+	case active && j.State == helperAsked:
+		w.Text = cmp.Or(j.Text, "Waiting for the setup helper")
+	case active:
+	case j.State != stepFailed:
+		*w = AdapterWork{Action: j.Platform, State: stepFailed, Text: helperStopped}
+	default:
+		if j.Platform == "open" && h.A.networkOpen() || j.Platform == "close" && !h.A.networkOpen() {
+			return nil
+		}
+		w.State, w.Output, w.Done, w.Total = stepFailed, j.Output, 0, 0
+	}
+	return w
+}
+
+// AskNetwork asks the setup helper to open or close the portal on the home network.
+func (h *Helper) AskNetwork(open bool) error {
+	if h.A.isOneContainer() {
+		return errBadInput("This container sets its ports in \"docker run\".")
+	}
+	target := "close"
+	if open {
+		target = "open"
+	}
+	h.mu.Lock()
+	h.load()
+	job, active, here := h.job, h.active(), h.here()
+	h.mu.Unlock()
+	switch {
+	case active:
+		return errBusy(h.busyText(job.HelperJob))
+	case open && h.A.networkOpen():
+		return errPartDone("Your home network can open the portal already.")
+	case !open && !h.A.networkOpen():
+		return errPartDone("This portal already opens only on this computer.")
+	case !here:
+		return errBusy("The setup helper does not answer. Use this command in a terminal: " + h.A.Commands.Network(open))
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.active() {
+		return errBusy(h.busyText(h.job.HelperJob))
+	}
+	if err := h.set(HelperNote{HelperJob: HelperJob{Action: helperNetwork, Platform: target}, State: helperAsked}); err != nil {
+		h.job = job
+		return err
+	}
+	close(h.news)
+	h.news = make(chan struct{})
+	return nil
 }
 
 // adapter gives the state of the adapter of a platform. ok is false when no adapter of
@@ -288,6 +354,9 @@ func (h *Helper) runsText(j HelperJob) string {
 }
 
 func (h *Helper) busyText(j HelperJob) string {
+	if j.Action == helperNetwork {
+		return "The setup helper changes the network setting of the portal now."
+	}
 	verb := map[string]string{helperAdd: "adds", helperRemove: "removes"}[j.Action]
 	return "The setup helper " + verb + " the adapter of " + cmp.Or(h.A.Platforms.titles()[j.Platform], j.Platform) + " now."
 }

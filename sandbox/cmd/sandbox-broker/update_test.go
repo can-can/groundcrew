@@ -25,9 +25,8 @@ func TestUpdateState(t *testing.T) {
 	}
 	b.args = append(b.args, "--update-file", filepath.Join(b.dir, "update.json"), "--runs-file", filepath.Join(b.dir, "runs.json"))
 	b.start(t)
-	page := "http://" + b.page
-	b.ask(t, http.MethodGet, page+"/api/update", "Authorization", "Bearer "+testPageKey, "")
-	args := []string{"--url", page, "--key-file", filepath.Join(b.dir, "secrets", "admin_key")}
+	b.askLocal(t, http.MethodGet, "/api/update", "")
+	args := []string{"--socket", b.sock}
 	var out bytes.Buffer
 	if err := updateState(context.Background(), args, nil, &out); err != nil || out.String() != "0 0 0 0 0\n" {
 		t.Fatalf("%v %q", err, out.String())
@@ -38,12 +37,12 @@ func TestUpdateState(t *testing.T) {
 	if err := updateState(context.Background(), append(args, "--json", "-"), strings.NewReader(`{"result":"other"}`), &out); err == nil {
 		t.Fatal("a bad note is accepted")
 	}
-	code, body := b.ask(t, http.MethodGet, page+"/api/update", "Authorization", "Bearer "+testPageKey, "")
+	code, body := b.askLocal(t, http.MethodGet, "/api/update", "")
 	if code != 200 || !strings.Contains(body, `"result":"done"`) || !strings.Contains(body, `"runs":3`) {
 		t.Fatalf("%d %s", code, body)
 	}
-	if code, _ := b.ask(t, http.MethodGet, page+"/api/update", "X-A", "1", ""); code != 401 {
-		t.Fatalf("no key: %d", code)
+	if code, _ := b.ask(t, http.MethodGet, "http://"+b.page+"/api/update", "X-A", "1", ""); code != 401 {
+		t.Fatalf("TCP without session: %d", code)
 	}
 }
 
@@ -63,11 +62,10 @@ func TestPlatformState(t *testing.T) {
 		}
 	}
 	b.start(t)
-	page := "http://" + b.page
-	b.ask(t, http.MethodGet, page+"/api/platforms", "Authorization", "Bearer "+testPageKey, "")
+	b.askLocal(t, http.MethodGet, "/api/platforms", "")
 	state := func(name string) (string, error) {
 		var out bytes.Buffer
-		err := platformState(t.Context(), []string{"--url", page, "--key-file", filepath.Join(b.dir, "secrets", "admin_key"), name}, &out)
+		err := platformState(t.Context(), []string{"--socket", b.sock, name}, &out)
 		return out.String(), err
 	}
 	if got, err := state("acme"); err != nil || got != "away\n" {
@@ -110,13 +108,16 @@ func TestCheckState(t *testing.T) {
 	}
 	put(".runs/state.json", `{"runs":[{"id":"a","a_new_field":1}]}`)
 	put(".settings/settings.json", `{}`)
+	put(".settings/sessions.json", `{"key_sum":"abc","sessions":[]}`)
+	put(".settings/passkeys.json", `{"passkeys":[]}`)
 	if err := checkState([]string{"--home", home}, &out); err != nil {
 		t.Fatal(err)
 	}
 	put(".runs/state.json", `{"runs":7}`)
 	put(".settings/tasks.json", `not JSON`)
+	put(".settings/passkeys.json", `not JSON`)
 	err := checkState([]string{"--home", home}, &out)
-	if err == nil || !strings.Contains(err.Error(), "runs/state.json") || !strings.Contains(err.Error(), "tasks.json") || strings.Contains(err.Error(), "settings.json") {
+	if err == nil || !strings.Contains(err.Error(), "runs/state.json") || !strings.Contains(err.Error(), "tasks.json") || !strings.Contains(err.Error(), "passkeys.json") || strings.Contains(err.Error(), "settings.json") {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(home, ".settings/tasks.json")); string(b) != "not JSON" {

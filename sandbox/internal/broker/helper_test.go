@@ -38,7 +38,7 @@ func newHelperFix(t *testing.T) *helperFix {
 	f.h = f.again()
 	f.a.Helper = f.h
 	f.coreDone()
-	srv := httptest.NewServer(AdminHandler(f.a, pageKey))
+	srv := httptest.NewServer(AdminHandler(f.a, false))
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	return f

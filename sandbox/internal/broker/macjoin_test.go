@@ -207,11 +207,12 @@ const testInstall = "#!/bin/bash\necho install\n"
 // joinFix is a MacJoin with its own listener and the page.
 type joinFix struct {
 	*macFix
-	t    *testing.T
-	j    *MacJoin
-	c    *clock
-	page *httptest.Server
-	hc   *http.Client // it accepts each certificate
+	t      *testing.T
+	j      *MacJoin
+	c      *clock
+	page   *httptest.Server
+	cookie *http.Cookie
+	hc     *http.Client // it accepts each certificate
 }
 
 func newJoinFix(t *testing.T, env []MacSettings, file string) *joinFix {
@@ -232,7 +233,9 @@ func newJoinFix(t *testing.T, env []MacSettings, file string) *joinFix {
 		waitUntil(t, "the listener closes with the broker", func() bool { return f.j.addr() == "" })
 	})
 	m, _ := newTestManager(t, &fakeSandboxes{})
-	f.page = httptest.NewServer(AdminHandler(&Admin{M: m, Pool: f.s.Pool, MacJoin: f.j}, pageKey))
+	a := &Admin{M: m, Pool: f.s.Pool, MacJoin: f.j}
+	f.page = httptest.NewServer(AdminHandler(a, false))
+	f.cookie = &http.Cookie{Name: adminCookie, Value: a.Sessions.New("Test browser", adminSession)}
 	t.Cleanup(f.page.Close)
 	f.hc = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 	t.Cleanup(f.hc.CloseIdleConnections)
@@ -243,7 +246,7 @@ func newJoinFix(t *testing.T, env []MacSettings, file string) *joinFix {
 func (f *joinFix) api(method, path, body string) (int, map[string]string) {
 	f.t.Helper()
 	rq, _ := http.NewRequest(method, f.page.URL+path, strings.NewReader(body))
-	rq.Header.Set("Authorization", "Bearer "+pageKey)
+	rq.AddCookie(f.cookie)
 	rq.Header.Set("X-Broker-Page", "1")
 	resp, err := http.DefaultClient.Do(rq)
 	must(f.t, err)

@@ -18,6 +18,7 @@ import (
 type macPage struct {
 	t       *testing.T
 	url     string
+	cookie  *http.Cookie
 	changes int // how often the list changed
 }
 
@@ -32,9 +33,11 @@ func newMacPage(t *testing.T, s *MacService, c *MacCheck) *macPage {
 		}
 	}
 	m, _ := newTestManager(t, &fakeSandboxes{})
-	srv := httptest.NewServer(AdminHandler(&Admin{M: m, Pool: s.Pool, MacJoin: &MacJoin{Macs: s}, MacCheck: c}, pageKey))
+	a := &Admin{M: m, Pool: s.Pool, MacJoin: &MacJoin{Macs: s}, MacCheck: c}
+	srv := httptest.NewServer(AdminHandler(a, false))
 	t.Cleanup(srv.Close)
 	p.url = srv.URL
+	p.cookie = &http.Cookie{Name: adminCookie, Value: a.Sessions.New("Test browser", adminSession)}
 	return p
 }
 
@@ -42,9 +45,14 @@ func (p *macPage) send(method, path, body string, header ...string) (int, string
 	p.t.Helper()
 	rq, _ := http.NewRequest(method, p.url+path, strings.NewReader(body))
 	if len(header) == 0 {
-		header = []string{"Authorization", "Bearer " + pageKey, "X-Broker-Page", "1"}
+		rq.AddCookie(p.cookie)
+		header = []string{"X-Broker-Page", "1"}
 	}
 	for i := 0; i < len(header); i += 2 {
+		if header[i] == "Authorization" && header[i+1] == "Bearer "+pageKey {
+			rq.AddCookie(p.cookie)
+			continue
+		}
 		rq.Header.Set(header[i], header[i+1])
 	}
 	resp, err := http.DefaultClient.Do(rq)

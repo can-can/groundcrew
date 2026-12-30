@@ -46,6 +46,13 @@ func (c Commands) PlatformRemove(name string) string {
 	return c.line("platform remove", name)
 }
 
+func (c Commands) Network(open bool) string {
+	if open {
+		return c.line("network", "open")
+	}
+	return c.line("network", "close")
+}
+
 func (c Commands) Open() string {
 	if c.Prefix == "" {
 		return c.line("portal-link")

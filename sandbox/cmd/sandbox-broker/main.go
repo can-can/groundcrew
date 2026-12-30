@@ -35,7 +35,7 @@ import (
 var instanceRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: sandbox-broker serve [flags] | check-secrets [--secrets-dir /run/secrets] | status [--url http://127.0.0.1:8092] | portal-link [--url http://127.0.0.1:8092] [--key-file file] | mac-join [--url http://127.0.0.1:8092] [--key-file file] NAME | platform-off [--url http://127.0.0.1:8090] NAME | platform-state [--url http://127.0.0.1:8092] [--key-file file] NAME | onboarding [--url http://127.0.0.1:8092] [--key-file file] [--host-json file] | update-state [--url http://127.0.0.1:8092] [--key-file file] [--json file] | helper-wait [--url http://127.0.0.1:8092] [--key-file file] | helper-note [--url http://127.0.0.1:8092] [--key-file file] | check-state [--home /work/home] | count-runs | health [--url http://127.0.0.1:8090] | version")
+	fmt.Fprintln(os.Stderr, "usage: sandbox-broker serve [flags] | check-secrets [--secrets-dir /run/secrets] | status [--socket path] | portal-link [--socket path] [--qr-only] | approve [--socket path] [CODE] | api [--socket path] [--data JSON|-] METHOD PATH | mac-join [--socket path] NAME | platform-off [--url http://127.0.0.1:8090] NAME | platform-state [--socket path] NAME | onboarding [--socket path] [--host-json file] | update-state [--socket path] [--json file] | helper-wait [--socket path] | helper-note [--socket path] | check-state [--home /work/home] | count-runs | health [--url http://127.0.0.1:8090] | version")
 	os.Exit(2)
 }
 
@@ -68,6 +68,10 @@ func main() {
 		err = status(ctx, os.Args[2:], os.Stdout)
 	case "portal-link":
 		err = portalLink(ctx, os.Args[2:], os.Stdout)
+	case "approve":
+		err = approveCmd(ctx, os.Args[2:], os.Stdin, os.Stdout)
+	case "api":
+		err = apiCmd(ctx, os.Args[2:], os.Stdin, os.Stdout)
 	case "mac-join":
 		err = macJoin(ctx, os.Args[2:], os.Stdout)
 	case "platform-off":
@@ -100,28 +104,17 @@ func main() {
 	}
 }
 
-const defaultAdminKeyFile = "/run/secrets/broker_admin_key"
-
 // status prints the data of the broker page as JSON (it has no tokens).
 func status(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
-	base := fs.String("url", "http://127.0.0.1:8092", "URL of the broker page")
-	keyFile := fs.String("key-file", defaultAdminKeyFile, "file with the owner key")
+	sock := fs.String("socket", defaultAdminSocket, "Unix socket of the local broker channel")
+	base := fs.String("url", "", "URL of the broker page (empty: use --socket)")
 	_ = fs.Parse(args)
-	key, err := broker.ReadAdminKey(*keyFile)
-	if err != nil {
-		return fmt.Errorf("status: %w", err)
-	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	rq, err := http.NewRequestWithContext(ctx, http.MethodGet, *base+"/api/state", nil)
+	resp, err := localDo(ctx, *sock, *base, http.MethodGet, "/api/state", nil, 30*time.Second)
 	if err != nil {
-		return err
-	}
-	rq.Header.Set("Authorization", "Bearer "+key)
-	resp, err := http.DefaultClient.Do(rq)
-	if err != nil {
-		return err
+		return fmt.Errorf("status: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -131,44 +124,45 @@ func status(ctx context.Context, args []string, out io.Writer) error {
 	return err
 }
 
-// portalLink prints a one-time link to the broker page. A server with
-// --admin-open has no key file: the request then has no key, and the answer is
-// the address of the page.
+// portalLink prints a one-time link to the broker page. With --qr-only it
+// prints a terminal QR code for a phone if the portal is reachable from the
+// network (or nothing when local-only).
 func portalLink(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("portal-link", flag.ExitOnError)
-	base := fs.String("url", "http://127.0.0.1:8092", "URL of the broker page")
-	keyFile := fs.String("key-file", defaultAdminKeyFile, "file with the owner key")
+	sock := fs.String("socket", defaultAdminSocket, "Unix socket of the local broker channel")
+	base := fs.String("url", "", "URL of the broker page (empty: use --socket)")
+	qrOnly := fs.Bool("qr-only", false, "print a terminal QR code for a phone instead of the local link")
 	_ = fs.Parse(args)
-	key, err := broker.ReadAdminKey(*keyFile)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("portal-link: %w", err)
+	var body io.Reader
+	if *qrOnly {
+		body = strings.NewReader(`{"qr_only":true}`)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	rq, err := http.NewRequestWithContext(ctx, http.MethodPost, *base+"/api/link", nil)
-	if err != nil {
-		return err
-	}
-	if key != "" {
-		rq.Header.Set("Authorization", "Bearer "+key)
-	}
-	rq.Header.Set("X-Broker-Page", "1")
-	resp, err := http.DefaultClient.Do(rq)
+	resp, err := localDo(ctx, *sock, *base, http.MethodPost, "/api/link", body, 30*time.Second)
 	if err != nil {
 		return fmt.Errorf("portal-link: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		// A key that is "" says that the key file was not read.
-		if resp.StatusCode == http.StatusUnauthorized && key == "" {
-			return fmt.Errorf("portal-link: HTTP 401; the key file %s is not there or is not readable", *keyFile)
-		}
 		return fmt.Errorf("portal-link: HTTP %d", resp.StatusCode)
 	}
 	var answer struct {
-		URL string `json:"url"`
+		URL     string `json:"url"`
+		Address string `json:"address"`
+		QRText  string `json:"qr_text"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&answer); err != nil || answer.URL == "" {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&answer); err != nil {
+		return errors.New("portal-link: the answer of the broker was not valid JSON")
+	}
+	if *qrOnly {
+		if answer.QRText == "" {
+			return nil
+		}
+		_, err = fmt.Fprintf(out, "Phone: scan this code (one time, 30 minutes):\n%s%s\n", answer.QRText, answer.Address)
+		return err
+	}
+	if answer.URL == "" {
 		return errors.New("portal-link: the answer of the broker has no URL")
 	}
 	_, err = fmt.Fprintln(out, answer.URL)
@@ -176,30 +170,18 @@ func portalLink(ctx context.Context, args []string, out io.Writer) error {
 }
 
 // macJoin prints a new join command for a Mac that the owner added in the
-// portal. As for portalLink, a server with --admin-open has no key file.
+// portal.
 func macJoin(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("mac-join", flag.ExitOnError)
-	base := fs.String("url", "http://127.0.0.1:8092", "URL of the broker page")
-	keyFile := fs.String("key-file", defaultAdminKeyFile, "file with the owner key")
+	sock := fs.String("socket", defaultAdminSocket, "Unix socket of the local broker channel")
+	base := fs.String("url", "", "URL of the broker page (empty: use --socket)")
 	_ = fs.Parse(args)
 	if fs.NArg() != 1 {
-		return errors.New("usage: sandbox-broker mac-join [--url URL] [--key-file file] NAME")
-	}
-	key, err := broker.ReadAdminKey(*keyFile)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("mac-join: %w", err)
+		return errors.New("usage: sandbox-broker mac-join [--socket path] [--url URL] NAME")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	rq, err := http.NewRequestWithContext(ctx, http.MethodPost, *base+"/api/macs/"+url.PathEscape(fs.Arg(0))+"/code", nil)
-	if err != nil {
-		return err
-	}
-	if key != "" {
-		rq.Header.Set("Authorization", "Bearer "+key)
-	}
-	rq.Header.Set("X-Broker-Page", "1")
-	resp, err := http.DefaultClient.Do(rq)
+	resp, err := localDo(ctx, *sock, *base, http.MethodPost, "/api/macs/"+url.PathEscape(fs.Arg(0))+"/code", nil, 30*time.Second)
 	if err != nil {
 		return fmt.Errorf("mac-join: %w", err)
 	}
@@ -210,10 +192,11 @@ func macJoin(ctx context.Context, args []string, out io.Writer) error {
 	}
 	bad := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&answer)
 	switch {
-	case resp.StatusCode == http.StatusUnauthorized && key == "":
-		return fmt.Errorf("mac-join: HTTP 401; the key file %s is not there or is not readable", *keyFile)
 	case resp.StatusCode != http.StatusOK:
-		return fmt.Errorf("mac-join: HTTP %d: %s", resp.StatusCode, answer.Error)
+		if answer.Error != "" {
+			return fmt.Errorf("mac-join: HTTP %d: %s", resp.StatusCode, answer.Error)
+		}
+		return fmt.Errorf("mac-join: HTTP %d", resp.StatusCode)
 	case bad != nil || answer.Command == "":
 		return errors.New("mac-join: the answer of the broker has no command")
 	}
@@ -242,24 +225,12 @@ func platformOff(ctx context.Context, args []string) error {
 // reads it.
 func platformState(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("platform-state", flag.ExitOnError)
-	base := fs.String("url", "http://127.0.0.1:8092", "URL of the broker page")
-	keyFile := fs.String("key-file", defaultAdminKeyFile, "file with the owner key")
+	sock := fs.String("socket", defaultAdminSocket, "Unix socket of the local broker channel")
+	base := fs.String("url", "", "URL of the broker page (empty: use --socket)")
 	_ = fs.Parse(args)
-	// A server with --admin-open has no key file.
-	key, err := broker.ReadAdminKey(*keyFile)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("platform-state: %w", err)
-	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	rq, err := http.NewRequestWithContext(ctx, http.MethodGet, *base+"/api/platforms", nil)
-	if err != nil {
-		return err
-	}
-	if key != "" {
-		rq.Header.Set("Authorization", "Bearer "+key)
-	}
-	resp, err := http.DefaultClient.Do(rq)
+	resp, err := localDo(ctx, *sock, *base, http.MethodGet, "/api/platforms", nil, 30*time.Second)
 	if err != nil {
 		return fmt.Errorf("platform-state: %w", err)
 	}
@@ -286,18 +257,13 @@ func platformState(ctx context.Context, args []string, out io.Writer) error {
 }
 
 // onboarding prints the state of the onboarding steps as JSON. With
-// --host-json it first gives the broker the checks of the Docker host. As for
-// portalLink, a server with --admin-open has no key file.
+// --host-json it first gives the broker the checks of the Docker host.
 func onboarding(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	fs := flag.NewFlagSet("onboarding", flag.ExitOnError)
-	base := fs.String("url", "http://127.0.0.1:8092", "URL of the broker page")
-	keyFile := fs.String("key-file", defaultAdminKeyFile, "file with the owner key")
+	sock := fs.String("socket", defaultAdminSocket, "Unix socket of the local broker channel")
+	base := fs.String("url", "", "URL of the broker page (empty: use --socket)")
 	hostJSON := fs.String("host-json", "", "file with the checks of the Docker host as JSON (-: stdin); empty: send no checks")
 	_ = fs.Parse(args)
-	key, err := broker.ReadAdminKey(*keyFile)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("onboarding: %w", err)
-	}
 	method, path := http.MethodGet, "/api/onboarding"
 	var body io.Reader
 	if *hostJSON != "" {
@@ -314,15 +280,7 @@ func onboarding(ctx context.Context, args []string, in io.Reader, out io.Writer)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	rq, err := http.NewRequestWithContext(ctx, method, *base+path, body)
-	if err != nil {
-		return err
-	}
-	if key != "" {
-		rq.Header.Set("Authorization", "Bearer "+key)
-	}
-	rq.Header.Set("X-Broker-Page", "1")
-	resp, err := http.DefaultClient.Do(rq)
+	resp, err := localDo(ctx, *sock, *base, method, path, body, 30*time.Second)
 	if err != nil {
 		return fmt.Errorf("onboarding: %w", err)
 	}
@@ -505,6 +463,10 @@ func serve(ctx context.Context, args []string) error {
 	macsFile := fs.String("macs-file", "/work/home/.settings/macs.json", "file with the Macs that the owner adds in the portal, with their limits and the agents that can send jobs")
 	tasksFile := fs.String("tasks-file", "/work/home/.settings/tasks.json", "file with the history of the last tasks of the page")
 	sessionsFile := fs.String("sessions-file", "/work/home/.settings/sessions.json", "file with the browsers that are signed in to the portal: for each one a SHA-256 of its session, no value that signs in (empty: a new start of the broker signs each browser out)")
+	passkeysFile := fs.String("passkeys-file", "/work/home/.settings/passkeys.json", "file with the WebAuthn passkey public keys of the portal (empty: kept in memory only)")
+	portalBind := fs.String("portal-bind", os.Getenv("GC_BIND_ADDR"), "bind address of the portal port on the Docker host (default: $GC_BIND_ADDR)")
+	portalPort := fs.Int("portal-port", envInt("GC_PAGE_PORT", 3200), "port of the portal on the Docker host (default: $GC_PAGE_PORT)")
+	oneContainer := fs.Bool("one-container", os.Getenv("GC_ONE_CONTAINER") == "1", "Groundcrew runs in a single container whose ports come from docker run")
 	connectorAgents := fs.String("connector-agents", "", "comma-separated agent IDs (or all) that can use the connector through the broker; empty: none")
 	webfetchAgents := fs.String("webfetch-agents", "", "comma-separated agent IDs (or all) that can read public web pages through the broker (web-fetch in the sandbox); empty: no web fetch")
 	artifactsURL := fs.String("artifacts-url", "", "URL of the service with Open Artifacts, for example http://artifacts:4801; empty: no artifacts")
@@ -520,8 +482,8 @@ func serve(ctx context.Context, args []string) error {
 	managedLogins := fs.String("managed-logins", defaultManagedLogins, "comma-separated programs whose login the broker keeps and renews in time: grok, codex (empty: none)")
 	backupStatusFile := fs.String("backup-status-file", os.Getenv("GC_BACKUP_STATUS_FILE"), "status file of the backup container, for the broker page (default: $GC_BACKUP_STATUS_FILE); empty: no backup lines")
 	adminListen := fs.String("admin-listen", "", "listen address of the broker page; empty: no page")
-	adminKeyFile := fs.String("admin-key-file", defaultAdminKeyFile, "file with the owner key of the broker page")
-	adminOpen := fs.Bool("admin-open", false, "no owner key on the broker page: each person who can reach the page port has full control")
+	adminSocket := fs.String("admin-socket", defaultAdminSocket, "Unix socket path for local owner commands inside the broker container (empty: off)")
+	adminOpen := fs.Bool("admin-open", false, "no sign-in on the broker page: each person who can reach the page port has full control")
 	runsFile := fs.String("runs-file", "/work/home/.runs/state.json", "file with the active runs, so they continue after a broker start (empty: the runs end when the broker stops)")
 	limitsFile := fs.String("limits-file", "/work/home/.limits/state.json", "file with the programs that are at their usage limit and the tasks that wait")
 	_ = fs.Parse(args)
@@ -677,6 +639,10 @@ func serve(ctx context.Context, args []string) error {
 		}}
 	admin.Settings = settings
 	admin.Sessions = &broker.PageSessions{File: *sessionsFile}
+	admin.Passkeys = &broker.PasskeyStore{File: *passkeysFile}
+	admin.PortalBind = *portalBind
+	admin.PortalPort = *portalPort
+	admin.OneContainer = *oneContainer
 	// The runs of the page go to the run API of this broker.
 	_, port, err := net.SplitHostPort(*listen)
 	if err != nil {
@@ -830,7 +796,7 @@ func serve(ctx context.Context, args []string) error {
 			defer cancel()
 			si.Stop(sctx)
 		}()
-		servePage(web, admin, *adminListen, *adminKeyFile, *adminOpen)
+		servePage(web, admin, *adminListen, *adminSocket, *adminOpen)
 	}
 	server.Stopping = ctx.Done()
 	server.Restored(restored, gone)
@@ -1030,23 +996,56 @@ func envMacs(names []string, memoryMB, diskGB, jobs, plans, lanes map[string]int
 	return out
 }
 
-// servePage starts the broker page. A fault here never stops the broker.
-// With open, the page has no owner key.
-func servePage(web *servers, a *broker.Admin, listen, keyFile string, open bool) {
-	key := ""
+// servePage starts the broker page on TCP and the local owner channel on a Unix
+// socket inside the container. A fault here never stops the broker.
+// With open (--admin-open), the page needs no sign-in.
+func servePage(web *servers, a *broker.Admin, listen, sockPath string, open bool) {
 	if open {
-		log.Printf("broker page: no owner key (--admin-open); each person who can reach %s has full control", listen)
-	} else {
-		k, err := broker.ReadAdminKey(keyFile)
-		if err != nil {
-			log.Printf("broker page off: %v", err)
-			return
-		}
-		key = k
+		log.Printf("broker page: no sign-in (--admin-open); each person who can reach %s has full control", listen)
 	}
-	psrv := &http.Server{Addr: listen, Handler: broker.AdminHandler(a, key), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
+	api := broker.NewAdminAPI(a, open)
+	psrv := &http.Server{Addr: listen, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 	web.side(psrv, "broker page")
 	log.Printf("broker page on %s", listen)
+	if sockPath != "" {
+		if err := serveLocalAdmin(web, api.LocalHandler(), sockPath); err != nil {
+			log.Printf("broker local channel off: %v", err)
+		}
+	}
+}
+
+// serveLocalAdmin starts the local Unix domain socket inside the broker
+// container. Directory mode 0700 and socket mode 0600 limit access to the
+// broker user; it lives in /tmp, never in a volume or on a TCP port.
+func serveLocalAdmin(web *servers, handler http.Handler, sockPath string) error {
+	dir := filepath.Dir(sockPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Remove(sockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(sockPath, 0o600); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(sockPath)
+		return err
+	}
+	lsrv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
+	web.add(lsrv, func(context.Context) { _ = os.Remove(sockPath) })
+	go func() {
+		if err := lsrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Printf("broker local channel: %v", err)
+		}
+	}()
+	log.Printf("broker local channel on %s", sockPath)
+	return nil
 }
 
 // envInt gives the integer in the environment variable name, or def when it
