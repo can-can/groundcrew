@@ -201,7 +201,7 @@ The services after command 6:
 | `work-init` | Runs one time at each start. It makes the top folders of the volumes and sets their owner. | None |
 
 The container `groundcrew-helper` is beside them. It is the **setup helper**: it adds or removes
-an adapter or starts an update from the portal. It has the Docker socket, no network and no port
+an adapter, opens or closes the portal in the home network, or starts an update from the portal. It has the Docker socket, no network and no port
 (`docs/threat-model.md`, B4). The install and each update start it. `docker rm -f groundcrew-helper`
 removes it until then, and the portal shows commands in place of the buttons. Do this also when
 you go to an older commit that has no `scripts/lib-helper.sh`: that version does not remove it.

@@ -7,7 +7,7 @@
 # the broker for work with "docker exec" (sandbox-broker helper-wait), and tells about it
 # (helper-note).
 #
-# A job is an adapter action or a fixed update action from lib-programs.sh. The helper runs
+# A job is an adapter action, a network switch, or a fixed update action from lib-programs.sh. The helper runs
 # nothing else, and it takes no path, address or command from the broker.
 #
 # In the one container (install/start.sh), the helper is a process of that container.

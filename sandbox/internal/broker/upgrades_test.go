@@ -1,6 +1,8 @@
 package broker
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -104,13 +106,42 @@ func TestProgramTrial(t *testing.T) {
 
 func TestUpdateAccess(t *testing.T) {
 	f := newHelperFix(t)
+	f.a.Version = "1.0.0"
+	f.a.Commands = NewCommands("groundcrew", f.a.Version)
+	f.there(f.h)
+	openSrv := httptest.NewServer(AdminHandler(f.a, true))
+	t.Cleanup(openSrv.Close)
 	for _, path := range []string{"/api/updates/all", "/api/updates/automatic", "/api/updates/retry?program=grok"} {
 		if r, _ := f.do("POST", path, "", "{}", true); r.StatusCode != 401 && r.StatusCode != 403 {
 			t.Fatalf("%s returned %d", path, r.StatusCode)
 		}
+		if r, _ := f.do("POST", path, "old-bearer-token", "{}", true); r.StatusCode != 401 {
+			t.Fatalf("%s with bearer returned %d", path, r.StatusCode)
+		}
 		if r, _ := f.do("POST", path, pageKey, "{}", false); r.StatusCode != 403 {
 			t.Fatalf("%s without page header returned %d", path, r.StatusCode)
 		}
+		rq, _ := http.NewRequest("POST", openSrv.URL+path, strings.NewReader("{}"))
+		rq.Header.Set("X-Broker-Page", "1")
+		resp, err := http.DefaultClient.Do(rq)
+		must(t, err)
+		resp.Body.Close()
+		if resp.StatusCode != 403 {
+			t.Fatalf("%s with --admin-open returned %d, want 403", path, resp.StatusCode)
+		}
+	}
+	if r, _ := f.do("POST", "/api/updates/automatic", pageKey, "{}", true); r.StatusCode != 202 {
+		t.Fatalf("signed-in automatic returned %d, want 202", r.StatusCode)
+	}
+	// A failed network job does not appear as an update failure.
+	must(t, f.h.AskNetwork(true))
+	job, ok := f.h.Next(noWait())
+	if !ok || job.Action != helperNetwork {
+		t.Fatalf("network job: %+v %v", job, ok)
+	}
+	must(t, f.h.Note(HelperNote{HelperJob: job, State: stepFailed, Text: "network failed"}))
+	if got := f.h.viewUpdates().Failure; got != "" {
+		t.Fatalf("network failure leaked into upgrades: %q", got)
 	}
 }
 
