@@ -1,0 +1,71 @@
+name: Program catalog
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+permissions: {}
+concurrency: program-catalog
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {machine: ubuntu-latest, arch: amd64}
+          - {machine: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    outputs:
+      amd64: ${{ steps.pins.outputs.amd64 }}
+      arm64: ${{ steps.pins.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node --test scripts/catalog.test.mjs
+      - id: pins
+        run: node scripts/catalog.mjs test ${{ matrix.arch }}
+      - name: Start only the four version commands in the sandbox image
+        run: |
+          docker build -t sandbox-base -f sandbox.Dockerfile --target public .
+          GC_PROGRAMS="$PWD/pins" sh scripts/programs.sh out ${{ matrix.arch }}
+          for p in $(sh scripts/programs.sh --list); do
+            timeout 60 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+              -v "$PWD/out/usr/local:/check:ro" sandbox-base "/check/bin/$p" --version
+          done
+  publish:
+    needs: test
+    if: always() && github.ref == 'refs/heads/main' && !github.event.repository.private && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Recompute pins without starting a program
+        if: needs.test.result == 'success'
+        env:
+          AMD64: ${{ needs.test.outputs.amd64 }}
+          ARM64: ${{ needs.test.outputs.arm64 }}
+        run: node scripts/catalog.mjs publish
+      - name: Publish the list
+        if: needs.test.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view programs || gh release create programs --latest=false --title 'Agent programs' --notes 'Verified Linux program downloads'
+          gh release upload programs programs.txt --clobber
+      - name: Report the failure with its log
+        if: failure() || needs.test.result == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title='The program catalog check failed'
+          issue=$(gh issue list --state open --search "in:title $title" --json number --jq '.[0].number')
+          log="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ -n "$issue" ]; then gh issue comment "$issue" --body "$log"
+          else gh issue create --title "$title" --body "$log"; fi
