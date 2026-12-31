@@ -20,15 +20,17 @@ import (
 	"time"
 
 	"github.com/can-can/groundcrew/sandbox/internal/filestore"
+	"github.com/can-can/groundcrew/sandbox/internal/relverify"
 	"github.com/can-can/groundcrew/sandbox/internal/safetext"
 )
 
 const (
 	programList = "https://github.com/can-can/groundcrew/releases/download/programs/programs.txt"
-	releaseList = "https://ez2.dev/groundcrew/release.env"
+	releaseList = relverify.DefaultReleasesAPI
 
 	defaultCheckInterval = 24 * time.Hour
 	defaultMinCheckGap   = 30 * time.Second
+	autoWaitMax          = 24 * time.Hour
 )
 
 var defaultRetryDelays = []time.Duration{
@@ -44,11 +46,14 @@ var pinPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+(-[0-9]+)?$`)
 var digestPattern = regexp.MustCompile(`^([a-f0-9]{64}|[a-f0-9]{128})$`)
 
 type offer struct {
-	Version string `json:"version"`
-	Note    string `json:"note,omitempty"`
-	Fixed   string `json:"fixed,omitempty"`
-	Pending string `json:"pending,omitempty"`
-	Wait    string `json:"wait,omitempty"`
+	Version     string `json:"version"`
+	Note        string `json:"note,omitempty"`
+	Fixed       string `json:"fixed,omitempty"`
+	Pending     string `json:"pending,omitempty"`
+	Wait        string `json:"wait,omitempty"`
+	ManualBelow string `json:"manual_below,omitempty"`
+	DecideNote  string `json:"decide_note,omitempty"`
+	Unknown     bool   `json:"unknown,omitempty"`
 }
 type programStatus struct {
 	Version  string `json:"version"`
@@ -58,24 +63,43 @@ type programStatus struct {
 	Pending  string `json:"pending,omitempty"`
 }
 type upgradeState struct {
-	Programs     map[string]programStatus `json:"programs"`
-	Offers       map[string]offer         `json:"offers"`
-	Checked      time.Time                `json:"checked,omitzero"`
-	Error        string                   `json:"error,omitempty"`
-	Automatic    bool                     `json:"automatic"`
-	AfterRelease bool                     `json:"after_release,omitempty"`
-	LastAuto     time.Time                `json:"last_auto,omitzero"`
-	LastChange   time.Time                `json:"last_change,omitzero"`
-	BySelf       bool                     `json:"by_self,omitempty"`
+	Programs         map[string]programStatus `json:"programs"`
+	Offers           map[string]offer         `json:"offers"`
+	Checked          time.Time                `json:"checked,omitzero"`
+	Error            string                   `json:"error,omitempty"`
+	Automatic        bool                     `json:"automatic"`
+	AfterRelease     bool                     `json:"after_release,omitempty"`
+	LastAuto         time.Time                `json:"last_auto,omitzero"`
+	LastChange       time.Time                `json:"last_change,omitzero"`
+	BySelf           bool                     `json:"by_self,omitempty"`
+	GCAutomatic      bool                     `json:"gc_automatic"`
+	GCSeenVersion    string                   `json:"gc_seen_version,omitempty"`
+	GCFirstSeen      time.Time                `json:"gc_first_seen,omitzero"`
+	GCLastAuto       time.Time                `json:"gc_last_auto,omitzero"`
+	GCLastChange     time.Time                `json:"gc_last_change,omitzero"`
+	GCBySelf         bool                     `json:"gc_by_self,omitempty"`
+	GCLastRuns       int                      `json:"gc_last_runs,omitempty"`
+	GCLastNote       string                   `json:"gc_last_note,omitempty"`
+	GCReturned       string                   `json:"gc_returned,omitempty"`
+	GCReturnedReason string                   `json:"gc_returned_reason,omitempty"`
+	GCReturnedLog    string                   `json:"gc_returned_log,omitempty"`
+	GCRefused        string                   `json:"gc_refused,omitempty"`
+	GCRefusedReason  string                   `json:"gc_refused_reason,omitempty"`
+	GCRefusedLog     string                   `json:"gc_refused_log,omitempty"`
 }
 type upgradeView struct {
 	upgradeState
-	Can      bool   `json:"can"`
-	Command  string `json:"command"`
-	Busy     string `json:"busy,omitempty"`
-	Checking bool   `json:"checking,omitempty"`
-	Failure  string `json:"failure,omitempty"`
-	Log      string `json:"log,omitempty"`
+	Can             bool      `json:"can"`
+	Command         string    `json:"command"`
+	Busy            string    `json:"busy,omitempty"`
+	GCBusy          string    `json:"gc_busy,omitempty"`
+	Checking        bool      `json:"checking,omitempty"`
+	Failure         string    `json:"failure,omitempty"`
+	Log             string    `json:"log,omitempty"`
+	GCNeedsDecision bool      `json:"gc_needs_decision,omitempty"`
+	GCPlannedAt     time.Time `json:"gc_planned_at,omitzero"`
+	GCWaitingRuns   int       `json:"gc_waiting_runs,omitempty"`
+	GCActiveRuns    int       `json:"gc_active_runs,omitempty"`
 }
 
 func validPin(s string) bool { return len(s) <= 40 && pinPattern.MatchString(s) }
@@ -185,12 +209,18 @@ func fetchErrorKind(err error) (fetchKind, int, bool) {
 }
 
 // Fetch only public static files. No query, cookie, identity or version headers.
+// GitHub's REST API requires a non-empty User-Agent; the fixed string "groundcrew"
+// identifies no installation, version, project, or owner.
 func readPublic(ctx context.Context, client *http.Client, address string) (string, error) {
+	return readPublicLimit(ctx, client, address, 131072)
+}
+
+func readPublicLimit(ctx context.Context, client *http.Client, address string, limit int64) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "")
+	req.Header.Set("User-Agent", "groundcrew")
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second}
 	}
@@ -208,14 +238,14 @@ func readPublic(ctx context.Context, client *http.Client, address string) (strin
 	if res.StatusCode != http.StatusOK {
 		return "", &fetchError{kind: fetchHTTP, status: res.StatusCode}
 	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, 131073))
+	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		return "", &fetchError{kind: fetchNetwork, err: err}
 	}
-	if len(b) > 131072 {
+	if int64(len(b)) > limit {
 		return "", &fetchError{kind: fetchInvalid}
 	}
 	return string(b), nil
@@ -223,18 +253,127 @@ func readPublic(ctx context.Context, client *http.Client, address string) (strin
 
 func parseRelease(body string) (offer, bool) {
 	var gc offer
-	for _, line := range strings.Split(body, "\n") {
-		k, v, _ := strings.Cut(line, "=")
+	for _, raw := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || k == "" {
+			gc.Unknown = true
+			continue
+		}
 		switch k {
 		case "GC_VERSION":
 			gc.Version = strings.TrimSpace(v)
+		case "GC_SETUP_IMAGE":
+			// Verified by gc-verify in the setup container.
 		case "GC_NOTE":
 			gc.Note = safetext.Line(v, 160)
 		case "GC_FIXED":
 			gc.Fixed = strings.TrimSpace(v)
+		case "GC_MANUAL_BELOW":
+			gc.ManualBelow = strings.TrimSpace(v)
+		case "GC_DECIDE_NOTE":
+			gc.DecideNote = safetext.Line(v, 160)
+		default:
+			gc.Unknown = true
 		}
 	}
 	return gc, validPin(gc.Version)
+}
+
+type githubReleaseEntry struct {
+	TagName    string `json:"tag_name"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+	Assets     []struct {
+		Name               string `json:"name"`
+		BrowserDownloadURL string `json:"browser_download_url"`
+		URL                string `json:"url"`
+	} `json:"assets"`
+}
+
+// readReleaseOffer reads either the GitHub Releases API JSON list (default in
+// production) or a direct release.env URL (used in tests). When reading GitHub
+// Releases and skipping intermediate releases, it also checks intermediate
+// release.env files for GC_MANUAL_BELOW above currentVer.
+func readReleaseOffer(ctx context.Context, client *http.Client, address, currentVer string) (offer, bool, error) {
+	body, err := readPublicLimit(ctx, client, address, 2*1024*1024)
+	if err != nil {
+		return offer{}, false, err
+	}
+	trimmed := strings.TrimSpace(body)
+	if !strings.HasPrefix(trimmed, "[") {
+		gc, ok := parseRelease(body)
+		return gc, ok, nil
+	}
+	var all []githubReleaseEntry
+	if err := json.Unmarshal([]byte(trimmed), &all); err != nil {
+		return offer{}, false, &fetchError{kind: fetchInvalid, err: err}
+	}
+	type candidate struct {
+		ver    string
+		envURL string
+	}
+	var list []candidate
+	for _, r := range all {
+		if r.Draft || r.Prerelease || !strings.HasPrefix(r.TagName, "v") {
+			continue
+		}
+		ver := strings.TrimPrefix(r.TagName, "v")
+		if !relverify.ValidSemver(ver) {
+			continue
+		}
+		var envURL string
+		for _, a := range r.Assets {
+			if a.Name == "release.env" {
+				envURL = cmp.Or(a.BrowserDownloadURL, a.URL)
+				break
+			}
+		}
+		if envURL != "" {
+			list = append(list, candidate{ver: ver, envURL: envURL})
+		}
+	}
+	if len(list) == 0 {
+		return offer{}, false, nil
+	}
+	slices.SortFunc(list, func(a, b candidate) int {
+		c, _ := relverify.CompareSemver(b.ver, a.ver)
+		return c
+	})
+	envBody, err := readPublic(ctx, client, list[0].envURL)
+	if err != nil {
+		return offer{}, false, err
+	}
+	gc, ok := parseRelease(envBody)
+	if !ok {
+		return offer{}, false, nil
+	}
+	// Check skipped intermediate releases for GC_MANUAL_BELOW above currentVer.
+	if validPin(currentVer) && higherPin(gc.Version, currentVer) {
+		for _, mid := range list[1:] {
+			if !higherPin(mid.ver, currentVer) {
+				break
+			}
+			mBody, mErr := readPublic(ctx, client, mid.envURL)
+			if mErr != nil {
+				continue
+			}
+			mOffer, mOK := parseRelease(mBody)
+			if !mOK || mOffer.ManualBelow == "" || !higherPin(mOffer.ManualBelow, currentVer) {
+				continue
+			}
+			if gc.ManualBelow == "" || higherPin(mOffer.ManualBelow, gc.ManualBelow) {
+				gc.ManualBelow = mOffer.ManualBelow
+				if gc.DecideNote == "" {
+					gc.DecideNote = mOffer.DecideNote
+				}
+			}
+		}
+	}
+	return gc, true, nil
 }
 
 func formatUpdateError(catErr error, parseErr string, relErr error) string {
@@ -353,6 +492,10 @@ func (h *Helper) runOneCheck(ctx context.Context, manual bool) (bool, error) {
 	h.checkDone = done
 	progURL := cmp.Or(h.programListURL, programList)
 	relURL := cmp.Or(h.releaseListURL, releaseList)
+	curVer := ""
+	if h.A != nil {
+		curVer = h.A.Version
+	}
 	client := h.httpClient
 	fetchCtx := ctx
 	if manual && h.Ctx != nil {
@@ -362,9 +505,11 @@ func (h *Helper) runOneCheck(ctx context.Context, manual bool) (bool, error) {
 
 	finish := func() {
 		var (
-			catalog, release string
-			catErr, relErr   error
-			wg               sync.WaitGroup
+			catalog        string
+			gc             offer
+			hasGC          bool
+			catErr, relErr error
+			wg             sync.WaitGroup
 		)
 		wg.Add(2)
 		go func() {
@@ -373,7 +518,7 @@ func (h *Helper) runOneCheck(ctx context.Context, manual bool) (bool, error) {
 		}()
 		go func() {
 			defer wg.Done()
-			release, relErr = readPublic(fetchCtx, client, relURL)
+			gc, hasGC, relErr = readReleaseOffer(fetchCtx, client, relURL, curVer)
 		}()
 		wg.Wait()
 
@@ -383,13 +528,6 @@ func (h *Helper) runOneCheck(ctx context.Context, manual bool) (bool, error) {
 		)
 		if catErr == nil {
 			progOffers, parseErr = parsePins(catalog, runtime.GOARCH)
-		}
-		var (
-			gc    offer
-			hasGC bool
-		)
-		if relErr == nil {
-			gc, hasGC = parseRelease(release)
 		}
 		msg := formatUpdateError(catErr, parseErr, relErr)
 
@@ -416,15 +554,25 @@ func (h *Helper) runOneCheck(ctx context.Context, manual bool) (bool, error) {
 			}
 			u.Offers = next
 		}
+		now := h.now()
 		if relErr == nil {
 			if hasGC {
 				u.Offers["groundcrew"] = gc
+				if u.GCSeenVersion != gc.Version {
+					u.GCSeenVersion = gc.Version
+					u.GCFirstSeen = now.UTC()
+					if higherPin(gc.Version, u.GCRefused) {
+						u.GCRefused, u.GCRefusedReason, u.GCRefusedLog = "", "", ""
+					}
+					if higherPin(gc.Version, u.GCReturned) {
+						u.GCReturned, u.GCReturnedReason, u.GCReturnedLog = "", "", ""
+					}
+				}
 			} else {
 				delete(u.Offers, "groundcrew")
 			}
 		}
 		u.Error = msg
-		now := h.now()
 		if msg == "" {
 			u.Checked = now.UTC()
 			h.checkFails = 0
@@ -508,6 +656,25 @@ func (h *Helper) saveUpdates() {
 		log.Printf("save program updates: %v", err)
 	}
 }
+
+func (h *Helper) gcNeedsDecision(o offer) bool {
+	if o.Unknown {
+		return true
+	}
+	cur := ""
+	if h.A != nil {
+		cur = h.A.Version
+	}
+	return o.ManualBelow != "" && validPin(cur) && higherPin(o.ManualBelow, cur)
+}
+
+func (h *Helper) gcRuns() UpdateRuns {
+	if h.A == nil || h.A.Update == nil || h.A.Update.Runs == nil {
+		return UpdateRuns{}
+	}
+	return h.A.Update.Runs()
+}
+
 func (h *Helper) available() (gc bool, programs int) {
 	for p, v := range h.upgrades.Offers {
 		if v.Version == "" {
@@ -524,6 +691,21 @@ func (h *Helper) available() (gc bool, programs int) {
 	}
 	return
 }
+
+func (h *Helper) gcAutoEligible(o offer) bool {
+	if o.Version == "" || !higherPin(o.Version, h.A.Version) {
+		return false
+	}
+	if h.gcNeedsDecision(o) {
+		return false
+	}
+	u := &h.upgrades
+	if o.Version == u.GCReturned || o.Version == u.GCRefused {
+		return false
+	}
+	return true
+}
+
 func (h *Helper) viewUpdates() *upgradeView {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -551,10 +733,36 @@ func (h *Helper) viewUpdates() *upgradeView {
 			v.Offers[p] = o
 		}
 	}
+	runs := h.gcRuns()
+	v.GCActiveRuns = runs.Active
+	if gcOffer, ok := v.Offers["groundcrew"]; ok {
+		v.GCNeedsDecision = h.gcNeedsDecision(gcOffer)
+		if v.GCAutomatic && h.gcAutoEligible(gcOffer) && v.Error == "" {
+			if runs.Ending > 0 {
+				v.GCWaitingRuns = runs.Ending
+			}
+			firstSeen := h.upgrades.GCFirstSeen
+			if firstSeen.IsZero() {
+				firstSeen = h.now().UTC()
+			}
+			v.GCPlannedAt = firstSeen.Add(autoWaitMax)
+		}
+	}
+	// Clear stale returned/refused badges once the installation is on or above them.
+	if v.GCReturned != "" && validPin(h.A.Version) && !higherPin(v.GCReturned, h.A.Version) {
+		v.GCReturned, v.GCReturnedReason, v.GCReturnedLog = "", "", ""
+	}
+	if v.GCRefused != "" && validPin(h.A.Version) && !higherPin(v.GCRefused, h.A.Version) {
+		v.GCRefused, v.GCRefusedReason, v.GCRefusedLog = "", "", ""
+	}
 	if h.active() {
-		v.Busy = h.job.Text
-		if v.Busy == "" {
-			v.Busy = "Waiting for the setup helper"
+		busy := h.job.Text
+		if busy == "" {
+			busy = "Waiting for the setup helper"
+		}
+		v.Busy = busy
+		if h.job.Action == "update" || h.job.Action == "auto-update" {
+			v.GCBusy = busy
 		}
 	}
 	if h.job.Action != "" && h.job.Action != helperAdd && h.job.Action != helperRemove && h.job.Action != helperNetwork && !h.active() && h.job.State != "" {
@@ -577,6 +785,7 @@ func (h *Helper) queueUpdate(action, p string) error {
 	h.news = make(chan struct{})
 	return nil
 }
+
 func (h *Helper) requestUpdate(action, p string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -589,11 +798,29 @@ func (h *Helper) requestUpdate(action, p string) error {
 	}
 	gc, n := h.available()
 	u := &h.upgrades
+	origAction := action
 	switch action {
 	case "automatic", "manual":
 		u.Automatic = action == "automatic"
 		h.saveUpdates()
 		return nil
+	case "gc-automatic", "gc-manual":
+		u.GCAutomatic = action == "gc-automatic"
+		if u.GCAutomatic {
+			if gcOffer, ok := u.Offers["groundcrew"]; ok && higherPin(gcOffer.Version, h.A.Version) && u.GCFirstSeen.IsZero() {
+				u.GCSeenVersion = gcOffer.Version
+				u.GCFirstSeen = h.now().UTC()
+			}
+			close(h.news)
+			h.news = make(chan struct{})
+		}
+		h.saveUpdates()
+		return nil
+	case "groundcrew":
+		if !gc {
+			return errBusy("No newer Groundcrew release is available.")
+		}
+		action = "update"
 	case "all":
 		if gc {
 			action = "update"
@@ -617,14 +844,20 @@ func (h *Helper) requestUpdate(action, p string) error {
 	if err := h.queueUpdate(action, p); err != nil {
 		return err
 	}
-	u.AfterRelease = action == "update" && n > 0
-	u.BySelf = false
+	u.AfterRelease = origAction == "all" && action == "update" && n > 0
+	if action == "update" {
+		u.GCBySelf = false
+	} else {
+		u.BySelf = false
+	}
 	h.saveUpdates()
 	return nil
 }
 
 // Called under the helper lock on a poll. A successful first task wins over
-// failures of other tasks. Only the owner can queue a release or a retry.
+// failures of other tasks. Automatic Groundcrew updates run only when
+// GCAutomatic is enabled, no non-resumable runs are active, the store is
+// unlocked, and either no runs are active or 24h passed since discovery.
 func (h *Helper) scheduleUpdate() {
 	if h.A == nil || h.A.Commands.Repository || h.active() {
 		return
@@ -640,6 +873,26 @@ func (h *Helper) scheduleUpdate() {
 			return
 		}
 	}
+	if u.GCAutomatic && u.Error == "" && (h.Locked == nil || !h.Locked()) {
+		if gcOffer, ok := u.Offers["groundcrew"]; ok && h.gcAutoEligible(gcOffer) {
+			if u.GCSeenVersion != gcOffer.Version || u.GCFirstSeen.IsZero() {
+				u.GCSeenVersion = gcOffer.Version
+				u.GCFirstSeen = h.now().UTC()
+				h.saveUpdates()
+			}
+			runs := h.gcRuns()
+			if runs.Ending == 0 && (runs.Active == 0 || h.now().Sub(u.GCFirstSeen) >= autoWaitMax) {
+				if h.now().Sub(u.GCLastAuto) >= time.Minute {
+					if h.queueUpdate("auto-update", "") == nil {
+						u.GCLastAuto = h.now().UTC()
+						u.GCBySelf = true
+						h.saveUpdates()
+					}
+					return
+				}
+			}
+		}
+	}
 	_, n := h.available()
 	if u.Automatic && n > 0 && h.now().Sub(u.LastAuto) >= 24*time.Hour && u.Error == "" {
 		if h.queueUpdate("programs", "") == nil {
@@ -648,6 +901,59 @@ func (h *Helper) scheduleUpdate() {
 			h.saveUpdates()
 		}
 	}
+}
+
+func (h *Helper) gcFailed(n HelperNote) error {
+	u := &h.upgrades
+	offered := u.Offers["groundcrew"].Version
+	text := safetext.Line(safetext.Addresses(safetext.Secrets(n.Text)), hostTextMax)
+	out := helperLines(n.Output)
+
+	switch {
+	case strings.HasPrefix(text, "REFUSED:"):
+		reason := strings.TrimSpace(strings.TrimPrefix(text, "REFUSED:"))
+		u.GCRefused = cmp.Or(offered, "unknown")
+		u.GCRefusedReason = cmp.Or(reason, "No valid signature for release.env.")
+		u.GCRefusedLog = out
+		u.AfterRelease = false
+		h.saveUpdates()
+		return h.set(HelperNote{})
+	case strings.HasPrefix(text, "DECIDE:"), strings.HasPrefix(text, "NOUPDATE:"):
+		u.AfterRelease = false
+		h.saveUpdates()
+		return h.set(HelperNote{})
+	case strings.HasPrefix(text, "TEMP:"):
+		reason := strings.TrimSpace(strings.TrimPrefix(text, "TEMP:"))
+		u.Error = cmp.Or(reason, "Cannot verify the release signature right now.")
+		u.AfterRelease = false
+		h.saveUpdates()
+		return h.set(HelperNote{})
+	}
+
+	// Returned / rolled-back Groundcrew release: record version so automatic
+	// updates skip it until a newer version arrives or owner clicks Try again.
+	ver := offered
+	reason := text
+	if h.A != nil && h.A.Update != nil {
+		if note := h.A.Update.View().Note; note != nil && note.Result == "returned" {
+			if note.Version != "" && validPin(note.Version) {
+				ver = note.Version
+			}
+			if note.Reason != "" {
+				reason = note.Reason
+			}
+		}
+	}
+	if ver != "" {
+		u.GCReturned = ver
+		u.GCReturnedReason = reason
+		u.GCReturnedLog = out
+	}
+	u.AfterRelease = false
+	h.saveUpdates()
+	n.Text = text
+	n.Output = out
+	return h.set(n)
 }
 
 func (h *Helper) inventory(text string) {
@@ -661,6 +967,7 @@ func (h *Helper) inventory(text string) {
 		h.upgrades.Programs[f[0]] = s
 	}
 }
+
 func (h *Helper) completed(n HelperNote) error {
 	u := &h.upgrades
 	prev := u.Programs[n.Platform]
@@ -689,7 +996,20 @@ func (h *Helper) completed(n HelperNote) error {
 		}
 		u.LastChange = h.now().UTC()
 	}
-	follow := n.Action == "update" && u.AfterRelease
+	if n.Action == "update" || n.Action == "auto-update" {
+		u.GCLastChange = h.now().UTC()
+		u.GCBySelf = n.Action == "auto-update"
+		u.GCLastNote = u.Offers["groundcrew"].Note
+		u.GCLastRuns = 0
+		if h.A != nil && h.A.Update != nil {
+			if note := h.A.Update.View().Note; note != nil && note.Result == "done" {
+				u.GCLastRuns = note.Runs
+			}
+		}
+		u.GCReturned, u.GCReturnedReason, u.GCReturnedLog = "", "", ""
+		u.GCRefused, u.GCRefusedReason, u.GCRefusedLog = "", "", ""
+	}
+	follow := (n.Action == "update" || n.Action == "auto-update") && u.AfterRelease
 	u.AfterRelease = false
 	h.saveUpdates()
 	if follow {

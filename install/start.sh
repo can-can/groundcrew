@@ -28,7 +28,7 @@ folder="${GC_FOLDER:-$data/groundcrew}"
 state="$folder/.groundcrew"
 run="${GC_RUN:-/run}"    # for the files of one run of the one container
 proc="${GC_PROC:-/proc}"
-release_url="${GC_RELEASE_URL:-https://ez2.dev/groundcrew/release.env}"
+verify_bin="${GC_VERIFY_BIN:-/usr/local/bin/gc-verify}"
 min_gb=10
 login_store=groundcrew-login-store # compose.yml
 
@@ -156,8 +156,17 @@ update() {
   onboard update "$@" || code=$?
   if [ "$code" != 0 ]; then
     put_back
+    if [ "$code" = 1 ]; then
+      failed_ver="$(version_in "$tree")"
+      if [ -n "$failed_ver" ]; then
+        mkdir -p "$state"
+        { grep -vxF "$failed_ver" "$state/release-skip" 2>/dev/null || true; printf '%s\n' "$failed_ver"; } > "$state/release-skip.new"
+        mv "$state/release-skip.new" "$state/release-skip"
+      fi
+    fi
     exit "$code"
   fi
+  rm -f "$state/release-skip"
   write_release
   rm -rf "$state/before"
 }
@@ -371,11 +380,10 @@ case "$command" in
   update) update "$@" ;;
   do) onboard "$@" ;;
   newest)
-    page="$(curl -fsSL --connect-timeout 10 --max-time 30 "$release_url" 2>&1)" ||
-      die "The newest version is not known: $(printf '%s\n' "$page" | tail -n 1 | sed 's/^curl: ([0-9]*) //')"
-    newest="$(printf '%s\n' "$page" | grep -xE 'GC_VERSION=[0-9]+\.[0-9]+\.[0-9]+|GC_SETUP_IMAGE=[A-Za-z0-9./:_-]+@sha256:[0-9a-f]{64}' || true)"
-    [ "$(printf '%s\n' "$newest" | cut -d = -f 1 | tr '\n' ' ')" = "GC_VERSION GC_SETUP_IMAGE " ] || die "The newest version is not known: $release_url has a different content."
-    printf '%s\n' "$newest" ;;
+    cur_ver="$(version_in "$folder" 2>/dev/null || true)"
+    [ -n "$cur_ver" ] || cur_ver="$(version_in "$tree" 2>/dev/null || true)"
+    if [ -n "$cur_ver" ]; then exec "$verify_bin" --current "$cur_ver" "$@"; fi
+    exec "$verify_bin" "$@" ;;
   *)
     echo "usage: gc-setup check | files | install | update | do COMMAND | newest" >&2
     exit 2 ;;

@@ -162,6 +162,37 @@ if [ "$way" = upgrade ]; then
   set -- $nums
   [ "$1" -ge 1 ] && [ "$2" = 0 ] || fail "expected >=1 active resumable run, got: $nums"
 
+  # Helper to run a pre-signing candidate setup image update on this test machine
+  # (before Sigstore signing runs). When the previous release already verifies
+  # signatures, first assert that "groundcrew update" refuses the unsigned candidate.
+  prev_verifies=0
+  if docker run --rm --entrypoint sh "$prev_setup_image" -c 'test -x /usr/local/bin/gc-verify' >/dev/null 2>&1; then
+    prev_verifies=1
+  fi
+  run_candidate_update() {
+    cand_img="$1"
+    cand_url="$2"
+    if [ "$prev_verifies" = 0 ]; then
+      GC_RELEASE_URL="$cand_url" groundcrew update
+      return $?
+    fi
+    docker pull -q "$cand_img" >/dev/null
+    docker run --rm --label groundcrew.setup=1 \
+      -v /var/run/docker.sock:/var/run/docker.sock \
+      -v "$HOME/.groundcrew:$HOME/.groundcrew" \
+      -e "GC_FOLDER=$HOME/.groundcrew" \
+      -e "GC_HOST_USER=$(id -un)" \
+      "$cand_img" update
+  }
+
+  if [ "$prev_verifies" = 1 ]; then
+    step "verify unsigned candidate is refused by groundcrew update"
+    unsigned_code=0
+    GC_RELEASE_URL="$new_site/release.env" groundcrew update || unsigned_code=$?
+    [ "$unsigned_code" != 0 ] || bad "unsigned candidate was not refused by groundcrew update"
+    groundcrew info | grep -qF "Groundcrew $prev_version" || bad "unsigned candidate changed installed version"
+  fi
+
   step "deliberately broken version triggers automatic rollback"
   broken_reg="$(docker run -d --name groundcrew-broken-reg -p 127.0.0.1:5009:5000 registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373)"
   mkdir -p "$tmp/broken/ctx" "$tmp/broken/site"
@@ -207,7 +238,7 @@ END
   server_broken=$!
   curl -fsSL --retry 10 --retry-connrefused --retry-delay 1 "http://$bridge_gw:8002/release.env" >/dev/null
   broken_code=0
-  GC_RELEASE_URL="http://$bridge_gw:8002/release.env" groundcrew update || broken_code=$?
+  run_candidate_update "127.0.0.1:5009/gc/groundcrew@$broken_setup_dig" "http://$bridge_gw:8002/release.env" || broken_code=$?
   [ "$broken_code" = 1 ] || bad "broken update exited $broken_code, expected 1"
   [ -f "$HOME/.groundcrew/.groundcrew/update-failed.log" ] || bad "expected update-failed.log after rollback"
   groundcrew info | grep -qF "Groundcrew $prev_version" || bad "after broken rollback, expected version $prev_version"
@@ -223,7 +254,8 @@ END
   docker rmi -f 127.0.0.1:5009/gc/groundcrew-broker:99.0.0 127.0.0.1:5009/gc/groundcrew:99.0.0 >/dev/null 2>&1 || true
 
   step "upgrade $prev_version -> $new_version while active run continues"
-  GC_RELEASE_URL="$new_site/release.env" groundcrew update || fail "upgrade to $new_version failed"
+  new_setup_img="$(sed -n 's/^GC_SETUP_IMAGE=//p' "$from/release.env")"
+  run_candidate_update "$new_setup_img" "$new_site/release.env" || fail "upgrade to $new_version failed"
   groundcrew info | grep -qF "Groundcrew $new_version" || bad "after upgrade, expected version $new_version"
   curl -fsS -b "$tmp/cookies" "$page/api/state" | jq -e type >/dev/null || bad "portal sign-in lost after upgrade"
   [ "$(docker inspect -f '{{.State.Running}}' "$client_cid" 2>/dev/null)" = true ] || bad "active run client died during upgrade"

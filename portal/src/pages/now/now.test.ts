@@ -193,3 +193,32 @@ test("a push that no account can do needs the person", () => {
   assert.equal(closed.title, "Tim cannot use the account for ada/tool");
   assert.deepEqual(closed.to, ["#access/b1", "Select the agents"]);
 });
+
+test("Groundcrew signature refusal, rollback, and owner decision appear in Needs you", () => {
+  const got = needsOf(
+    state({
+      version: "0.2.0",
+      upgrades: {
+        programs: {},
+        offers: { groundcrew: { version: "0.3.0", manual_below: "0.3.0", decide_note: "Back up volumes first." } },
+        can: true,
+        command: "groundcrew update",
+        automatic: false,
+        gc_automatic: true,
+        gc_refused: "0.2.1",
+        gc_returned: "0.2.2",
+        gc_needs_decision: true,
+      },
+    }),
+    [],
+    undefined,
+  );
+  assert.deepEqual(
+    got.map((n) => [n.id, n.kind, n.title, n.text, n.to?.[1]]),
+    [
+      ["gc-refused", "bad", "Groundcrew refused an update", "Version 0.2.1 has no valid signature.", "See why"],
+      ["update", "bad", "The update did not succeed", "Version 0.2.0 runs again.", "See why"],
+      ["gc-decide", "wait", "Groundcrew 0.3.0 needs your decision", "It does not install by itself.", "View update"],
+    ],
+  );
+});

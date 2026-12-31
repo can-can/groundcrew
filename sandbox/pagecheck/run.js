@@ -462,6 +462,9 @@ function api(u, body, origin, method) {
   if (method === "POST" && w.upgrades && p.startsWith("/api/updates/")) {
     if (p === "/api/updates/manual") w.upgrades.automatic = false;
     else if (p === "/api/updates/automatic") w.upgrades.automatic = true;
+    else if (p === "/api/updates/gc-manual") { w.upgrades.gc_automatic = false; delete w.upgrades.gc_planned_at; }
+    else if (p === "/api/updates/gc-automatic") { w.upgrades.gc_automatic = true; w.upgrades.gc_planned_at = "2026-12-10T08:00:00Z"; }
+    else if (p === "/api/updates/groundcrew") { w.upgrades.busy = "Checking the signature"; w.upgrades.gc_busy = "Checking the signature"; }
     else if (p === "/api/updates/all") w.upgrades.busy = "Getting Groundcrew";
     else if (p === "/api/updates/check") {
       w.upgrades.checked = w.now || now;
@@ -2061,7 +2064,7 @@ async function sample() {
         await full(p,"page-"+name);
       }
       if (mode==="failed") {
-        await p.locator(".program-updates summary").click();
+        await p.locator(".program-updates section", { hasText: "Agent programs" }).locator("summary").click();
         await p.waitForSelector("text=gave no usage data");
       }
       if (mode==="available") {
@@ -2070,12 +2073,111 @@ async function sample() {
         expect(w.calls.filter(c=>c.startsWith("/api/updates/")).join("")==="/api/updates/all {}", name+": only one update request");
       }
       if (mode==="automatic") {
-        await p.click(".program-updates input");
-        await p.waitForSelector(".program-updates input:not(:checked)");
+        await p.click("#programs-automatic");
+        await p.waitForSelector("#programs-automatic:not(:checked)");
         expect(!w.upgrades.automatic,name+": switch stays off");
       }
     });
   }
+  // GC-9: Groundcrew automatic updates, signature refusal, rollback, and owner decision states.
+  for (const [size, o] of [["1200", { width: 1200 }], ["390", { width: 390 }]]) {
+    await check("gc9-auto-planned-" + size, "#settings/health", { ...o, prep: x => {
+      x.version = "0.2.0";
+      x.check = checkResult(ago(1), true);
+      x.upgrades = {
+        can: true, automatic: true, gc_automatic: false, checked: ago(0.08), gc_active_runs: 2,
+        programs: { claude: { version: "2.1.358", state: "Works" }, codex: { version: "0.180.0", state: "Works" }, agy: { version: "1.6.4", state: "Works" }, grok: { version: "1.0.122", state: "Works" } },
+        offers: { groundcrew: { version: "0.2.1", note: "Updates GitHub CLI, Go and 3 libraries." } },
+      };
+    }}, async (p, name) => {
+      await p.waitForSelector("#gc-automatic");
+      expect(!(await p.locator("#gc-automatic").isChecked()), name + ": Groundcrew Automatic starts off");
+      expect(await p.locator("#programs-automatic").isChecked(), name + ": Agent programs Automatic stays independent");
+      await p.click("#gc-automatic");
+      await p.waitForSelector("#gc-automatic:checked");
+      await p.waitForSelector("text=Installs by itself when nothing runs");
+      expect(w.calls.includes("/api/updates/gc-automatic {}"), name + ": sent gc-automatic: " + posts());
+      expect(!(await cutBoxes(p)).length, name + ": cut boxes " + (await cutBoxes(p)).join(", "));
+      await full(p, "page-" + name);
+    });
+    await check("gc9-refused-" + size, "#settings/health", { ...o, prep: x => {
+      x.version = "0.2.0";
+      x.check = checkResult(ago(1), true);
+      x.upgrades = {
+        can: true, automatic: true, gc_automatic: true, checked: ago(0.08),
+        programs: { claude: { version: "2.1.358", state: "Works" }, codex: { version: "0.180.0", state: "Works" }, agy: { version: "1.6.4", state: "Works" }, grok: { version: "1.0.122", state: "Works" } },
+        offers: { groundcrew: { version: "0.2.1", note: "Updates Go." } },
+        gc_refused: "0.2.1",
+        gc_refused_reason: "no valid signature for release.env",
+        gc_refused_log: "expected can-can/groundcrew release.yml main\nfound no valid signature for release.env",
+      };
+    }}, async (p, name) => {
+      await p.waitForSelector("text=Refused");
+      const gcSec = p.locator(".program-updates section", { hasText: "Groundcrew" }).first();
+      await gcSec.locator("summary").click();
+      await p.waitForSelector("text=expected can-can/groundcrew");
+      expect(!(await cutBoxes(p)).length, name + ": cut boxes " + (await cutBoxes(p)).join(", "));
+      await full(p, "page-" + name);
+    });
+  }
+  await check("gc9-now-refused-1200", "#now", { width: 1200, prep: x => {
+    x.version = "0.2.0";
+    x.upgrades = {
+      can: true, automatic: true, gc_automatic: true, checked: ago(0.08),
+      programs: {}, offers: { groundcrew: { version: "0.2.1" } },
+      gc_refused: "0.2.1", gc_refused_reason: "no valid signature for release.env",
+    };
+  }}, async (p, name) => {
+    await p.waitForSelector("text=Groundcrew refused an update");
+    await p.waitForSelector("text=Version 0.2.1 has no valid signature.");
+    expect(!(await cutBoxes(p)).length, name + ": cut boxes " + (await cutBoxes(p)).join(", "));
+    await full(p, "page-" + name);
+  });
+  await check("gc9-returned-1200", "#settings/health", { width: 1200, prep: x => {
+    x.version = "0.2.0";
+    x.check = checkResult(ago(1), true);
+    x.upgrades = {
+      can: true, automatic: true, gc_automatic: true, checked: ago(0.08),
+      programs: { claude: { version: "2.1.358", state: "Works" }, codex: { version: "0.180.0", state: "Works" }, agy: { version: "1.6.4", state: "Works" }, grok: { version: "1.0.122", state: "Works" } },
+      offers: { groundcrew: { version: "0.2.1" } },
+      gc_returned: "0.2.1",
+      gc_returned_reason: "1 of 3 runs did not come back.",
+      gc_returned_log: "signature ok\nstart ok broker 0.2.1\nreturn ok 0.2.0, 3 of 3 are back",
+    };
+  }}, async (p, name) => {
+    await p.waitForSelector("text=Returned");
+    await p.waitForSelector("text=Try 0.2.1 again");
+    expect(!(await cutBoxes(p)).length, name + ": cut boxes " + (await cutBoxes(p)).join(", "));
+    await full(p, "page-" + name);
+  });
+  await check("gc9-decide-1200", "#settings/health", { width: 1200, prep: x => {
+    x.version = "0.2.1";
+    x.check = checkResult(ago(1), true);
+    x.upgrades = {
+      can: true, automatic: true, gc_automatic: true, checked: ago(0.08),
+      programs: { claude: { version: "2.1.358", state: "Works" }, codex: { version: "0.180.0", state: "Works" }, agy: { version: "1.6.4", state: "Works" }, grok: { version: "1.0.122", state: "Works" } },
+      offers: { groundcrew: { version: "0.3.0", manual_below: "0.3.0", decide_note: "This version changes the format of the data. Make a backup of the volumes first." } },
+      gc_needs_decision: true,
+    };
+  }}, async (p, name) => {
+    await p.waitForSelector("text=Needs you");
+    await p.waitForSelector("text=Automatic does not install this version.");
+    expect(!(await cutBoxes(p)).length, name + ": cut boxes " + (await cutBoxes(p)).join(", "));
+    await full(p, "page-" + name);
+  });
+  await check("gc9-now-decide-1200", "#now", { width: 1200, prep: x => {
+    x.version = "0.2.1";
+    x.upgrades = {
+      can: true, automatic: true, gc_automatic: true, checked: ago(0.08),
+      programs: {},
+      offers: { groundcrew: { version: "0.3.0", manual_below: "0.3.0", decide_note: "Make a backup of the volumes first." } },
+      gc_needs_decision: true,
+    };
+  }}, async (p, name) => {
+    await p.waitForSelector("text=Groundcrew 0.3.0 needs your decision");
+    expect(!(await cutBoxes(p)).length, name + ": cut boxes " + (await cutBoxes(p)).join(", "));
+    await full(p, "page-" + name);
+  });
   await check("settings-versions", "#settings/health", {}, async (p, name) => {
     const s = sec(p, "The services of the foundation");
     await s.waitFor();

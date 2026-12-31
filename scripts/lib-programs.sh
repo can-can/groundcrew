@@ -4,7 +4,7 @@
 # It never accepts a path, version or address from the broker.
 program_word() {
   case "$1" in
-    update|programs) [ -z "$2" ] ;;
+    update|auto-update|programs) [ -z "$2" ] ;;
     works|return|retry)
       case "$2" in ""|*[!a-z]*) return 1 ;; esac
       sh scripts/programs.sh --list | grep -qxF "$2" ;;
@@ -20,13 +20,48 @@ inventory() {
 # the services switch. In one container the first setup image has no address.
 portal_job() (
   wait_for_install || exit 0
-  helper_note running "Preparing the update" "" || exit 1
   image="$(sed -n 's/^GC_SETUP_IMAGE=//p' release.env)"
-  if [ "$action" = update ]; then
-    if [ -n "$image" ]; then newest="$(docker run --rm "$image" newest)" || exit 1
-    else newest="$(gc-setup newest)" || exit 1; fi
-    image="$(printf '%s\n' "$newest" | sed -n 's/^GC_SETUP_IMAGE=//p')"
-    [ -n "$image" ] || exit 1
+  if [ "$action" = update ] || [ "$action" = auto-update ]; then
+    helper_note running "Checking the signature" "" || exit 1
+    out="$state_dir/newest.out"
+    rm -f "$out"
+    code=0
+    if [ "$action" = auto-update ]; then
+      if [ -n "$image" ]; then
+        docker run --rm -v "$PWD/$state_dir:$PWD/$state_dir:ro" "$image" newest --auto --skip-file "$PWD/$state_dir/release-skip" > "$out" 2>&1 || code=$?
+      else
+        gc-setup newest --auto --skip-file "$PWD/$state_dir/release-skip" > "$out" 2>&1 || code=$?
+      fi
+    else
+      if [ -n "$image" ]; then
+        docker run --rm "$image" newest > "$out" 2>&1 || code=$?
+      else
+        gc-setup newest > "$out" 2>&1 || code=$?
+      fi
+    fi
+    if [ "$code" != 0 ]; then
+      detail="$(tail -n 1 "$out" 2>/dev/null | sed 's/^groundcrew: //')"
+      log_text="$(tail -n 16 "$out" 2>/dev/null | cut -c 1-500)"
+      rm -f "$out"
+      case "$code" in
+        10) helper_end failed "REFUSED: ${detail:-No valid signature for release.env.}" "$log_text" ;;
+        11) helper_end failed "NOUPDATE: ${detail:-No newer signed release is available.}" "$log_text" ;;
+        12) helper_end failed "DECIDE: ${detail:-This release requires your decision before updating.}" "$log_text" ;;
+        13) helper_end failed "TEMP: ${detail:-Cannot verify the signature right now.}" "$log_text" ;;
+        *)  helper_end failed "${detail:-Cannot check the newest release.}" "$log_text" ;;
+      esac
+      exit 0
+    fi
+    image="$(sed -n 's/^GC_SETUP_IMAGE=//p' "$out" | head -n 1)"
+    rm -f "$out"
+    [ -n "$image" ] || { helper_end failed "REFUSED: Missing setup image digest in signed release.env." ""; exit 0; }
+    helper_note running "Getting Groundcrew" "" || exit 1
+    docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image" >/dev/null || {
+      helper_end failed "TEMP: Could not download the signed Groundcrew setup image." ""
+      exit 0
+    }
+  else
+    helper_note running "Preparing the update" "" || exit 1
   fi
   if [ -z "$image" ] && is_one; then
     sh scripts/onboard.sh portal "$action" "$name"
@@ -44,7 +79,7 @@ portal_install() {
   flock -n 8 || exit 1
   rm -f "$state_dir/helper.phase" "$state_dir/helper.progress" "$state_dir/program-report"
   (
-    if [ "$action" = update ]; then GC_PORTAL=1 gc-setup update
+    if [ "$action" = update ] || [ "$action" = auto-update ]; then GC_PORTAL=1 gc-setup update
     else GC_PORTAL=1 sh scripts/onboard.sh change-programs "$action" "$name"; fi
   ) > "$log" 2>&1 </dev/null &
   pid=$!

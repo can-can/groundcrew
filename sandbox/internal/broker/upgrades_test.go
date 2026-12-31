@@ -672,3 +672,242 @@ func TestUpdateCheckNoFakeErrorOnStop(t *testing.T) {
 		t.Fatalf("unexpected updates file written on stop: %v", err)
 	}
 }
+
+func TestGCAutomaticDefaultOffAndIndependent(t *testing.T) {
+	f := newHelperFix(t)
+	f.a.Version = "0.2.0"
+	f.a.Commands = NewCommands("groundcrew", f.a.Version)
+	h := f.h
+	f.there(h)
+	h.upgrades.Offers = map[string]offer{"groundcrew": {Version: "0.2.1", Note: "Updates Go."}}
+	h.upgrades.GCSeenVersion = "0.2.1"
+	h.upgrades.GCFirstSeen = f.at
+
+	// Scenario 28: Groundcrew Automatic defaults to off even if Agent programs Automatic is on.
+	if h.viewUpdates().GCAutomatic {
+		t.Fatal("GCAutomatic must default to false")
+	}
+	must(t, h.requestUpdate("automatic", ""))
+	if h.viewUpdates().GCAutomatic {
+		t.Fatal("enabling programs automatic must not enable GCAutomatic")
+	}
+	h.waitTime = 50 * time.Millisecond
+	if job, ok := nextJob(t, h); ok {
+		t.Fatalf("unexpected job with GCAutomatic off: %+v", job)
+	}
+
+	// Enabling gc-automatic queues fixed word auto-update with empty platform when idle.
+	must(t, h.requestUpdate("gc-automatic", ""))
+	if !h.viewUpdates().GCAutomatic {
+		t.Fatal("GCAutomatic should be true")
+	}
+	job, ok := nextJob(t, h)
+	if !ok || job.Action != "auto-update" || job.Platform != "" {
+		t.Fatalf("got job %+v ok=%v, want auto-update with no args", job, ok)
+	}
+	must(t, h.Note(HelperNote{HelperJob: job, State: stepRunning, Text: "Checking the signature"}))
+	if got := h.viewUpdates().GCBusy; got != "Checking the signature" {
+		t.Fatalf("GCBusy = %q, want Checking the signature", got)
+	}
+	must(t, h.Note(HelperNote{HelperJob: job, State: stepDone}))
+	v := h.viewUpdates()
+	if !v.GCBySelf || v.GCLastChange.IsZero() {
+		t.Fatalf("expected GCBySelf and GCLastChange after auto-update: %+v", v)
+	}
+}
+
+func TestGCAutomaticWaitsFor24HoursAndNonResumableRuns(t *testing.T) {
+	f := newHelperFix(t)
+	f.a.Version = "0.2.0"
+	f.a.Commands = NewCommands("groundcrew", f.a.Version)
+	runs := UpdateRuns{Active: 2, Ending: 0}
+	f.a.Update = &UpdateService{Runs: func() UpdateRuns { return runs }}
+	h := f.h
+	h.waitTime = 50 * time.Millisecond
+	f.there(h)
+	h.upgrades.Offers = map[string]offer{"groundcrew": {Version: "0.2.1"}}
+	h.upgrades.GCSeenVersion = "0.2.1"
+	h.upgrades.GCFirstSeen = f.at
+	must(t, h.requestUpdate("gc-automatic", ""))
+
+	// Scenario 21: active resumable runs wait up to 24h, showing planned deadline.
+	f.at = f.at.Add(2 * time.Hour)
+	v := h.viewUpdates()
+	if v.GCPlannedAt.IsZero() || v.GCWaitingRuns != 0 {
+		t.Fatalf("planned view: %+v", v)
+	}
+	if job, ok := nextJob(t, h); ok {
+		t.Fatalf("auto-update started before 24h with active runs: %+v", job)
+	}
+
+	// Scenario 22: non-resumable run (Ending > 0) delays even after 24h.
+	f.at = f.at.Add(24 * time.Hour)
+	runs = UpdateRuns{Active: 1, Ending: 1}
+	v = h.viewUpdates()
+	if v.GCWaitingRuns != 1 {
+		t.Fatalf("GCWaitingRuns = %d, want 1", v.GCWaitingRuns)
+	}
+	if job, ok := nextJob(t, h); ok {
+		t.Fatalf("auto-update started while Ending > 0: %+v", job)
+	}
+
+	// Once Ending == 0 and >= 24h elapsed, auto-update runs while resumable runs continue.
+	runs = UpdateRuns{Active: 2, Ending: 0}
+	job, ok := nextJob(t, h)
+	if !ok || job.Action != "auto-update" {
+		t.Fatalf("expected auto-update after 24h with Ending=0, got %+v ok=%v", job, ok)
+	}
+}
+
+func TestGCReturnedSkipsBadVersionUntilNewerOrManualRetry(t *testing.T) {
+	f := newHelperFix(t)
+	f.a.Version = "0.2.0"
+	f.a.Commands = NewCommands("groundcrew", f.a.Version)
+	h := f.h
+	h.waitTime = 50 * time.Millisecond
+	f.there(h)
+	h.upgrades.Offers = map[string]offer{"groundcrew": {Version: "0.2.1"}}
+	h.upgrades.GCSeenVersion = "0.2.1"
+	h.upgrades.GCFirstSeen = f.at
+	must(t, h.requestUpdate("gc-automatic", ""))
+
+	job, ok := nextJob(t, h)
+	if !ok || job.Action != "auto-update" {
+		t.Fatalf("expected initial auto-update, got %+v", job)
+	}
+	must(t, h.Note(HelperNote{HelperJob: job, State: stepRunning}))
+	must(t, h.Note(HelperNote{HelperJob: job, State: stepFailed, Text: "1 of 3 runs did not come back.", Output: "return ok"}))
+
+	// Scenario 24: returned version 0.2.1 is skipped automatically even days later.
+	v := h.viewUpdates()
+	if v.GCReturned != "0.2.1" {
+		t.Fatalf("GCReturned = %q, want 0.2.1", v.GCReturned)
+	}
+	f.at = f.at.Add(48 * time.Hour)
+	if job2, ok2 := nextJob(t, h); ok2 {
+		t.Fatalf("auto-update retried bad version 0.2.1: %+v", job2)
+	}
+
+	// Owner clicking "Try 0.2.1 again" (POST /api/updates/groundcrew) starts manual update.
+	must(t, h.requestUpdate("groundcrew", ""))
+	job3, ok3 := nextJob(t, h)
+	if !ok3 || job3.Action != "update" {
+		t.Fatalf("manual retry got %+v ok=%v, want update", job3, ok3)
+	}
+	must(t, h.Note(HelperNote{HelperJob: job3, State: stepRunning}))
+	must(t, h.Note(HelperNote{HelperJob: job3, State: stepFailed, Text: "still bad"}))
+
+	// A newer version 0.2.2 becomes eligible automatically.
+	h.upgrades.Offers["groundcrew"] = offer{Version: "0.2.2"}
+	h.upgrades.GCSeenVersion = "0.2.2"
+	h.upgrades.GCFirstSeen = f.at
+	f.at = f.at.Add(2 * time.Minute)
+	job4, ok4 := nextJob(t, h)
+	if !ok4 || job4.Action != "auto-update" {
+		t.Fatalf("newer version 0.2.2 did not auto-update: %+v ok=%v", job4, ok4)
+	}
+}
+
+func TestGCRefusedVsTemporarySignatureError(t *testing.T) {
+	f := newHelperFix(t)
+	f.a.Version = "0.2.0"
+	f.a.Commands = NewCommands("groundcrew", f.a.Version)
+	h := f.h
+	h.waitTime = 50 * time.Millisecond
+	f.there(h)
+	h.upgrades.Offers = map[string]offer{"groundcrew": {Version: "0.2.1"}}
+
+	// Scenario 27: temporary check failure does NOT set GCRefused.
+	must(t, h.requestUpdate("groundcrew", ""))
+	job, ok := nextJob(t, h)
+	if !ok || job.Action != "update" {
+		t.Fatal(job)
+	}
+	must(t, h.Note(HelperNote{HelperJob: job, State: stepRunning}))
+	must(t, h.Note(HelperNote{HelperJob: job, State: stepFailed, Text: "TEMP: cannot reach Sigstore"}))
+	v := h.viewUpdates()
+	if v.GCRefused != "" || !strings.Contains(v.Error, "cannot reach Sigstore") {
+		t.Fatalf("TEMP error mishandled: refused=%q err=%q", v.GCRefused, v.Error)
+	}
+
+	// Scenario 25 & 31: signature refusal sets GCRefused and stops auto retries.
+	must(t, h.requestUpdate("groundcrew", ""))
+	job2, ok2 := nextJob(t, h)
+	if !ok2 || job2.Action != "update" {
+		t.Fatal(job2)
+	}
+	must(t, h.Note(HelperNote{HelperJob: job2, State: stepRunning}))
+	must(t, h.Note(HelperNote{HelperJob: job2, State: stepFailed, Text: "REFUSED: no valid signature for release.env", Output: "expected can-can/groundcrew"}))
+	v = h.viewUpdates()
+	if v.GCRefused != "0.2.1" || !strings.Contains(v.GCRefusedReason, "no valid signature") {
+		t.Fatalf("REFUSED mishandled: %+v", v)
+	}
+}
+
+func TestGCManualBelowSkippedVersionsUnknownLinesAndLocked(t *testing.T) {
+	// Scenario 29: GitHub Releases JSON skipping v0.3.0 (GC_MANUAL_BELOW=0.3.0) to v0.3.1.
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/programs.txt":
+			_, _ = w.Write([]byte("groundcrew-programs 1\n"))
+		case "/releases":
+			fmt.Fprintf(w, `[
+				{"tag_name":"v0.3.1","assets":[{"name":"release.env","browser_download_url":"%s/0.3.1.env"}]},
+				{"tag_name":"v0.3.0","assets":[{"name":"release.env","browser_download_url":"%s/0.3.0.env"}]}
+			]`, srv.URL, srv.URL)
+		case "/0.3.1.env":
+			_, _ = w.Write([]byte("GC_VERSION=0.3.1\nGC_NOTE=Patch.\n"))
+		case "/0.3.0.env":
+			_, _ = w.Write([]byte("GC_VERSION=0.3.0\nGC_MANUAL_BELOW=0.3.0\nGC_DECIDE_NOTE=Back up volumes first.\n"))
+		case "/unknown.env":
+			_, _ = w.Write([]byte("GC_VERSION=0.2.5\nGC_NEW_SETTING=1\n"))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	f := newHelperFix(t)
+	f.a.Version = "0.2.0"
+	f.a.Commands = NewCommands("groundcrew", f.a.Version)
+	h := f.h
+	h.waitTime = 50 * time.Millisecond
+	h.programListURL = srv.URL + "/programs.txt"
+	h.releaseListURL = srv.URL + "/releases"
+	f.there(h)
+
+	must(t, h.CheckUpdates(t.Context()))
+	must(t, h.requestUpdate("gc-automatic", ""))
+	v := h.viewUpdates()
+	if !v.GCNeedsDecision || v.Offers["groundcrew"].ManualBelow != "0.3.0" || v.Offers["groundcrew"].DecideNote != "Back up volumes first." {
+		t.Fatalf("skipped GC_MANUAL_BELOW not detected: %+v", v)
+	}
+	if job, ok := nextJob(t, h); ok {
+		t.Fatalf("auto-update ran across GC_MANUAL_BELOW: %+v", job)
+	}
+
+	// Scenario 30: unknown field in release.env blocks automatic update.
+	h.releaseListURL = srv.URL + "/unknown.env"
+	f.at = f.at.Add(time.Minute)
+	must(t, h.CheckUpdates(t.Context()))
+	v = h.viewUpdates()
+	if !v.GCNeedsDecision || !v.Offers["groundcrew"].Unknown {
+		t.Fatalf("unknown release.env field not detected: %+v", v)
+	}
+	if job, ok := nextJob(t, h); ok {
+		t.Fatalf("auto-update ran with unknown field: %+v", job)
+	}
+
+	// Scenario 34: locked store defers automatic update until unlocked.
+	locked := true
+	h.Locked = func() bool { return locked }
+	h.upgrades.Offers["groundcrew"] = offer{Version: "0.2.6"}
+	h.upgrades.GCSeenVersion = "0.2.6"
+	h.upgrades.GCFirstSeen = f.at
+	if job, ok := nextJob(t, h); ok {
+		t.Fatalf("auto-update ran while locked: %+v", job)
+	}
+	locked = false
+	if job, ok := nextJob(t, h); !ok || job.Action != "auto-update" {
+		t.Fatalf("auto-update did not run after unlock: %+v ok=%v", job, ok)
+	}
+}
