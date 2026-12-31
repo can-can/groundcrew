@@ -80,6 +80,8 @@ jobs:
   gate:
     needs: discover
     if: ${{ needs.discover.outputs.has_prs == 'true' }}
+    permissions:
+      contents: read # the called workflow gets no more than this
     uses: ./.github/workflows/gate.yml
     with:
       mode: merge
