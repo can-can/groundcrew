@@ -14,8 +14,13 @@ with digest-pinned Sigstore `cosign` against the pinned signing identity
 (`can-can/groundcrew`, `.github/workflows/release.yml@refs/heads/main`,
 repository ID `1515771191`) and refuses downgrades. If the signature is invalid,
 nothing starts and **Now** alerts the owner. If network or Sigstore public keys
-cannot be reached, the update stops without claiming the signature is bad and
-tries again later. When Groundcrew **Automatic** is on, an eligible signed
+cannot be reached, the update stops without claiming the signature is bad. The
+broker tries again by itself after 1 minute, then 5 minutes, 15 minutes, 1 hour,
+6 hours and 24 hours. A good read of the release list does not start these
+intervals again; an answer of the signature check, a newer release or a click
+does. If the signature check says that a person must decide, or that the signed
+release is not newer, automatic updates do not try this version again until there
+is a newer release or the owner clicks a button. When Groundcrew **Automatic** is on, an eligible signed
 release installs when no runs are active or at most 24 hours after it was found
 (while still waiting for any run that cannot continue). A release that returned
 to the old version is skipped automatically until a newer release arrives or the

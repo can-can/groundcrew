@@ -1631,13 +1631,16 @@ whether a check runs now (`checking`), errors, independent automatic switches
 (`automatic` for agent programs and `gc_automatic` for Groundcrew, both off by
 default), Groundcrew scheduling and result state (`gc_busy`, `gc_planned_at`,
 `gc_waiting_runs`, `gc_active_runs`, `gc_needs_decision`, `gc_last_change`,
-`gc_by_self`, `gc_last_runs`, `gc_last_note`, `gc_returned*`, `gc_refused*`),
-progress and terminal command. Reading it makes no download. Groundcrew release
+`gc_by_self`, `gc_last_runs`, `gc_last_note`, `gc_returned*`, `gc_refused*`, and
+`gc_held`: the version that automatic updates do not try again, because the
+signature check said that a person must decide, `gc_held_note`, or that it is
+not newer), progress and terminal command. Reading it makes no download. Groundcrew release
 checks read public GitHub Releases directly with the constant `User-Agent`
 `"groundcrew"` (no version, installation, or owner information). A failed
 check keeps the previously found `offers`, records the actual cause (network,
 HTTP 404, or upstream HTTP error) and retries automatically with growing
-intervals (1 min up to 24 h). Stopping the broker during a check writes no error.
+intervals (1 min up to 24 h). A temporary failure of the signature check retries
+in the same way, and its intervals grow until a signature check gives an answer. Stopping the broker during a check writes no error.
 
 A signed-in owner with the page header can send `POST /api/updates/all`,
 `/api/updates/groundcrew`, `/api/updates/programs`,

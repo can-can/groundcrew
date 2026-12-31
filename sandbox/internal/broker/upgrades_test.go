@@ -911,3 +911,235 @@ func TestGCManualBelowSkippedVersionsUnknownLinesAndLocked(t *testing.T) {
 		t.Fatalf("auto-update did not run after unlock: %+v ok=%v", job, ok)
 	}
 }
+
+// autoRelease is a helper with Automatic on for Groundcrew 0.2.0, and a server that offers
+// the releases of a map (path to body; no entry: 503). The clock of the helper is separate:
+// an automatic update starts at most one time in a minute.
+func autoRelease(t *testing.T, files map[string]string) (f *helperFix, srv *httptest.Server, clock *atomic.Int64, mu *sync.Mutex) {
+	t.Helper()
+	mu = &sync.Mutex{}
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/programs.txt" {
+			_, _ = w.Write([]byte("groundcrew-programs 1\n"))
+			return
+		}
+		mu.Lock()
+		body, ok := files[r.URL.Path]
+		mu.Unlock()
+		if !ok {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(strings.ReplaceAll(body, "SERVER", "http://"+r.Host)))
+	}))
+	t.Cleanup(srv.Close)
+	f = newHelperFix(t)
+	f.a.Version = "0.2.0"
+	f.a.Commands = NewCommands("groundcrew", f.a.Version)
+	clock = &atomic.Int64{}
+	clock.Store(f.at.UnixNano())
+	f.h.Now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+	f.h.waitTime = 20 * time.Millisecond
+	f.h.programListURL = srv.URL + "/programs.txt"
+	f.h.releaseListURL = srv.URL + "/releases"
+	f.there(f.h)
+	must(t, f.h.requestUpdate("gc-automatic", ""))
+	return f, srv, clock, mu
+}
+
+const oneRelease = `[{"tag_name":"v0.2.1","assets":[{"name":"release.env","browser_download_url":"SERVER/0.2.1.env"}]}]`
+
+// A temporary failure of the signature check starts again by itself, soon and then less
+// often, although each read of the release list in between succeeds. A signature that is
+// wrong stops at once.
+func TestSignatureCheckRetriesByItself(t *testing.T) {
+	f, _, clock, _ := autoRelease(t, map[string]string{"/releases": oneRelease, "/0.2.1.env": "GC_VERSION=0.2.1\n"})
+	h := f.h
+	h.checkInterval = 24 * time.Hour
+	h.retryDelays = []time.Duration{30 * time.Millisecond, 120 * time.Millisecond, 480 * time.Millisecond}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	loop := make(chan struct{})
+	go func() {
+		defer close(loop)
+		h.RunUpdates(ctx)
+	}()
+	defer func() { cancel(); <-loop }()
+
+	var failed time.Time
+	for try := 0; try <= len(h.retryDelays); try++ {
+		var job HelperJob
+		for ok := false; !ok; {
+			if ctx.Err() != nil {
+				t.Fatalf("the signature check did not start again after %d temporary failures: %+v", try, h.viewUpdates())
+			}
+			job, ok = h.Next(ctx)
+		}
+		if job.Action != "auto-update" {
+			t.Fatalf("try %d: job %+v", try, job)
+		}
+		// A timer is never early. So a delay that started again from the first one shows here.
+		if try > 0 {
+			if gap := time.Since(failed); gap < h.retryDelays[try-1] {
+				t.Fatalf("try %d came after %s, want at least %s", try, gap, h.retryDelays[try-1])
+			}
+		}
+		clock.Add(int64(2 * time.Minute))
+		must(t, h.Note(HelperNote{HelperJob: job, State: stepRunning, Text: "Checking the signature"}))
+		failed = time.Now()
+		if try < len(h.retryDelays) {
+			must(t, h.Note(HelperNote{HelperJob: job, State: stepFailed, Text: "TEMP: temporary check failure: cannot reach Sigstore"}))
+			if v := h.viewUpdates(); v.GCRefused != "" || v.GCReturned != "" {
+				t.Fatalf("a temporary failure is not a refusal: %+v", v)
+			}
+			continue
+		}
+		must(t, h.Note(HelperNote{HelperJob: job, State: stepFailed, Text: "REFUSED: signature refused: another workflow"}))
+	}
+
+	if v := h.viewUpdates(); v.GCRefused != "0.2.1" || v.Error != "" {
+		t.Fatalf("after a wrong signature: %+v", v)
+	}
+	if d := h.nextCheckDelay(); d != 24*time.Hour {
+		t.Fatalf("a wrong signature must not start a quick retry: next check in %s", d)
+	}
+	clock.Add(int64(48 * time.Hour))
+	if job, ok := h.Next(noWait()); ok {
+		t.Fatalf("a wrong signature was tried again: %+v", job)
+	}
+}
+
+// The broker can offer a release that gc-verify does not install by itself. Here the broker
+// cannot read a skipped release that needs a person, or the signed release is not newer.
+// Automatic must not ask again each minute.
+func TestVerifierAnswerStopsAutomaticForThisVersion(t *testing.T) {
+	for _, tt := range []struct {
+		answer string
+		decide bool
+	}{
+		{"DECIDE: requires owner decision: version 0.3.1 requires your decision before updating from 0.2.0: Make a backup first.", true},
+		{"NOUPDATE: version is not newer: 0.2.0 is not newer than 0.2.0", false},
+	} {
+		t.Run(strings.Split(tt.answer, ":")[0], func(t *testing.T) {
+			files := map[string]string{
+				"/releases": `[{"tag_name":"v0.3.1","assets":[{"name":"release.env","browser_download_url":"SERVER/0.3.1.env"}]},
+					{"tag_name":"v0.3.0","assets":[{"name":"release.env","browser_download_url":"SERVER/0.3.0.env"}]}]`,
+				"/0.3.1.env": "GC_VERSION=0.3.1\n", // and 0.3.0.env gives 503
+			}
+			f, _, clock, mu := autoRelease(t, files)
+			h := f.h
+			must(t, h.CheckUpdates(t.Context()))
+			none := func(when string) {
+				t.Helper()
+				clock.Add(int64(2 * time.Minute))
+				if job, ok := h.Next(noWait()); ok {
+					t.Fatalf("%s: started again by itself: %+v", when, job)
+				}
+			}
+			answer := func(when, action string) {
+				t.Helper()
+				if action == "auto-update" { // the job of a click is lost after a minute
+					clock.Add(int64(2 * time.Minute))
+				}
+				job, ok := nextJob(t, h)
+				if !ok || job.Action != action {
+					t.Fatalf("%s: job %+v, want %s", when, job, action)
+				}
+				must(t, h.Note(HelperNote{HelperJob: job, State: stepRunning}))
+				must(t, h.Note(HelperNote{HelperJob: job, State: stepFailed, Text: tt.answer}))
+			}
+
+			answer("the first time", "auto-update")
+			none("two minutes later")
+			clock.Add(int64(48 * time.Hour))
+			_, err := h.runOneCheck(t.Context(), false)
+			must(t, err)
+			none("after a daily check with the same version")
+
+			v := h.viewUpdates()
+			if v.GCNeedsDecision != tt.decide || !v.GCPlannedAt.IsZero() || v.GCRefused != "" || v.GCReturned != "" || v.Error != "" {
+				t.Fatalf("the page: %+v", v)
+			}
+			if tt.decide && !strings.Contains(v.Offers["groundcrew"].DecideNote, "Make a backup first.") {
+				t.Fatalf("the page does not say what to do: %+v", v.Offers["groundcrew"])
+			}
+
+			now := h.Now
+			h = f.again()
+			h.Now, h.waitTime = now, 20*time.Millisecond
+			h.programListURL, h.releaseListURL = f.h.programListURL, f.h.releaseListURL
+			none("after a new start of the broker")
+
+			must(t, h.CheckUpdates(t.Context()))
+			answer("after Check again", "auto-update")
+			none("after Check again and the same answer")
+
+			must(t, h.requestUpdate("groundcrew", ""))
+			answer("after Update Groundcrew", "update")
+			none("after Update Groundcrew and the same answer")
+
+			mu.Lock()
+			files["/releases"] = `[{"tag_name":"v0.3.2","assets":[{"name":"release.env","browser_download_url":"SERVER/0.3.2.env"}]}]`
+			files["/0.3.2.env"] = "GC_VERSION=0.3.2\n"
+			mu.Unlock()
+			_, err = h.runOneCheck(t.Context(), false)
+			must(t, err)
+			answer("with a newer version", "auto-update")
+		})
+	}
+}
+
+// A click and a newer version start the waits after a failed signature check again. A good
+// read of the release list alone does not.
+func TestSignatureCheckWaitStartsAgain(t *testing.T) {
+	files := map[string]string{"/releases": oneRelease, "/0.2.1.env": "GC_VERSION=0.2.1\n"}
+	f, _, clock, mu := autoRelease(t, files)
+	h := f.h
+	read := func(manual bool) {
+		t.Helper()
+		clock.Add(int64(2 * time.Minute))
+		if _, err := h.runOneCheck(t.Context(), manual); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fail := func(want time.Duration) {
+		t.Helper()
+		clock.Add(int64(2 * time.Minute))
+		job, ok := nextJob(t, h)
+		if !ok {
+			t.Fatal("no automatic update")
+		}
+		must(t, h.Note(HelperNote{HelperJob: job, State: stepFailed, Text: "TEMP: no network"}))
+		if got := h.nextCheckDelay(); got != want {
+			t.Fatalf("the next check comes in %s, want %s", got, want)
+		}
+	}
+	read(false)
+	fail(time.Minute)
+	read(false)
+	fail(5 * time.Minute)
+	read(false)
+	if got := h.nextCheckDelay(); got != 24*time.Hour {
+		t.Fatalf("after a good read the next one comes in %s", got)
+	}
+	fail(15 * time.Minute)
+	read(true) // Check again
+	fail(time.Minute)
+	read(false)
+	fail(5 * time.Minute)
+	must(t, h.requestUpdate("gc-automatic", ""))
+	if got := h.nextCheckDelay(); got != time.Minute {
+		t.Fatalf("after a click the next check comes in %s", got)
+	}
+	read(false)
+	fail(time.Minute)
+	read(false)
+	fail(5 * time.Minute)
+	mu.Lock()
+	files["/releases"] = strings.ReplaceAll(oneRelease, "0.2.1", "0.2.2")
+	files["/0.2.2.env"] = "GC_VERSION=0.2.2\n"
+	mu.Unlock()
+	read(false)
+	fail(time.Minute)
+}
