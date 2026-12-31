@@ -454,15 +454,19 @@ jobs:
     environment: release
     permissions: {}
     steps:
+      # The reason can have the name of a changed file. A name is data: it goes into the
+      # step as a variable, and never into the text of the command.
       - name: Owner approved release
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TARGET_SHA: ${{ needs.baseline.outputs.target_sha }}
+          BASELINE_SHA: ${{ needs.baseline.outputs.baseline_sha || 'none' }}
+          CATEGORY: ${{ needs.gate.outputs.category }}
+          REASON: ${{ needs.gate.outputs.reason }}
         run: |
-          {
-            echo "## Release approved"
-            echo "- Version: \`${{ needs.plan.outputs.version }}\`"
-            echo "- Target commit: \`${{ needs.baseline.outputs.target_sha }}\`"
-            echo "- Verified baseline: \`${{ needs.baseline.outputs.baseline_sha || 'none' }}\`"
-            echo "- Gate: ${{ needs.gate.outputs.category }} — ${{ needs.gate.outputs.reason }}"
-          } >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "## Release approved" "- Version: $VERSION" \
+            "- Target commit: $TARGET_SHA" "- Verified baseline: $BASELINE_SHA" \
+            "- Gate: $CATEGORY: $REASON" >> "$GITHUB_STEP_SUMMARY"
 
   suites:
     needs: [baseline, plan, approve]
