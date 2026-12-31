@@ -327,6 +327,8 @@ jobs:
 
   gate:
     needs: baseline
+    permissions:
+      contents: read # the called workflow gets no more than this
     uses: ./.github/workflows/gate.yml
     with:
       mode: release
@@ -534,11 +536,11 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       GC_PLATFORMS: linux/${{ matrix.arch }}
-      GC_DIGESTS_DIR: ${{ runner.temp }}/digests
     permissions:
       contents: read
       packages: write
     steps:
+      - run: echo "GC_DIGESTS_DIR=$RUNNER_TEMP/digests" >> "$GITHUB_ENV" # "runner" does not exist in the env of a job
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.baseline.outputs.target_sha }}
@@ -580,8 +582,8 @@ jobs:
       GC_FIXED: ${{ needs.plan.outputs.fixed }}
       GC_MANUAL_BELOW: ${{ needs.plan.outputs.manual_below }}
       GC_DECIDE_NOTE: ${{ needs.plan.outputs.decide_note }}
-      GC_DIGESTS_DIR: ${{ runner.temp }}/digests
     steps:
+      - run: echo "GC_DIGESTS_DIR=$RUNNER_TEMP/digests" >> "$GITHUB_ENV" # "runner" does not exist in the env of a job
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.baseline.outputs.target_sha }}
