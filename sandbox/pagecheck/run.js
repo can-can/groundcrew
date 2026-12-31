@@ -2165,6 +2165,22 @@ async function sample() {
     expect(!(await cutBoxes(p)).length, name + ": cut boxes " + (await cutBoxes(p)).join(", "));
     await full(p, "page-" + name);
   });
+  // The signature check said that 0.2.1 is not newer: Automatic does not promise to install it.
+  await check("gc9-held-1200", "#settings/health", { width: 1200, prep: x => {
+    x.version = "0.2.0";
+    x.check = checkResult(ago(1), true);
+    x.upgrades = {
+      can: true, automatic: true, gc_automatic: true, checked: ago(0.08), gc_held: "0.2.1",
+      programs: { claude: { version: "2.1.358", state: "Works" }, codex: { version: "0.180.0", state: "Works" }, agy: { version: "1.6.4", state: "Works" }, grok: { version: "1.0.122", state: "Works" } },
+      offers: { groundcrew: { version: "0.2.1", note: "Updates Go." } },
+    };
+  }}, async (p, name) => {
+    await p.waitForSelector("text=Installs only when you ask.");
+    expect(!(await p.locator("text=Installs by itself").count()) && !(await p.locator("text=Planned").count()), name + ": no promise to install by itself");
+    expect(await p.locator("text=Update Groundcrew").count() === 1, name + ": the owner can start it");
+    expect(!(await cutBoxes(p)).length, name + ": cut boxes " + (await cutBoxes(p)).join(", "));
+    await full(p, "page-" + name);
+  });
   await check("gc9-now-decide-1200", "#now", { width: 1200, prep: x => {
     x.version = "0.2.1";
     x.upgrades = {

@@ -14,6 +14,8 @@ export function Updates({ data: u, check }: { data: Upgrades; check?: Settings["
   const offers = u.offers ?? {};
   const gc = offers.groundcrew;
   const gcAuto = !!u.gc_automatic;
+  // Automatic does not try a version again after the signature check said no.
+  const planned = gcAuto && !u.error && !(gc && u.gc_held === gc.version);
   const ready = Object.entries(offers).filter(
     ([p, v]) => p !== "groundcrew" && !v.wait && v.version !== u.programs[p]?.returned,
   ).length;
@@ -56,7 +58,7 @@ export function Updates({ data: u, check }: { data: Upgrades; check?: Settings["
             ? ["wait", "Needs you"]
             : gc?.fixed
               ? ["wait", "Security"]
-              : gc && gcAuto && !u.error
+              : gc && planned
                 ? ["wait", "Planned"]
                 : gc
                   ? ["wait", "Available"]
@@ -124,7 +126,7 @@ export function Updates({ data: u, check }: { data: Upgrades; check?: Settings["
       return (
         <>
           {gc.note && <div>{gc.note}</div>}
-          {gcAuto && !u.error ? (
+          {planned ? (
             <div>
               <b>
                 {u.gc_waiting_runs
@@ -137,7 +139,7 @@ export function Updates({ data: u, check }: { data: Upgrades; check?: Settings["
           ) : (
             <div>Installs only when you ask.</div>
           )}
-          {button("groundcrew", gcAuto && !u.error ? "Update now" : "Update Groundcrew", true)}
+          {button("groundcrew", planned ? "Update now" : "Update Groundcrew", true)}
         </>
       );
     }

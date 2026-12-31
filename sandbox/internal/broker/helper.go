@@ -108,7 +108,9 @@ type Helper struct {
 	checkWake       chan struct{}
 	lastCheck       time.Time
 	lastManualCheck time.Time
-	checkFails      int
+	checkFails      int  // the failed reads of the lists, one after the other
+	verifyFails     int  // the temporary failures of the signature check, one after the other
+	verifyRetry     bool // the last signature check failed, and no list was read after it
 }
 
 // helperState is the state file. State is asked (no helper told about the job), running or

@@ -175,6 +175,7 @@ export interface Upgrades {
   gc_refused?: string;
   gc_refused_reason?: string;
   gc_refused_log?: string;
+  gc_held?: string;
   gc_needs_decision?: boolean;
   gc_planned_at?: string;
   gc_waiting_runs?: number;

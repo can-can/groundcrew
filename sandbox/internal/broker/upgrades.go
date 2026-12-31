@@ -86,6 +86,10 @@ type upgradeState struct {
 	GCRefused        string                   `json:"gc_refused,omitempty"`
 	GCRefusedReason  string                   `json:"gc_refused_reason,omitempty"`
 	GCRefusedLog     string                   `json:"gc_refused_log,omitempty"`
+	// GCHeld is the version for which gc-verify said that Automatic must not install it.
+	// GCHeldNote tells what a person must decide ("": the signed release is not newer).
+	GCHeld     string `json:"gc_held,omitempty"`
+	GCHeldNote string `json:"gc_held_note,omitempty"`
 }
 type upgradeView struct {
 	upgradeState
@@ -423,6 +427,9 @@ func formatUpdateError(catErr error, parseErr string, relErr error) string {
 func (h *Helper) nextCheckDelay() time.Duration {
 	h.mu.Lock()
 	fails := h.checkFails
+	if h.verifyRetry {
+		fails = max(fails, h.verifyFails, 1)
+	}
 	interval := orTime(h.checkInterval, defaultCheckInterval)
 	delays := h.retryDelays
 	h.mu.Unlock()
@@ -433,6 +440,36 @@ func (h *Helper) nextCheckDelay() time.Duration {
 		delays = defaultRetryDelays
 	}
 	return delays[min(fails-1, len(delays)-1)]
+}
+
+// wakeChecks lets RunUpdates calculate its wait again. h.mu is held.
+func (h *Helper) wakeChecks() {
+	if h.checkWake == nil {
+		return
+	}
+	select {
+	case h.checkWake <- struct{}{}:
+	default:
+	}
+}
+
+// verifyEnded is for an answer of the signature check that is not a temporary failure.
+// h.mu is held.
+func (h *Helper) verifyEnded() {
+	if h.verifyRetry && h.checkFails == 0 {
+		h.upgrades.Error = ""
+	}
+	h.verifyFails, h.verifyRetry = 0, false
+}
+
+// tryAgain lets Automatic start again with the present version, and with the shortest wait
+// after a failure: a person asked for it, or there is a newer version. h.mu is held.
+func (h *Helper) tryAgain() {
+	h.verifyFails = 0
+	h.upgrades.GCHeld, h.upgrades.GCHeldNote = "", ""
+	if h.verifyRetry {
+		h.wakeChecks()
+	}
 }
 
 // CheckUpdates runs one immediate check for available updates (POST /api/updates/check).
@@ -561,6 +598,7 @@ func (h *Helper) runOneCheck(ctx context.Context, manual bool) (bool, error) {
 				if u.GCSeenVersion != gc.Version {
 					u.GCSeenVersion = gc.Version
 					u.GCFirstSeen = now.UTC()
+					h.tryAgain()
 					if higherPin(gc.Version, u.GCRefused) {
 						u.GCRefused, u.GCRefusedReason, u.GCRefusedLog = "", "", ""
 					}
@@ -576,20 +614,19 @@ func (h *Helper) runOneCheck(ctx context.Context, manual bool) (bool, error) {
 		if msg == "" {
 			u.Checked = now.UTC()
 			h.checkFails = 0
+			// The signature check can start again now. verifyFails stays: only the
+			// signature check itself tells that its fault is gone.
+			h.verifyRetry = false
 		} else {
 			h.checkFails++
 		}
 		h.lastCheck = now
 		if manual {
 			h.lastManualCheck = now
+			h.tryAgain()
+			h.wakeChecks()
 		}
 		h.saveUpdates()
-		if manual && h.checkWake != nil {
-			select {
-			case h.checkWake <- struct{}{}:
-			default:
-			}
-		}
 	}
 
 	if manual {
@@ -700,7 +737,7 @@ func (h *Helper) gcAutoEligible(o offer) bool {
 		return false
 	}
 	u := &h.upgrades
-	if o.Version == u.GCReturned || o.Version == u.GCRefused {
+	if o.Version == u.GCReturned || o.Version == u.GCRefused || o.Version == u.GCHeld {
 		return false
 	}
 	return true
@@ -737,6 +774,11 @@ func (h *Helper) viewUpdates() *upgradeView {
 	v.GCActiveRuns = runs.Active
 	if gcOffer, ok := v.Offers["groundcrew"]; ok {
 		v.GCNeedsDecision = h.gcNeedsDecision(gcOffer)
+		if v.GCHeld == gcOffer.Version && v.GCHeldNote != "" {
+			v.GCNeedsDecision = true
+			gcOffer.DecideNote = cmp.Or(gcOffer.DecideNote, v.GCHeldNote)
+			v.Offers["groundcrew"] = gcOffer
+		}
 		if v.GCAutomatic && h.gcAutoEligible(gcOffer) && v.Error == "" {
 			if runs.Ending > 0 {
 				v.GCWaitingRuns = runs.Ending
@@ -811,6 +853,7 @@ func (h *Helper) requestUpdate(action, p string) error {
 				u.GCSeenVersion = gcOffer.Version
 				u.GCFirstSeen = h.now().UTC()
 			}
+			h.tryAgain()
 			close(h.news)
 			h.news = make(chan struct{})
 		}
@@ -846,6 +889,7 @@ func (h *Helper) requestUpdate(action, p string) error {
 	}
 	u.AfterRelease = origAction == "all" && action == "update" && n > 0
 	if action == "update" {
+		h.tryAgain()
 		u.GCBySelf = false
 	} else {
 		u.BySelf = false
@@ -909,6 +953,18 @@ func (h *Helper) gcFailed(n HelperNote) error {
 	text := safetext.Line(safetext.Addresses(safetext.Secrets(n.Text)), hostTextMax)
 	out := helperLines(n.Output)
 
+	if reason, ok := strings.CutPrefix(text, "TEMP:"); ok {
+		// RunUpdates waits for the next daily check, so it must calculate its wait again.
+		h.verifyFails++
+		h.verifyRetry = true
+		h.wakeChecks()
+		u.Error = cmp.Or(strings.TrimSpace(reason), "Cannot verify the release signature right now.")
+		u.AfterRelease = false
+		h.saveUpdates()
+		return h.set(HelperNote{})
+	}
+	h.verifyEnded()
+
 	switch {
 	case strings.HasPrefix(text, "REFUSED:"):
 		reason := strings.TrimSpace(strings.TrimPrefix(text, "REFUSED:"))
@@ -919,12 +975,14 @@ func (h *Helper) gcFailed(n HelperNote) error {
 		h.saveUpdates()
 		return h.set(HelperNote{})
 	case strings.HasPrefix(text, "DECIDE:"), strings.HasPrefix(text, "NOUPDATE:"):
-		u.AfterRelease = false
-		h.saveUpdates()
-		return h.set(HelperNote{})
-	case strings.HasPrefix(text, "TEMP:"):
-		reason := strings.TrimSpace(strings.TrimPrefix(text, "TEMP:"))
-		u.Error = cmp.Or(reason, "Cannot verify the release signature right now.")
+		// The broker saw this version as one for Automatic. Without a record it would
+		// ask gc-verify again each minute.
+		u.GCHeld, u.GCHeldNote = offered, ""
+		if reason, ok := strings.CutPrefix(text, "DECIDE:"); ok {
+			reason = strings.TrimPrefix(strings.TrimSpace(reason), relverify.ErrNeedsHuman.Error()+": ")
+			reason = cmp.Or(reason, "this release needs your decision.")
+			u.GCHeldNote = strings.ToUpper(reason[:1]) + reason[1:]
+		}
 		u.AfterRelease = false
 		h.saveUpdates()
 		return h.set(HelperNote{})
@@ -997,6 +1055,8 @@ func (h *Helper) completed(n HelperNote) error {
 		u.LastChange = h.now().UTC()
 	}
 	if n.Action == "update" || n.Action == "auto-update" {
+		h.verifyEnded()
+		h.tryAgain()
 		u.GCLastChange = h.now().UTC()
 		u.GCBySelf = n.Action == "auto-update"
 		u.GCLastNote = u.Offers["groundcrew"].Note
