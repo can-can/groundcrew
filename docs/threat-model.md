@@ -640,16 +640,22 @@ Code: `opensandbox.go` (`Client.do`), `compose.yml`.
   folder and nothing else of the computer.
   - It takes only fixed actions from the broker: `add` or `remove` with the
     name of a folder in `adapters/`, `network` with `open` or `close`, and for
-    a release `programs` or `update` without arguments and `retry`, `return` or
-    `works` with one name from the program table. No version, command, path,
-    image or download address comes from the broker.
+    a release `programs`, `update` or `auto-update` without arguments and
+    `retry`, `return` or `works` with one name from the program table. No
+    version, command, path, image or download address comes from the broker.
   - Nobody can send it a request. It asks the broker with `docker exec` over
     the local channel. A signed-in owner (B1) can request adapter changes,
-    network switches, a release, or a retry. Automatic program updates are off
-    until the owner enables them. The broker can request a one-step return
-    after a failed task or discard the previous copy on success; a compromised
-    broker can do either while that copy exists (and can already control
-    OpenSandbox). No sandbox or agent API exposes a helper action.
+    network switches, a release, or a retry. Automatic program updates and
+    automatic Groundcrew updates have separate switches and both start off. For
+    both `update` and `auto-update`, the setup container verifies the Sigstore
+    signature of `release.env` against the pinned Groundcrew signing identity
+    before pulling any image; for `auto-update`, it also enforces the bad-version
+    skip list (`.groundcrew/release-skip`), `GC_MANUAL_BELOW` across skipped
+    releases, and unrecognized `release.env` lines itself. The broker can request
+    a one-step return after a failed task or discard the previous copy on
+    success; a compromised broker can do either while that copy exists (and can
+    already control OpenSandbox). No sandbox or agent API exposes a helper
+    action.
   - A remove stops with a message while a run of that platform is active. The
     settings of the platform stay.
   - The files that it runs are those of the installation folder. A person who
@@ -793,11 +799,20 @@ Code: `install/install.sh`, `install/start.sh`, `scripts/lib-release.sh`,
 `scripts/lib-host.sh`, `scripts/release.sh`. An install from the repository does not
 have this boundary: it builds its images from the files that the person has.
 
-- **What a person trusts.** `install.sh` comes over HTTPS from `ez2.dev`, and the shell
-  of the person runs it with the rights of that user. Until client-side signature
-  verification is enabled in the installer, a person who controls that website, or
-  the registry account that has our images, controls each computer that installs or
-  updates after that.
+- **What a person trusts.** The first install downloads `install.sh` and the
+  bootstrap `release.env` over HTTPS from `ez2.dev` (or pulls `:latest` for one
+  container), so the very first installation trusts the website or registry once.
+  After a verifying release is installed, every subsequent update (`groundcrew
+  update`, portal manual updates, and automatic updates) checks public GitHub
+  Releases directly and verifies `release.env` and `release.env.bundle` with
+  digest-pinned Sigstore `cosign` v3.1.7 (`gc-verify` inside `setup.Dockerfile`)
+  against the pinned identity (`can-can/groundcrew`,
+  `.github/workflows/release.yml@refs/heads/main`, issuer
+  `https://token.actions.githubusercontent.com`) and Fulcio certificate
+  repository ID OID `1.3.6.1.4.1.57264.1.15` (`1515771191`). OID `1.23`
+  (Deployment Environment) is not checked because GitHub leaves it empty on the
+  signing job. Downgrades are rejected, and temporary network or Sigstore TUF
+  errors fail closed without installing.
 - **Release signing and pipeline boundaries.** The workflow
   `.github/workflows/release.yml` builds and tests releases on GitHub-hosted Linux
   runners from `refs/heads/main`. Its baseline commit comes from the highest
@@ -1024,10 +1039,11 @@ Each item was checked in the code.
 - **Not tested on each Docker engine.** `scripts/tested-engines.txt` has those that were
   tested. Docker Desktop is not one of them. The bind address of the relay and of the
   sandbox ports depends on the engine.
-- **Client-side signature verification is not enabled yet** (B8). The release
-  workflow signs `release.env` with Sigstore `cosign`, but `install.sh` and
-  `groundcrew update` do not verify `release.env.bundle` yet; verification follows
-  once the first Groundcrew signature is verified.
+- **First install trusts the website; `move-to-release` waits for GC-8** (B8).
+  Updates on any verifying installation check Sigstore `cosign` signatures, but
+  a brand-new `curl ... | sh` install still trusts `ez2.dev` once. Moving a
+  source-tree installation to releases (`groundcrew move-to-release`) and
+  pausing automatic updates while a GC-8 secret store is locked wait for GC-8.
 - **The terms of each provider are yours to read.** Groundcrew runs the official
   programs with your own sign-in. It does not know the terms of your subscription.
 - **Some names of Multica are in the code** (see the table "Names" in

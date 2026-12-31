@@ -140,11 +140,24 @@ interface AudioUse {
 /** GET api/state */
 export interface Upgrades {
   programs: Record<string, { version: string; state?: string; check?: string; returned?: string }>;
-  offers: Record<string, { version: string; note?: string; fixed?: string; wait?: string }> | null;
+  offers: Record<
+    string,
+    {
+      version: string;
+      note?: string;
+      fixed?: string;
+      wait?: string;
+      manual_below?: string;
+      decide_note?: string;
+      unknown?: boolean;
+    }
+  > | null;
   can: boolean;
   command: string;
   automatic: boolean;
+  gc_automatic?: boolean;
   busy?: string;
+  gc_busy?: string;
   checking?: boolean;
   checked?: string;
   error?: string;
@@ -152,6 +165,20 @@ export interface Upgrades {
   log?: string;
   last_change?: string;
   by_self?: boolean;
+  gc_last_change?: string;
+  gc_by_self?: boolean;
+  gc_last_runs?: number;
+  gc_last_note?: string;
+  gc_returned?: string;
+  gc_returned_reason?: string;
+  gc_returned_log?: string;
+  gc_refused?: string;
+  gc_refused_reason?: string;
+  gc_refused_log?: string;
+  gc_needs_decision?: boolean;
+  gc_planned_at?: string;
+  gc_waiting_runs?: number;
+  gc_active_runs?: number;
 }
 export interface BrokerState {
   upgrades?: Upgrades;

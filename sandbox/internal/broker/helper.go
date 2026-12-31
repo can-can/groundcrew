@@ -86,6 +86,7 @@ type Helper struct {
 
 	upgrades       upgradeState
 	trials         map[string]*trialCount
+	Locked         func() bool     // nil: unlocked; true defers automatic updates (GC-8)
 	waitTime       time.Duration   // 0: helperWait; for tests
 	programListURL string          // "": programList; for tests
 	releaseListURL string          // "": releaseList; for tests
@@ -455,6 +456,10 @@ func (h *Helper) Note(n HelperNote) error {
 			return h.completed(n)
 		}
 		return h.set(HelperNote{})
+	case stepFailed:
+		if n.Action == "update" || n.Action == "auto-update" {
+			return h.gcFailed(n)
+		}
 	case helperWaiting:
 		n.State = helperAsked
 	}
@@ -547,7 +552,7 @@ func (h *Helper) routes(mux *http.ServeMux, auth func(http.HandlerFunc) http.Han
 		if in.Action == "probe" || in.Action == "startup" {
 			h.mu.Lock()
 			h.load()
-			allowed := h.active() && h.job.State == stepRunning && (h.job.Action == "programs" || h.job.Action == "retry" || in.Action == "startup" && (h.job.Action == "return" || h.job.Action == "update"))
+			allowed := h.active() && h.job.State == stepRunning && (h.job.Action == "programs" || h.job.Action == "retry" || in.Action == "startup" && (h.job.Action == "return" || h.job.Action == "update" || h.job.Action == "auto-update"))
 			h.mu.Unlock()
 			if !allowed {
 				adminFail(w, http.StatusConflict, "No update runs.")

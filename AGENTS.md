@@ -149,9 +149,13 @@ that a test can catch belongs in a test, not here.
 
 - Pin the signing identity (`can-can/groundcrew`, `.github/workflows/release.yml`,
   `refs/heads/main`, repo ID `1515771191`) in every installation and workflow;
-  never read it from `release.env`, the website, or tags.
+  never read it from `release.env`, the website, or tags. OID `1.23` is empty
+  on GitHub release certs; verify OID `1.15` (`1515771191`) instead.
 - Workflows with write or signing permissions must never use workflow caches or
   run repository scripts; pass immutable digests instead of mutable tags.
+- `api.github.com` rejects an empty `User-Agent` with HTTP 403 while `httptest`
+  accepts it; send the fixed constant `"groundcrew"` (no version or install ID)
+  on public release checks.
 
 ## At the end of a task
 

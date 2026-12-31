@@ -1,10 +1,27 @@
 # Updates
 
-On **Settings → Versions and health** the owner can update the four agent
-programs without waiting for a Groundcrew release. **Update all** installs the
-new release first when there is one. It checks that the active runs continued.
-If the previous release comes back, select the programs alone to try them on
-that release. A run that cannot continue delays the update.
+On **Settings → Versions and health** the owner can update Groundcrew itself and
+the four agent programs independently. Both have their own **Automatic** switch,
+and both start off. Turning on **Automatic** for agent programs does not turn on
+automatic Groundcrew updates. **Update all** installs a newer Groundcrew release
+first when there is one, then updates the agent programs. Active runs continue
+during an update; any run that cannot continue delays the update.
+
+Groundcrew checks public GitHub Releases directly with no tracking headers.
+Before downloading or starting a new Groundcrew release (whether manual or
+automatic), the setup container verifies `release.env` and `release.env.bundle`
+with digest-pinned Sigstore `cosign` against the pinned signing identity
+(`can-can/groundcrew`, `.github/workflows/release.yml@refs/heads/main`,
+repository ID `1515771191`) and refuses downgrades. If the signature is invalid,
+nothing starts and **Now** alerts the owner. If network or Sigstore public keys
+cannot be reached, the update stops without claiming the signature is bad and
+tries again later. When Groundcrew **Automatic** is on, an eligible signed
+release installs when no runs are active or at most 24 hours after it was found
+(while still waiting for any run that cannot continue). A release that returned
+to the old version is skipped automatically until a newer release arrives or the
+owner clicks **Try again**. Releases that declare `GC_MANUAL_BELOW` for the
+current version (including across skipped releases) or contain unrecognized
+`release.env` lines never install automatically and wait for the owner.
 
 The setup container downloads the list again. The numbers on the result are
 the ones installed, even if the list changed after the click. The broker checks
@@ -59,7 +76,11 @@ a return, then records the bad version in `programs-skip`.
 
 CI (`.github/workflows/ci.yml`) runs all eight suites on GitHub-hosted Linux
 runners for the public repository (`lint`, `scripts`, `broker`, `others`,
-`portal`, `pages`, `race`, `mesh`).
+`portal`, `pages`, `race`, `mesh`). The `lint` suite also runs
+`sandbox/cmd/workflow-lint` over `.github/workflows/` to catch dynamic
+`${{ ... }}` interpolation in `run:`, disallowed contexts such as `runner.temp`
+in job or workflow `env:`, caller jobs missing permissions required by local
+reusable workflows, and stale `cosign` v2 `trusted_root.json` paths.
 
 Renovate (`.github/workflows/renovate.yml`) runs daily using a digest-pinned
 `renovate/renovate` image with `RENOVATE_ALLOW_SCRIPTS=false` and the built-in
@@ -107,9 +128,11 @@ runs no repository scripts, signs `release.env` with digest-pinned Sigstore
 `cosign`, verifies the commit SHA and repository ID, publishes `release.env`,
 `release.env.bundle`, `install.sh` and `agent.md` to GitHub Releases, and
 moves `:latest` afterwards by the digest inside the signed `release.env`.
-Client-side signature verification during install/update and automatic
-Groundcrew updates in the portal follow once Groundcrew's first signature is
-verified.
+Installations running a verifying release check GitHub Releases and verify
+`release.env.bundle` with `cosign` v3.1.7 (`gc-verify` inside `setup.Dockerfile`)
+using `~/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json`.
+Moving source-tree installations with `groundcrew move-to-release` and pausing
+automatic updates while the GC-8 secret store is locked follow once GC-8 lands.
 
 Review source commits, patches and corresponding checksums when a version
 changes manually. Never remove a checksum to get a build to pass. For a manual

@@ -76,7 +76,7 @@ with_helper "add acme"
 onboard helper
 eq "$(jq -r 'select(.state == "running") | .text' "$FAKE_DOCKER/notes" | uniq | head -n 2 | paste -s -d , -)" "Getting the adapter,Starting the adapter" "the steps"
 
-for job in "add nobody" "add acme;id" "add ../acme" "add acme other" "add" "update acme" "programs 2.1.300" "return claude other" "retry unknown" "works ../agy" "sh acme" 'add $(id)' "add -h" "platform add acme" 'add acme\nid' 'add acme\n../acme'; do
+for job in "add nobody" "add acme;id" "add ../acme" "add acme other" "add" "update acme" "auto-update 0.2.1" "programs 2.1.300" "return claude other" "retry unknown" "works ../agy" "sh acme" 'add $(id)' "add -h" "platform add acme" 'add acme\nid' 'add acme\n../acme'; do
   new_case "no such job: $job"
   with_helper "$job"
   onboard helper

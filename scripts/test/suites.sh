@@ -100,7 +100,7 @@ pages() {
 # shellcheck disable=SC2016 # sh in the container opens the variables.
 run() {
   case "$1" in
-    lint) in_go sh -c 'l=$(gofmt -l .); [ -z "$l" ] || { echo "gofmt: these files need a format: $l"; exit 1; }; go vet ./... && go run "$1" ./... && go run "$2" ./...' lint "$staticcheck" "$govulncheck" ;;
+    lint) in_go sh -c 'l=$(gofmt -l .); [ -z "$l" ] || { echo "gofmt: these files need a format: $l"; exit 1; }; go vet ./... && go run ./cmd/workflow-lint ../.github/workflows && go run "$1" ./... && go run "$2" ./...' lint "$staticcheck" "$govulncheck" ;;
     scripts) scripts ;;
     broker) in_go sh ../scripts/test/shard.sh ./internal/broker ;;
     others) in_go sh -c 'go test $(go list ./... | grep -v "internal/broker$")' ;;

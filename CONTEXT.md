@@ -34,7 +34,7 @@ your answers. One thing has one name.
 | **adapter** | The program that connects one task platform to the broker | plugin, bridge |
 | **setup helper** | The container that adds or removes an adapter, opens or closes the portal in the home network, and starts fixed update jobs for the broker. It can do only this | installer, updater |
 | **`gc-task`** | The program in a sandbox with which an agent reads and changes its task, on each task platform | CLI, platform tool |
-| **release** | A version of Groundcrew that a person installs without the repository: a version number and a setup image | build, package |
+| **release** | A signed version of Groundcrew that a person installs without the repository: a version number, a setup image and its Sigstore signature | build, package |
 | **setup image** | The image with all files of a release. It installs and updates Groundcrew, and it can have all of Groundcrew in one container | installer, all-in-one image |
 | **Multica daemon** | The program that takes issues from Multica and starts runs in Groundcrew | Multica agent |
 

@@ -53,8 +53,18 @@ while [ ! -f "$FAKE_DOCKER/engine_ends" ]; do /bin/sleep 0.1; done
 echo "fatal: the engine fell"
 END
 printf '#!/bin/sh\necho "sleep $*" >> "$FAKE_DOCKER/log"\n[ "$1" = infinity ] || exec /bin/sleep 0.1\n' > "$tmp/bin/sleep"
+cat > "$tmp/bin/gc-verify" <<'END'
+#!/bin/sh
+echo "gc-verify $*" >> "$FAKE_DOCKER/log"
+if [ -f "$FAKE_DOCKER/verify_exit" ]; then
+  cat "$FAKE_DOCKER/verify_err" >&2 2>/dev/null || true
+  exit "$(cat "$FAKE_DOCKER/verify_exit")"
+fi
+cat "$FAKE_DOCKER/release"
+END
 chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH"
+export GC_VERIFY_BIN="$tmp/bin/gc-verify"
 
 fails=0 cases=0 case_name=""
 fail() { fails=$((fails + 1)); echo "FAIL $case_name: $1"; }
@@ -202,6 +212,11 @@ echo 1 > "$FAKE_DOCKER/onboard_exit"
 start update
 eq "$code" 1 "exit code"
 eq "$(cd "$folder" && find . -type f ! -path './.groundcrew/*' -exec cksum {} + | sort)" "$before" "the files"
+eq "$(cat "$folder/.groundcrew/release-skip")" "0.2.0" "failed version recorded in release-skip"
+rm "$FAKE_DOCKER/onboard_exit"
+start update
+eq "$code" 0 "exit code after retry succeeds"
+[ ! -e "$folder/.groundcrew/release-skip" ] || fail "release-skip should clear after successful update"
 
 new_case "update: stopped for the runs: the old files come back, with the same exit code"
 start files
@@ -210,6 +225,7 @@ echo 3 > "$FAKE_DOCKER/onboard_exit"
 start update
 eq "$code" 3 "exit code"
 eq "$(version)" 0.1.0 "the version"
+[ ! -e "$folder/.groundcrew/release-skip" ] || fail "exit 3 for active runs must not add version to release-skip"
 
 new_case "update: the computer stopped in the last one"
 start files
@@ -244,23 +260,23 @@ start files
 start "do" platform list
 eq "$(grep '^onboard' "$FAKE_DOCKER/log")" "onboard 0.1.0: platform list in $folder" "the call"
 
-new_case "newest: the address of the newest version"
-printf 'GC_VERSION=0.3.0\nGC_SETUP_IMAGE=registry.example/gc/groundcrew@sha256:%064d\n' 7 > "$FAKE_DOCKER/release"
-start newest
+new_case "newest: delegates to gc-verify with current version and preserves exit codes"
+printf 'GC_VERSION=0.3.0\nGC_SETUP_IMAGE=ghcr.io/can-can/groundcrew@sha256:%064d\n' 7 > "$FAKE_DOCKER/release"
+start newest --auto --skip-file /tmp/skip
 eq "$code" 0 "exit code"
 eq "$(cat "$tmp/out")" "$(cat "$FAKE_DOCKER/release")" "the output"
-grep -q 'https://ez2.dev/groundcrew/release.env' "$FAKE_DOCKER/log" || fail "a different address"
+grep -q '^gc-verify --current 0.1.0 --auto --skip-file /tmp/skip$' "$FAKE_DOCKER/log" || fail "unexpected gc-verify args: $(cat "$FAKE_DOCKER/log")"
 
-new_case "newest: no connection, or a page that is not a release"
-touch "$FAKE_DOCKER/no_net"
-start newest
-eq "$code" 1 "exit code"
-has "The newest version is not known: Could not resolve host: ez2.dev"
-rm "$FAKE_DOCKER/no_net"
-printf '<html>\nGC_VERSION=$(id)\nGC_SETUP_IMAGE=x@sha256:1; id\n' > "$FAKE_DOCKER/release"
-start newest
-eq "$code" 1 "exit code of a wrong page"
-eq "$(cat "$tmp/out")" "" "the output"
+new_case "newest: signature refusal, downgrade, decision needed, and temp errors preserve exit codes"
+for pair in "10:signature refused" "11:version is not newer" "12:requires owner decision" "13:temporary check failure"; do
+  want="${pair%%:*}"
+  msg="${pair#*:}"
+  echo "$want" > "$FAKE_DOCKER/verify_exit"
+  echo "groundcrew: $msg" > "$FAKE_DOCKER/verify_err"
+  start newest
+  eq "$code" "$want" "exit code for $msg"
+  has "$msg"
+done
 
 # ---- The one container: gc-setup with no arguments ----
 

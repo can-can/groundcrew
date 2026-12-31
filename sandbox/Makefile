@@ -1,5 +1,5 @@
 IMAGE := golang:1.26.12
-RUN := docker run --init --rm -v "$(CURDIR)":/src -v "$(CURDIR)/../macos":/macos:ro -v "$(CURDIR)/../linux":/linux:ro -v "$(CURDIR)/../adapters":/adapters:ro -w /src -v gc-gomod:/go/pkg/mod -v gc-gocache:/root/.cache/go-build $(IMAGE)
+RUN := docker run --init --rm -v "$(CURDIR)":/src -v "$(CURDIR)/../macos":/macos:ro -v "$(CURDIR)/../linux":/linux:ro -v "$(CURDIR)/../adapters":/adapters:ro -v "$(CURDIR)/../.github/workflows":/.github/workflows:ro -w /src -v gc-gomod:/go/pkg/mod -v gc-gocache:/root/.cache/go-build $(IMAGE)
 
 .PHONY: test build check portal portal-check page-check host-agent mesh-check
 
@@ -28,7 +28,7 @@ STATICCHECK := honnef.co/go/tools/cmd/staticcheck@v0.8.2
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
 check:
 	$(RUN) sh -c 'test -z "$$(gofmt -l .)" || { echo "gofmt: these files need a format:"; gofmt -l .; exit 1; }; \
-		go vet ./... && go run $(STATICCHECK) ./... && go run $(GOVULNCHECK) ./... && go test -race ./...'
+		go vet ./... && go run ./cmd/workflow-lint ../.github/workflows && go run $(STATICCHECK) ./... && go run $(GOVULNCHECK) ./... && go test -race ./...'
 
 # The portal (the folder portal/ of the repository). Its build result goes to
 # internal/broker/page/dist (not in git), and "go build" puts it into the broker.

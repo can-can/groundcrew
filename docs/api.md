@@ -1624,30 +1624,44 @@ last lines of a job that failed), and `done` and `total` (the bytes of a downloa
 
 `GET /api/state` includes `upgrades` when a setup helper is configured.
 `programs` maps names to the installed version, first-task state, check and returned
-version. `offers` maps names and `groundcrew` to a version, note, wait date or
-security fix. The response also includes the last successful check (`checked`),
-whether a check runs now (`checking`), errors, automatic setting, progress and
-terminal command. Reading it makes no download. A failed check keeps the
-previously found `offers`, records the actual cause (network, HTTP 404, or
-upstream HTTP error) and retries automatically with growing intervals (1 min up
-to 24 h). Stopping the broker during a check writes no error.
+version. `offers` maps names and `groundcrew` to a version, note, wait date,
+security fix, or Groundcrew decision flags (`manual_below`, `decide_note`,
+`unknown`). The response also includes the last successful check (`checked`),
+whether a check runs now (`checking`), errors, independent automatic switches
+(`automatic` for agent programs and `gc_automatic` for Groundcrew, both off by
+default), Groundcrew scheduling and result state (`gc_busy`, `gc_planned_at`,
+`gc_waiting_runs`, `gc_active_runs`, `gc_needs_decision`, `gc_last_change`,
+`gc_by_self`, `gc_last_runs`, `gc_last_note`, `gc_returned*`, `gc_refused*`),
+progress and terminal command. Reading it makes no download. Groundcrew release
+checks read public GitHub Releases directly with the constant `User-Agent`
+`"groundcrew"` (no version, installation, or owner information). A failed
+check keeps the previously found `offers`, records the actual cause (network,
+HTTP 404, or upstream HTTP error) and retries automatically with growing
+intervals (1 min up to 24 h). Stopping the broker during a check writes no error.
 
 A signed-in owner with the page header can send `POST /api/updates/all`,
-`/api/updates/programs`, `/api/updates/retry?program=NAME`,
-`/api/updates/automatic`, `/api/updates/manual` or `/api/updates/check`. No body
-is needed. The response is 202 on acceptance, 400 for an unknown action, 409
-when the helper is unavailable or busy (`check` does not require the setup
-helper, shares an in-flight check, and reuses a recent check within 30 seconds
-so repeated clicks do not send many requests). A portal started with
-`--admin-open` cannot start these actions from a browser.
+`/api/updates/groundcrew`, `/api/updates/programs`,
+`/api/updates/retry?program=NAME`, `/api/updates/automatic`,
+`/api/updates/manual`, `/api/updates/gc-automatic`, `/api/updates/gc-manual` or
+`/api/updates/check`. No body is needed. The response is 202 on acceptance, 400
+for an unknown action, 409 when the helper is unavailable or busy (`check` does
+not require the setup helper, shares an in-flight check, and reuses a recent
+check within 30 seconds so repeated clicks do not send many requests). A portal
+started with `--admin-open` cannot start these actions from a browser.
 
 #### The setup helper
 
-Release jobs are `update` and `programs` with no argument, or `retry`, `return`
-and `works` with one program name in the platform field. Only the broker queues
-the last two. The helper reports installed versions with `inventory`. During a
-job the setup container asks for a `probe` of a candidate or a `startup` check
-of the final image. Neither request accepts an image, URL or command.
+Release jobs are `update`, `auto-update` and `programs` with no argument, or
+`retry`, `return` and `works` with one program name in the platform field. Only
+the broker queues `auto-update`, `return` and `works`. For `update` and
+`auto-update`, the setup container verifies the Sigstore `cosign` signature of
+`release.env` (`release.env.bundle`) against the pinned repository identity and
+repository ID before pulling any image; for `auto-update` it also enforces the
+local bad-version skip list (`.groundcrew/release-skip`), `GC_MANUAL_BELOW`
+(including across skipped releases) and unrecognized `release.env` lines. The
+helper reports installed versions with `inventory`. During a job the setup
+container asks for a `probe` of a candidate or a `startup` check of the final
+image. Neither request accepts an image, URL or command.
 
 
 The setup helper asks the broker for its work. It has no network: it runs the commands

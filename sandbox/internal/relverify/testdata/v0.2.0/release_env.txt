@@ -1,0 +1,3 @@
+GC_VERSION=0.2.0
+GC_SETUP_IMAGE=ghcr.io/can-can/groundcrew@sha256:447dc92e3f4d86f647712351a16979dbce6e88b0272dfd50c84b01b029412048
+GC_NOTE=Pair a device or use a passkey, connect more than one GitHub account, and update Groundcrew and the agent programs in the portal.

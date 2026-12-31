@@ -18,7 +18,7 @@ export interface Need {
 
 type State = Pick<
   BrokerState,
-  "now" | "faults" | "code_needs" | "macs" | "queue" | "upgrades" | "update" | "backup" | "doctor"
+  "now" | "version" | "faults" | "code_needs" | "macs" | "queue" | "upgrades" | "update" | "backup" | "doctor"
 >;
 
 /** A key or a sign-in that ends. The broker gives the sentences: the first one is the title. */
@@ -96,12 +96,28 @@ export function needsOf(s: State, keys: KeyRow[], d: Onboarding | undefined): Ne
         to: [health, "See why"],
       });
   }
-  if (s.update?.result === "returned")
+  if (s.upgrades?.gc_refused)
+    out.push({
+      id: "gc-refused",
+      kind: "bad",
+      title: "Groundcrew refused an update",
+      text: `Version ${s.upgrades.gc_refused} has no valid signature.`,
+      to: [health, "See why"],
+    });
+  if (s.upgrades?.gc_needs_decision && s.upgrades.offers?.groundcrew)
+    out.push({
+      id: "gc-decide",
+      kind: "wait",
+      title: `Groundcrew ${s.upgrades.offers.groundcrew.version} needs your decision`,
+      text: "It does not install by itself.",
+      to: [health, "View update"],
+    });
+  if (s.update?.result === "returned" || s.upgrades?.gc_returned)
     out.push({
       id: "update",
       kind: "bad",
       title: "The update did not succeed",
-      text: "The old version runs again.",
+      text: s.version ? `Version ${s.version} runs again.` : "The old version runs again.",
       to: [health, "See why"],
     });
   for (const f of s.faults)
