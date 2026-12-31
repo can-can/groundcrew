@@ -143,7 +143,7 @@ jobs:
           const repo = process.env.REPO;
           const targetSha = process.env.TARGET_SHA;
           const cosign = process.env.COSIGN;
-          const trustedRoot = process.env.TRUSTED_ROOT || path.join(process.env.HOME, ".sigstore/root/targets/trusted_root.json");
+          const trustedRoot = process.env.TRUSTED_ROOT || path.join(process.env.HOME, ".sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json");
           const expectedIdentity = process.env.EXPECTED_IDENTITY;
           const expectedIssuer = process.env.EXPECTED_ISSUER;
           const expectedRepoId = process.env.EXPECTED_REPO_ID;
@@ -679,14 +679,14 @@ jobs:
           "$RUNNER_TEMP/cosign" initialize
           "$RUNNER_TEMP/cosign" verify-blob \
             --bundle release/release.env.bundle \
-            --trusted-root "$HOME/.sigstore/root/targets/trusted_root.json" \
+            --trusted-root "$HOME/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json" \
             --certificate-oidc-issuer "$EXPECTED_ISSUER" \
             --certificate-identity "$EXPECTED_IDENTITY" \
             --certificate-github-workflow-sha "$TARGET_SHA" \
             release/release.env
           if "$RUNNER_TEMP/cosign" verify-blob \
             --bundle release/release.env.bundle \
-            --trusted-root "$HOME/.sigstore/root/targets/trusted_root.json" \
+            --trusted-root "$HOME/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json" \
             --certificate-oidc-issuer "$EXPECTED_ISSUER" \
             --certificate-identity "$EXPECTED_IDENTITY" \
             --certificate-github-workflow-sha 0000000000000000000000000000000000000000 \
