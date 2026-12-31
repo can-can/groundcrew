@@ -87,15 +87,13 @@ func TestRelay(t *testing.T) {
 // A request that comes while the broker has no container waits for the new one.
 func TestRelayWaitsForTheTarget(t *testing.T) {
 	t.Parallel()
-	free := listen(t, "127.0.0.1:0")
-	target := free.Addr().String()
-	free.Close()
-	addr := serve(t, Relay{Target: target})
+	target := reserve(t)
+	addr := serve(t, Relay{Target: target.Addr})
 	stays, leaves := ping(t, addr), ping(t, addr)
 	time.Sleep(700 * time.Millisecond)
 	leaves.Close()
 	time.Sleep(2 * retryEvery)
-	n := echo(listen(t, target))
+	n := echo(target.open(t))
 	if got := answer(t, stays); got != "echo:ping\n" {
 		t.Fatalf("%q", got)
 	}
@@ -107,9 +105,7 @@ func TestRelayWaitsForTheTarget(t *testing.T) {
 
 func TestRelayStopsToWait(t *testing.T) {
 	t.Parallel()
-	free := listen(t, "127.0.0.1:0")
-	free.Close()
-	addr := serve(t, Relay{Target: free.Addr().String(), Wait: 500 * time.Millisecond})
+	addr := serve(t, Relay{Target: reserve(t).Addr, Wait: 500 * time.Millisecond})
 	start := time.Now()
 	c := ping(t, addr)
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
