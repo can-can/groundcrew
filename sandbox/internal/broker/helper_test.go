@@ -259,7 +259,7 @@ func TestHelperWaitsForAnUpdate(t *testing.T) {
 		wantWork(t, f.h.Work("acme"), AdapterWork{Action: "add", State: "running", Text: text})
 		f.at = f.at.Add(5 * time.Second)
 	}
-	if got, ok := f.again().Next(noWait()); !ok || got != j {
+	if got, ok := nextJob(t, f.again()); !ok || got != j {
 		t.Errorf("the job of the new helper: %+v %v", got, ok)
 	}
 }
@@ -271,7 +271,7 @@ func TestHelperGivesAJobUntilTheFirstNote(t *testing.T) {
 	f.there(f.h)
 	must(t, f.h.Ask("add", "acme"))
 	for _, who := range []string{"the helper that is gone", "the new helper"} {
-		if j, ok := f.h.Next(noWait()); !ok || j != (HelperJob{"add", "acme"}) {
+		if j, ok := nextJob(t, f.h); !ok || j != (HelperJob{"add", "acme"}) {
 			t.Errorf("%s: %+v %v", who, j, ok)
 		}
 		wantWork(t, f.h.Work("acme"), AdapterWork{Action: "add", State: "running", Text: "Waiting for the setup helper"})

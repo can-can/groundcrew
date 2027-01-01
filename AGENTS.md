@@ -137,11 +137,13 @@ that a test can catch belongs in a test, not here.
   again until it passes: in December 2026 one of four such tests showed a real
   fault of the product.
 - A short time limit in a test is wrong on a slow computer. Wait for an event, not
-  for a time.
+  for a time. The limit also counts the work before the wait: `Helper.Next` writes files
+  first. Use `nextJob` for a job that must come, and `noJob` for one that must not.
 - Closing a `127.0.0.1:0` listener before picking the next test port lets Linux
   reuse the same port and causes silent bind conflicts on side servers; track used
   addresses while holding colliding listeners open, and wait for every
-  file-writing goroutine before `serve` returns.
+  file-writing goroutine before `serve` returns. This is also true for a `Run` that starts
+  parts with `go`: its caller waits for `Run`, and does not know the parts.
 - Before you trust a check, let it see the fault one time. The check of a new
   installation read a field that the broker does not give, so it was always green, and
   two releases came out with no Codex.
