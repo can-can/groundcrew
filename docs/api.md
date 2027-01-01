@@ -978,27 +978,38 @@ a `task.tool` call, and stores temporary files under `task-files/<run ID>/<in|ou
 | Method | Path | Request | Answer |
 |---|---|---|---|
 | `POST` | `/v1/task/{op}` | JSON, 1 MiB at most: `{"request_id","task","args","files":[{"id","name"}]}`. `{op}` has 1 to 20 letters `a`-`z`. | `200` `{"result":...,"files":[...]}` |
-| `PUT` | `/v1/task/files/{id}` | File bytes, 50 MB at most. `id` is 32 lowercase hex characters. | `204`. The same `id` with the same content is `204`; different content is `409`. Limit: 5 files and 100 MB per run (`413`). |
+| `PUT` | `/v1/task/files/{id}[?request=ID]` | File bytes, 50 MB at most. `id` is 32 lowercase hex characters. | `204`. The same `id` with the same content is `204`; different content is `409`. With `?request=<request_id>` the file belongs to that operation. Limit: 20 files and 100 MB for one operation (`413`, see below). |
 | `GET` | `/v1/task/files/{id}` | `id` is 32 lowercase hex characters. | `200`, bytes of a file that the adapter gave to this run; `404` otherwise. |
 
 | Status | When |
 |---|---|
-| `400` | Bad `{op}`, bad file `id`, bad `request_id` or bad JSON |
+| `400` | Bad `{op}`, bad file `id`, bad `request_id`, bad JSON, or more than 20 `files` |
 | `401` | Run token is not valid or the run ended |
 | `404` | The run has no `task_tool` (`"This task has no task platform tool."`), or the output file is not there for this run |
 | `409` | The adapter refused the operation (`refused`), or does not support `task.tool` (`"This task platform cannot do this here."`), or a `PUT` reused a file `id` with different content |
 | `410` | One or more input files named in `files` are not on disk (`{"error":"...","missing":[...]}`); upload them again |
-| `413` | Request body over 1 MiB, file over 50 MB, or run over 5 files / 100 MB |
-| `429` | More than 4 operations at the same time for this run (`"Wait for the operation that runs."`) |
+| `413` | Request body over 1 MiB, file over 50 MB, or more than 20 files / 100 MB for one operation |
+| `429` | More than 4 operations at the same time for this run, or a `PUT` while the files of operations that run need the place (`"Wait for the operation that runs."`) |
 | `503` | The adapter is away, did not answer in 60 seconds, or the run is in state `"gone"` after a broker restart |
 
 Two concurrent `POST /v1/task/{op}` requests for the same run and `request_id`
 make one call to the adapter, and both get its answer. The broker does not keep
 answers after the call ends. When an operation ends with `200` or `409`, its
 input files are deleted so the run can upload more files; on `503` they stay for
-the next try. Unused files expire 10 minutes after their last use. When the run
-ends, active operations and file transfers stop and the run's file folder is
-deleted. After a broker restart, files of runs that continue stay on disk. The
+the next try. Unused files expire 10 minutes after their last use.
+
+The limit of 20 files and 100 MB is for one operation, and a run never keeps more
+than that on the disk. When there is no place for a new file, the broker deletes the
+files of the other operations of the run that do not run now, the oldest first. So the
+files of a command that failed or was killed do not stop the next one. An operation that
+still needs its files gets `410`, and `gc-task` uploads them again with the same
+`request_id`. When an operation is over this limit, the broker deletes all its files.
+Uploads with no `request` (an older `gc-task`) count as one operation. The text of a
+comment is in `args` and is not a file. `gc-task` checks the limits before the first
+upload.
+
+When the run ends, active operations and file transfers stop and the run's file folder
+is deleted. After a broker restart, files of runs that continue stay on disk. The
 broker logs only the run ID, the operation, the duration and the kind of answer
 (no agent text).
 

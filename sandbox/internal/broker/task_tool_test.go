@@ -298,7 +298,7 @@ func TestTaskToolRoutesAndFiles(t *testing.T) {
 		t.Fatalf("adapter error: %d, want 503", resp.StatusCode)
 	}
 
-	// Per-run file count (5 files) and size limits -> 413 (inID was removed after comment returned 200).
+	// Size limits -> 413 (inID was removed after comment returned 200).
 	tf.tt.maxFileBytes = 20
 	tf.tt.maxRunBytes = 35
 	resp, _ = tf.doAPI("PUT", "/v1/task/files/11111111111111111111111111111111", tokOn, strings.NewReader(strings.Repeat("x", 21)))
@@ -316,26 +316,169 @@ func TestTaskToolRoutesAndFiles(t *testing.T) {
 	}
 	resp, _ = tf.doAPI("PUT", "/v1/task/files/33333333333333333333333333333333", tokOn, strings.NewReader(strings.Repeat("b", 10)))
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
-		t.Fatalf("run bytes exceeded: %d, want 413", resp.StatusCode)
-	}
-	// Raise byte cap and verify 5-file count limit.
-	tf.tt.maxRunBytes = 1000
-	for _, id := range []string{
-		"33333333333333333333333333333333",
-		"44444444444444444444444444444444",
-		"55555555555555555555555555555555",
-	} {
-		resp, _ = tf.doAPI("PUT", "/v1/task/files/"+id, tokOn, strings.NewReader("z"))
-		if resp.StatusCode != http.StatusNoContent {
-			t.Fatalf("file %s: %d, want 204", id, resp.StatusCode)
-		}
-	}
-	resp, _ = tf.doAPI("PUT", "/v1/task/files/66666666666666666666666666666666", tokOn, strings.NewReader("z"))
-	if resp.StatusCode != http.StatusRequestEntityTooLarge {
-		t.Fatalf("6th file: %d, want 413", resp.StatusCode)
+		t.Fatalf("bytes of a command exceeded: %d, want 413", resp.StatusCode)
 	}
 
 	tf.m.EndRun(runOn.ID)
+}
+
+// The limits are for one command. What an earlier command left must not stop the next one:
+// agents made their evidence smaller and smaller, and each try was refused for 10 minutes.
+func TestTaskToolFileLimitIsForOneCommand(t *testing.T) {
+	tf := newTaskToolFix(t)
+	run, tok := tf.startTaskRun(acmeBot, "ext-limit", true)
+	defer tf.m.EndRun(run.ID)
+
+	var c *adapter.Client
+	var got atomic.Int32
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	c = &adapter.Client{Calls: map[string]func(context.Context, json.RawMessage) (any, error){
+		adapter.TaskToolMethod: adapter.Method(func(ctx context.Context, p adapter.ToolParams) (adapter.ToolResult, error) {
+			if p.RequestID == "slow" {
+				started <- struct{}{}
+				<-release
+			}
+			got.Store(0)
+			for _, f := range p.Files {
+				rc, err := c.GetFile(ctx, f.ID)
+				if err != nil {
+					return adapter.ToolResult{}, err
+				}
+				b, err := io.ReadAll(rc)
+				rc.Close()
+				if err != nil || string(b) != f.ID {
+					return adapter.ToolResult{}, fmt.Errorf("file %s = %q, %v", f.ID, b, err)
+				}
+				got.Add(1)
+			}
+			return adapter.ToolResult{Result: json.RawMessage(`{"ok":true}`)}, nil
+		}),
+	}}
+	tf.connect(c)
+
+	ids := func(command, n int) (out []string) {
+		for i := range n {
+			out = append(out, fmt.Sprintf("%016x%016x", command, i))
+		}
+		return out
+	}
+	put := func(request string, ids []string) int {
+		t.Helper()
+		query := ""
+		if request != "" {
+			query = "?request=" + request
+		}
+		for i, id := range ids {
+			resp, body := tf.doAPI("PUT", "/v1/task/files/"+id+query, tok, strings.NewReader(id))
+			if resp.StatusCode != http.StatusNoContent {
+				t.Logf("file %d of %q: %d %s", i+1, request, resp.StatusCode, strings.TrimSpace(string(body)))
+				return resp.StatusCode
+			}
+		}
+		return http.StatusNoContent
+	}
+	post := func(request string, ids []string) (int, string) {
+		t.Helper()
+		var files []map[string]string
+		for _, id := range ids {
+			files = append(files, map[string]string{"id": id, "name": "a.png"})
+		}
+		b, err := json.Marshal(map[string]any{"request_id": request, "files": files})
+		must(t, err)
+		resp, body := tf.doAPI("POST", "/v1/task/comment", tok, bytes.NewReader(b))
+		return resp.StatusCode, string(body)
+	}
+	onDisk := func() int {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Join(tf.ttDir, run.ID, "in"))
+		must(t, err)
+		return len(entries)
+	}
+
+	// 1. A command was killed after its uploads. The next one has the full limit at once.
+	killed := ids(1, 20)
+	if code := put("killed", killed); code != http.StatusNoContent {
+		t.Fatalf("20 files: %d", code)
+	}
+	next := ids(2, 20)
+	if code := put("next", next); code != http.StatusNoContent {
+		t.Fatalf("20 files after a killed command: %d, want 204", code)
+	}
+	if n := onDisk(); n != 20 {
+		t.Fatalf("the run keeps %d files, want at most 20", n)
+	}
+
+	// 2. The first command was not dead, only slow: 410 tells it to send its files again.
+	if code, body := post("killed", killed); code != http.StatusGone || !strings.Contains(body, killed[0]) {
+		t.Fatalf("command without its files: %d %s, want 410", code, body)
+	}
+	if code, body := post("next", next); code != http.StatusOK || got.Load() != 20 {
+		t.Fatalf("20 files: %d %s, the adapter got %d", code, body, got.Load())
+	}
+	if code := put("killed", killed); code != http.StatusNoContent {
+		t.Fatalf("files sent again: %d", code)
+	}
+	if code, body := post("killed", killed); code != http.StatusOK || got.Load() != 20 {
+		t.Fatalf("second try: %d %s, the adapter got %d", code, body, got.Load())
+	}
+
+	// 3. The files of an operation that runs stay, and the next command waits for them.
+	slow := ids(3, 20)
+	if code := put("slow", slow); code != http.StatusNoContent {
+		t.Fatalf("slow: %d", code)
+	}
+	slowDone := make(chan int, 1)
+	go func() {
+		b := `{"request_id":"slow","files":[{"id":"` + strings.Join(slow, `","name":"a.png"},{"id":"`) + `","name":"a.png"}]}`
+		resp, _ := tf.doAPI("POST", "/v1/task/comment", tok, strings.NewReader(b))
+		slowDone <- resp.StatusCode
+	}()
+	<-started
+	if code := put("waits", ids(4, 1)); code != http.StatusTooManyRequests {
+		t.Fatalf("upload while 20 files are in use: %d, want 429", code)
+	}
+	close(release)
+	if code := <-slowDone; code != http.StatusOK || got.Load() != 20 {
+		t.Fatalf("slow operation: %d, the adapter got %d files", code, got.Load())
+	}
+	if code := put("waits", ids(4, 1)); code != http.StatusNoContent {
+		t.Fatalf("upload after the operation: %d, want 204", code)
+	}
+
+	// 4. Too many files of one command: 413, and nothing of it stays. This also helps an
+	// older gc-task, which gives no request: the sandbox of a task keeps it during an update.
+	for _, request := range []string{"large", ""} {
+		if code := put(request, ids(5, 21)); code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("21 files of %q: %d, want 413", request, code)
+		}
+		fewer := ids(6, 20)
+		if code := put(request, fewer); code != http.StatusNoContent {
+			t.Fatalf("20 files of %q after 413: %d, want 204", request, code)
+		}
+		if code, body := post("fewer"+request, fewer); code != http.StatusOK || got.Load() != 20 {
+			t.Fatalf("comment of %q after 413: %d %s, the adapter got %d", request, code, body, got.Load())
+		}
+	}
+
+	// 5. The size of the files follows the same rules.
+	tf.tt.maxRunBytes = 100 // each file has 32 bytes
+	if code := put("a", ids(7, 3)); code != http.StatusNoContent {
+		t.Fatalf("96 bytes: %d", code)
+	}
+	if code := put("b", ids(8, 3)); code != http.StatusNoContent {
+		t.Fatalf("96 bytes of the next command: %d", code)
+	}
+	if code := put("b", []string{ids(9, 1)[0]}); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("128 bytes of one command: %d, want 413", code)
+	}
+
+	// 6. Bad requests.
+	if code, body := post("many", ids(10, 21)); code != http.StatusBadRequest || !strings.Contains(body, "at most 20 attachments") {
+		t.Fatalf("operation with 21 files: %d %s", code, body)
+	}
+	if code := put("a%2Fb", ids(11, 1)); code != http.StatusBadRequest {
+		t.Fatalf("bad request ID: %d, want 400", code)
+	}
 }
 
 func TestTaskToolCoalesceAndConcurrencyLimit(t *testing.T) {
@@ -733,8 +876,8 @@ func TestTaskToolInputFileLifecycle(t *testing.T) {
 	}}
 	tf.connect(c)
 
-	// 1. 8 comments in a row, each with 2 files (16 total > 5-file cap), succeed because 200 deletes input files.
-	for i := range 8 {
+	// 1. 12 comments in a row, each with 2 files (24 total > 20-file cap), succeed because 200 deletes input files.
+	for i := range 12 {
 		idA := fmt.Sprintf("a%031x", i)
 		idB := fmt.Sprintf("b%031x", i)
 		for _, id := range []string{idA, idB} {

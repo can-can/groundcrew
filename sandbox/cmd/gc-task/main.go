@@ -57,6 +57,7 @@ type uploadFile struct {
 	id   string
 	name string // base name sent to the platform
 	path string // local absolute path
+	size int64
 }
 
 type apiReq struct {
@@ -131,6 +132,10 @@ func run(ctx context.Context, args []string, opts runOptions, stdout, stderr io.
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	if err := checkLimits(req.Op, uploads); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	if req.Op == tasktool.File {
 		if err := checkDestDir(opts.cwd, req.To); err != nil {
 			fmt.Fprintln(stderr, err)
@@ -147,6 +152,7 @@ func run(ctx context.Context, args []string, opts runOptions, stdout, stderr io.
 		limit:   opts.retryLimit,
 		lastTry: opts.lastTry,
 		start:   time.Now(),
+		request: randomHex32(),
 	}
 
 	if err := r.uploadAll(uploads); err != nil {
@@ -158,7 +164,7 @@ func run(ctx context.Context, args []string, opts runOptions, stdout, stderr io.
 		reqFiles[i] = apiReqFile{ID: u.id, Name: u.name}
 	}
 	body, err := json.Marshal(apiReq{
-		RequestID: randomHex32(),
+		RequestID: r.request,
 		Task:      req.Task,
 		Args:      payloadArgs,
 		Files:     reqFiles,
@@ -295,7 +301,7 @@ func prepareInputs(req tasktool.Request, cwd string) (args map[string]any, uploa
 		if base == "" || base == "." || base == ".." {
 			return nil, nil, "", fmt.Errorf("Bad file name %q.", p)
 		}
-		uploads = append(uploads, uploadFile{id: randomHex32(), name: base, path: abs})
+		uploads = append(uploads, uploadFile{id: randomHex32(), name: base, path: abs, size: st.Size()})
 	}
 	for _, name := range []string{tasktool.ArgText, tasktool.ArgNew} {
 		if text, ok := args[name].(string); ok {
@@ -305,6 +311,36 @@ func prepareInputs(req tasktool.Request, cwd string) (args map[string]any, uploa
 		}
 	}
 	return args, uploads, textBody, nil
+}
+
+// checkLimits refuses too many or too large attachments before the first one is sent.
+func checkLimits(op tasktool.Op, uploads []uploadFile) error {
+	var total int64
+	large := ""
+	for _, u := range uploads {
+		total += u.size
+		if u.size > tasktool.MaxFileBytes {
+			large += fmt.Sprintf(" The file %s has %s.", u.name, megabytes(u.size))
+		}
+	}
+	if len(uploads) <= tasktool.MaxFiles && total <= tasktool.MaxTotalBytes && large == "" {
+		return nil
+	}
+	what, next := "command", "Run the command again for the others."
+	switch op {
+	case tasktool.Comment:
+		what, next = "comment", "Send the others in a second comment."
+	case tasktool.Create:
+		what, next = "task", "Add the others with gc-task comment."
+	}
+	return fmt.Errorf("Nothing was sent. Attachments of this %s: %d, %s together.%s One %s can have %s. Use fewer or smaller files and run the command again now: you do not have to wait. %s",
+		what, len(uploads), megabytes(total), large, what, tasktool.LimitText(), next)
+}
+
+// megabytes rounds up: a size that is over a limit must not look equal to it.
+func megabytes(n int64) string {
+	tenths := (n*10 + 1<<20 - 1) >> 20
+	return fmt.Sprintf("%d.%d MB", tenths/10, tenths%10)
 }
 
 // checkLinks refuses a text with a link to a file that only this sandbox has: for each
@@ -395,6 +431,7 @@ type retryer struct {
 	lastTry time.Duration
 	start   time.Time
 	attempt int
+	request string // the ID of this command, the same for each try
 }
 
 func (r *retryer) do(rq *http.Request) (*http.Response, error) {
@@ -448,7 +485,7 @@ func (r *retryer) uploadOne(u uploadFile) error {
 			return fmt.Errorf("Cannot read %s: %w", u.name, err)
 		}
 		st, serr := f.Stat()
-		rq, err := http.NewRequestWithContext(r.ctx, http.MethodPut, r.baseURL+"/v1/task/files/"+u.id, f)
+		rq, err := http.NewRequestWithContext(r.ctx, http.MethodPut, r.baseURL+"/v1/task/files/"+u.id+"?request="+r.request, f)
 		if err != nil {
 			f.Close()
 			return err

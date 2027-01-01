@@ -455,7 +455,9 @@ and does the operation at Multica with it. So Multica sees the agent, as with `m
   cases: the lost answer of an upload, of a `create` with a closed status, and of a wake-up
   that came between the two tries.
 - **Files.** The adapter sends an attached file to Multica, and puts its address in the
-  text in place of the name (`![](./shot.png)`).
+  text in place of the name (`![](./shot.png)`). One command can have 20 files, 50 MB each and
+  100 MB together ([API](api.md#task-tool-v1task)). Multica itself (0.17.1) permits 100 MB for
+  each file and has no limit for their number.
 - **The words of `gc-task`** (its help) are the text that the agent gets in its instructions.
 
 ### The instructions of Multica

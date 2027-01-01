@@ -461,6 +461,12 @@ func TestHelp(t *testing.T) {
 			t.Errorf("OpHelp(%q) = %q, does not tell how to show a picture", op, oh)
 		}
 	}
+	// An agent that does not know the limit makes its evidence, and then cannot send it.
+	for text, in := range map[string]string{"Help()": h, "comment": OpHelp(Comment), "create": OpHelp(Create), "attach": OpHelp(Attach)} {
+		if !strings.Contains(in, "at most 20 attachments, 50 MB each and 100 MB together") {
+			t.Errorf("the help %s does not give the limit of attachments: %q", text, in)
+		}
+	}
 	if OpHelp("unknown") != "" {
 		t.Errorf("OpHelp(unknown) = %q, want empty", OpHelp("unknown"))
 	}

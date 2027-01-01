@@ -605,10 +605,11 @@ What protects it:
   `task-files/<run ID>/<in|out>/<id>` (mode `0600`) on the broker state volume,
   with 32-hex IDs checked by pattern. A sandbox can download only `out/` files
   that the adapter gave to its own run; an adapter can download only `in/` files
-  uploaded by runs of its own platform. Limits: 50 MB per file, 5 files and
-  100 MB per run, 4 operations at the same time per run, 1 MiB request and
-  answer JSON, 60-second timeout, 10-minute file expiry after last use. When the
-  run ends, active operations are cancelled and the run's folder is deleted.
+  uploaded by runs of its own platform. Limits: 50 MB per file, 20 files and
+  100 MB per run (the files of a new operation replace those of an earlier one),
+  4 operations at the same time per run, 1 MiB request and answer JSON, 60-second
+  timeout, 10-minute file expiry after last use. When the run ends, active
+  operations are cancelled and the run's folder is deleted.
 - **No agent text in logs and token redaction.** Broker logs record only run ID,
   operation name, duration and answer kind. Refused messages pass through
   `safetext.Secrets`.

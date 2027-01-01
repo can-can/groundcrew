@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,13 +21,12 @@ import (
 
 	"github.com/can-can/groundcrew/sandbox/internal/adapter"
 	"github.com/can-can/groundcrew/sandbox/internal/safetext"
+	"github.com/can-can/groundcrew/sandbox/internal/tasktool"
 )
 
 const (
 	taskToolBodyMax       = 1 << 20
-	taskToolMaxFile       = 50 << 20
-	taskToolMaxRunFiles   = 5
-	taskToolMaxRunBytes   = 100 << 20
+	taskToolMaxOutFiles   = 5
 	taskToolMaxConcurrent = 4
 	taskToolMaxStaged     = 20
 	taskToolFileTTL       = 10 * time.Minute
@@ -35,6 +35,8 @@ const (
 
 var (
 	errToolUnsupported = errors.New("task tool unsupported")
+	errTooManyFiles    = errors.New("Nothing was sent. One command can have " + tasktool.LimitText() + ". Use fewer or smaller files and run the command again now.")
+	errFilesBusy       = errors.New("Wait for the operation that runs.")
 
 	taskOpRe = regexp.MustCompile(`^[a-z]{1,20}$`)
 	hex32Re  = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -70,6 +72,7 @@ type taskRunState struct {
 
 type inflightOp struct {
 	done   chan struct{}
+	files  []adapter.ToolFile // in use until done
 	status int
 	body   []byte
 	kind   string
@@ -78,6 +81,7 @@ type inflightOp struct {
 type inFileOwner struct {
 	runID    string
 	platform string
+	request  string // the request_id of its command; "" from an older gc-task and after a restart
 }
 
 type taskToolReq struct {
@@ -119,14 +123,14 @@ func (s *TaskToolService) maxFile() int64 {
 	if s.maxFileBytes > 0 {
 		return s.maxFileBytes
 	}
-	return taskToolMaxFile
+	return tasktool.MaxFileBytes
 }
 
 func (s *TaskToolService) maxRun() int64 {
 	if s.maxRunBytes > 0 {
 		return s.maxRunBytes
 	}
-	return taskToolMaxRunBytes
+	return tasktool.MaxTotalBytes
 }
 
 func (s *TaskToolService) initLocked() {
@@ -357,8 +361,8 @@ func (s *TaskToolService) postOp(w http.ResponseWriter, r *http.Request) {
 		logTaskOp(g.RunID, op, s.clock().Sub(start), "bad_request")
 		return
 	}
-	if len(req.Files) > taskToolMaxRunFiles {
-		writeTaskJSON(w, http.StatusBadRequest, map[string]string{"error": "too many files"})
+	if len(req.Files) > tasktool.MaxFiles {
+		writeTaskJSON(w, http.StatusBadRequest, map[string]string{"error": errTooManyFiles.Error()})
 		logTaskOp(g.RunID, op, s.clock().Sub(start), "bad_request")
 		return
 	}
@@ -377,8 +381,12 @@ func (s *TaskToolService) postOp(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rs.wg.Done()
 
-	files, missing := s.checkInFiles(g.RunID, req.Files)
+	// The check and the entry in rs.inflight are one step: after it, no upload of a
+	// different command can take the place of these files.
+	s.mu.Lock()
+	files, missing := s.checkInFilesLocked(g.RunID, req.Files)
 	if len(missing) > 0 {
+		s.mu.Unlock()
 		writeTaskJSON(w, http.StatusGone, map[string]any{
 			"error":   "One or more files are not there. Send them again.",
 			"missing": missing,
@@ -386,8 +394,6 @@ func (s *TaskToolService) postOp(w http.ResponseWriter, r *http.Request) {
 		logTaskOp(g.RunID, op, s.clock().Sub(start), "missing_files")
 		return
 	}
-
-	s.mu.Lock()
 	if rs.ended {
 		s.mu.Unlock()
 		writeTaskJSON(w, http.StatusUnauthorized, map[string]string{"error": "this run ended"})
@@ -401,7 +407,7 @@ func (s *TaskToolService) postOp(w http.ResponseWriter, r *http.Request) {
 			logTaskOp(g.RunID, op, s.clock().Sub(start), "busy")
 			return
 		}
-		call = &inflightOp{done: make(chan struct{})}
+		call = &inflightOp{done: make(chan struct{}), files: files}
 		rs.inflight[req.RequestID] = call
 		rs.wg.Add(1)
 		go s.execOp(rs, call, g, op, req, files)
@@ -502,14 +508,12 @@ func (s *TaskToolService) deleteInFiles(runID string, files []adapter.ToolFile) 
 	}
 }
 
-func (s *TaskToolService) checkInFiles(runID string, files []taskToolInFile) ([]adapter.ToolFile, []string) {
+func (s *TaskToolService) checkInFilesLocked(runID string, files []taskToolInFile) ([]adapter.ToolFile, []string) {
 	if len(files) == 0 {
 		return nil, nil
 	}
 	now := s.clock()
 	ttl := s.ttl()
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.initLocked()
 
 	var out []adapter.ToolFile
@@ -537,7 +541,7 @@ func (s *TaskToolService) claimOutFiles(runID, platform string, files []adapter.
 	if len(files) == 0 {
 		return nil, nil
 	}
-	if len(files) > taskToolMaxRunFiles {
+	if len(files) > taskToolMaxOutFiles {
 		return nil, errors.New("too many output files")
 	}
 	now := s.clock()
@@ -584,6 +588,11 @@ func (s *TaskToolService) putInFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !hex32Re.MatchString(id) {
 		writeTaskJSON(w, http.StatusBadRequest, map[string]string{"error": "file ID must be 32 lowercase hex characters"})
+		return
+	}
+	owner := inFileOwner{runID: g.RunID, platform: g.Key.Platform, request: r.URL.Query().Get("request")}
+	if owner.request != "" && !reqIDRe.MatchString(owner.request) {
+		writeTaskJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
 	if s.Dir == "" {
@@ -638,7 +647,7 @@ func (s *TaskToolService) putInFile(w http.ResponseWriter, r *http.Request) {
 			oldSum, err := fileSHA256(dst)
 			if err == nil && st.Size() == size && oldSum == sum {
 				_ = os.Chtimes(dst, now, now)
-				s.inOwner[id] = inFileOwner{runID: g.RunID, platform: g.Key.Platform}
+				s.inOwner[id] = owner
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -649,9 +658,13 @@ func (s *TaskToolService) putInFile(w http.ResponseWriter, r *http.Request) {
 		delete(s.inOwner, id)
 	}
 
-	count, totalBytes := countDirFiles(inDir, now, ttl, func(expired string) { delete(s.inOwner, expired) })
-	if count >= taskToolMaxRunFiles || totalBytes+size > s.maxRun() {
-		writeTaskJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "run file limit exceeded (5 files and 100 MB)"})
+	switch err := s.makeRoomLocked(rs, inDir, owner.request, size, now); err {
+	case nil:
+	case errFilesBusy:
+		writeTaskJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
+		return
+	default:
+		writeTaskJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": err.Error()})
 		return
 	}
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
@@ -663,8 +676,63 @@ func (s *TaskToolService) putInFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = os.Chtimes(dst, now, now)
-	s.inOwner[id] = inFileOwner{runID: g.RunID, platform: g.Key.Platform}
+	s.inOwner[id] = owner
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// makeRoomLocked makes place for one more file of size bytes of the command request. The
+// limits are for one command, and a run never keeps more than that on the disk. So the
+// files that an earlier command left (it failed, or it was killed) go away, the oldest
+// first. This is safe for a command that still tries: it gets 410 and sends them again.
+// Only the files of an operation that runs stay.
+func (s *TaskToolService) makeRoomLocked(rs *taskRunState, dir, request string, size int64, now time.Time) error {
+	files := liveFiles(dir, now, s.ttl(), func(expired string) { delete(s.inOwner, expired) })
+	busy := map[string]bool{}
+	for _, call := range rs.inflight {
+		for _, f := range call.files {
+			busy[f.ID] = true
+		}
+	}
+	drop := func(f liveFile) {
+		_ = os.Remove(filepath.Join(dir, f.id))
+		delete(s.inOwner, f.id)
+	}
+	var own, others []liveFile
+	var ownBytes, total int64
+	for _, f := range files {
+		total += f.size
+		if s.inOwner[f.id].request == request {
+			own = append(own, f)
+			ownBytes += f.size
+		} else if !busy[f.id] {
+			others = append(others, f)
+		}
+	}
+	if len(own) >= tasktool.MaxFiles || ownBytes+size > s.maxRun() {
+		// gc-task stops now. An older one gives no ID, so its next command has the same
+		// request "": with these files still here, that one would fail too.
+		for _, f := range own {
+			if !busy[f.id] {
+				drop(f)
+			}
+		}
+		return errTooManyFiles
+	}
+	count := len(files)
+	fits := func() bool { return count < tasktool.MaxFiles && total+size <= s.maxRun() }
+	slices.SortFunc(others, func(a, b liveFile) int { return a.used.Compare(b.used) })
+	for _, f := range others {
+		if fits() {
+			break
+		}
+		drop(f)
+		count--
+		total -= f.size
+	}
+	if !fits() {
+		return errFilesBusy
+	}
+	return nil
 }
 
 func (s *TaskToolService) getOutFile(w http.ResponseWriter, r *http.Request) {
@@ -754,8 +822,7 @@ func (s *TaskToolService) adapterPutFile(w http.ResponseWriter, r *http.Request,
 	defer s.mu.Unlock()
 	dst := filepath.Join(stageDir, id)
 	if _, err := os.Lstat(dst); errors.Is(err, fs.ErrNotExist) {
-		count, _ := countDirFiles(stageDir, now, ttl, nil)
-		if count >= taskToolMaxStaged {
+		if len(liveFiles(stageDir, now, ttl, nil)) >= taskToolMaxStaged {
 			http.Error(w, "too many staged files", http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -859,10 +926,17 @@ func fileSHA256(path string) ([sha256.Size]byte, error) {
 	return sum, nil
 }
 
-func countDirFiles(dir string, now time.Time, ttl time.Duration, onExpire func(string)) (count int, total int64) {
+type liveFile struct {
+	id   string
+	size int64
+	used time.Time
+}
+
+// liveFiles gives the files of dir, and removes those that nobody used for ttl.
+func liveFiles(dir string, now time.Time, ttl time.Duration, onExpire func(string)) (files []liveFile) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0, 0
+		return nil
 	}
 	for _, e := range entries {
 		if e.IsDir() || !hex32Re.MatchString(e.Name()) {
@@ -880,10 +954,9 @@ func countDirFiles(dir string, now time.Time, ttl time.Duration, onExpire func(s
 			}
 			continue
 		}
-		count++
-		total += st.Size()
+		files = append(files, liveFile{id: e.Name(), size: st.Size(), used: st.ModTime()})
 	}
-	return count, total
+	return files
 }
 
 func safeRunDir(runID string) bool {
