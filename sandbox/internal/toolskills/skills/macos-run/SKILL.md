@@ -89,7 +89,7 @@ Read the log and the artifacts before you report. If `git status` in the repo sh
 
 The exit code of a test plan job (`exit_code` in `result.json`): 0 all passed; 1 a test or a check failed; 2 the plan is not correct; 3 `prepare` or the build failed; 4 some tests did not run; 75 no Simulator started (a fault of the Mac, not of your code). For each job: 90 the VM could not get the repo or the base commit from GitHub; 91 the patch does not apply. A `submit` job has the exit code of your command.
 
-If the error says "fault of the Mac", your code is not the cause, and the broker tried the job two times. Send it again later, or write it in your report.
+If the error says "fault of the Mac", the broker tried the job two times. Send it again later, or write it in your report. If it says "this job filled the disk" or "this job used all processes", the broker measured that and did not try again: make the job smaller, then send it again. In each case, read the log too: it can show a failure of your code.
 
 ## Rules
 1. **Do not use `macos-run` from a subagent.** {{if .Wakes}}The wake-up comes to you, not to the subagent.{{else}}Send the jobs yourself and wait for them yourself.{{end}}

@@ -28,7 +28,7 @@ const simDevicesRepair = `D="$HOME/Library/Developer/CoreSimulator/Devices"; if 
 // away when the script ends. vmDiskGuard reads the marks of the other jobs
 // that run in the VM at the same time.
 const vmJobMark = `A="$J/active"; mkdir -p "$A"; ` + vmBoot + `
-printf '%s\n%s\n%s\n' "$$" "$BOOT" "$U" > "$A/$ID"; trap 'rm -f "$A/$ID"; _vm_unlock' EXIT`
+printf '%s\n%s\n%s\n' "$$" "$BOOT" "$U" > "$A/$ID"; trap '_rc=$?; rm -f "$A/$ID"; _vm_unlock; _use_keep' EXIT`
 
 // vmBoot sets BOOT to a value that each start of the VM changes: the start time
 // on macOS, and the ID of the start on Linux. A mark with a different value is
@@ -231,7 +231,10 @@ func jobScript(sp JobSpec, id, issue string, slot int) string {
 		`mkdir -p "$J/mirrors" "$(dirname "$W")" "$OUT/files" "$OUT/extra" "$J/tmp"`,
 		vmSetupLock,
 		vmSetupUnlock,
+		vmActive,
+		vmUse(),
 		vmJobMark,
+		`_use_start`,
 		prepare,
 		strings.Join(sync, "\n"),
 		`touch "$U" 2>/dev/null || true`,
@@ -240,6 +243,7 @@ func jobScript(sp JobSpec, id, issue string, slot int) string {
 		vmDiskGuard,
 		before,
 		`_vm_unlock`,
+		`_use_begin`,
 		`echo "== macos job $ID: run in $W"`,
 		`export GC_JOB_ID="$ID" GC_ARTIFACTS="$OUT/extra" GC_JOB_SLOT=` + strconv.Itoa(max(slot, 1)),
 		`set -m`,
@@ -247,10 +251,11 @@ func jobScript(sp JobSpec, id, issue string, slot int) string {
 		// bash 3.2 then prints "[1]+ Exit N <command>" to stderr at the end;
 		// the command writes its stderr to stdout, and the shell stderr is
 		// off during the wait.
-		`bash -lc ` + q(sp.Cmd) + ` </dev/null 2>&1 &`,
+		`bash -lc ` + q(sp.Cmd) + ` </dev/null 2>&1 8<&- 9<&- &`,
 		`pid=$!; echo "$pid" > "$J/tmp/$ID.pid"`,
 		`{ wait "$pid"; rc=$?; } 2>/dev/null`,
 		`set +m`,
+		`_use_end "$rc"`, // before the clean-up: it gives space back
 		after,
 		`echo "== macos job $ID: exit $rc"`,
 		`cd "$W" && for a in ` + strings.Join(append(arts, "''"), " ") + `; do [ -n "$a" ] && [ -e "$a" ] && tar -cf - "$a" | tar -xf - -C "$OUT/files"; done`,

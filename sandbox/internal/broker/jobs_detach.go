@@ -16,9 +16,10 @@ import (
 // A job runs in the build VM apart from the command that started it. Its
 // folder gc-jobs/run/<id> in the VM has the script (job.sh), the output (log),
 // the process ID with the start time of the VM (pid) and, at the end, the exit
-// code (rc). The broker follows the job with a second command, which sends
-// the new bytes of the log. When the connection to the Mac breaks, or the
-// broker starts again, the job continues and the broker follows it again.
+// code (rc) and what a job that failed used (use, see vmUse). The file spare keeps
+// some space for these two: a job can fill the disk. The broker follows the job with a
+// second command, which sends the new bytes of the log. When the connection to the Mac
+// breaks, or the broker starts again, the job continues and the broker follows it again.
 
 var (
 	// jobReattachWait is the longest time that a job waits for the Mac after
@@ -30,8 +31,10 @@ var (
 
 var (
 	// errJobLost: the job script does not run and gave no exit code (the VM
-	// stopped during the job, or its disk was full).
+	// stopped during the job).
 	errJobLost = errors.New("the build VM stopped during the job")
+	// errNoRoom: the job gave no exit code, or it did not start, and the disk is full.
+	errNoRoom = errors.New("the disk of the build VM is full, and the job could not write its result")
 	// errMacGone: the connection to the Mac broke during the job and did not
 	// come back in jobReattachWait.
 	errMacGone = errors.New("the connection to the Mac broke and did not come back")
@@ -74,15 +77,18 @@ func vmLaunch(id, script string, testToken bool) string {
 	return `D="$HOME/` + runDir(id) + `"; ` + vmBoot + `
 if [ -s "$D/pid" ]; then exit 0; fi
 mkdir -p "$D" && printf '%s\n' ` + shellQuote(script) + ` > "$D/job.sh" || { echo "cannot write the job script (is the disk full?)" >&2; exit 92; }
+head -c 1048576 /dev/urandom > "$D/spare" 2>/dev/null
 IFS= read -r GH_TOKEN || true; export GH_TOKEN
 ` + readTest + `set -m
-nohup /bin/bash -c '/bin/bash "$0/job.sh"; rc=$?; echo "$rc" > "$0/rc.tmp" && mv "$0/rc.tmp" "$0/rc"' "$D" </dev/null >"$D/log" 2>&1 &
+nohup /bin/bash -c '/bin/bash "$0/job.sh"; rc=$?; rm -f "$0/spare"; n=0
+until echo "$rc" 2>/dev/null > "$0/rc.tmp" && [ -s "$0/rc.tmp" ] && mv "$0/rc.tmp" "$0/rc"; do n=$((n+1)); [ "$n" -lt ` + strconv.Itoa(keepTries) + ` ] || break; sleep 1; done' "$D" </dev/null >"$D/log" 2>&1 &
 printf '%s %s\n' "$!" "$BOOT" > "$D/pid.tmp" && mv "$D/pid.tmp" "$D/pid"`
 }
 
 // jobFollow sends the log of the job from byte off to stdout until the job
 // ends. Its stderr has the state lines: "GC-VM ..." (the health of the VM, at
-// the start and at the end) and one last line "GC-JOB rc=<n>", "GC-JOB lost"
+// the start and at the end), "GC-USE ..." (what a job that failed used) and one last
+// line "GC-JOB rc=<n>", "GC-JOB lost"
 // (the script does not run and gave no exit code) or "GC-JOB none" (the job
 // was not started). When the connection breaks there is no last line.
 func jobFollow(id string, off int64) string {
@@ -98,7 +104,7 @@ _drain() {
 _vm
 if [ ! -s "$D/pid" ]; then echo "GC-JOB none" >&2; exit 0; fi
 while :; do
-  if [ -f "$D/rc" ]; then _drain; _vm; echo "GC-JOB rc=$(cat "$D/rc")" >&2; exit 0; fi
+  if [ -f "$D/rc" ]; then _drain; _vm; [ ! -s "$D/use" ] || echo "GC-USE $(cat "$D/use")" >&2; echo "GC-JOB rc=$(cat "$D/rc")" >&2; exit 0; fi
   _p=; _b=; read -r _p _b 2>/dev/null < "$D/pid"
   if [ -z "$_p" ] || [ "$_b" != "$BOOT" ] || ! kill -0 "$_p" 2>/dev/null; then
     sleep 1
@@ -115,6 +121,7 @@ done`
 // start yet, it stops the script and writes the exit code 143.
 func jobKill(id string) string {
 	return `J="$HOME/gc-jobs"; D="$HOME/` + runDir(id) + `"; ID=` + shellQuote(id) + `
+: 2>/dev/null > "$D/stop" # _use_end then does not measure
 p=$(cat "$J/tmp/$ID.pid" 2>/dev/null)
 if [ -n "$p" ]; then
   # A test plan turns its Simulators off after TERM.
@@ -185,7 +192,8 @@ func parseVMHealth(line string) (VMHealth, bool) {
 
 // followOnce follows the job until it ends, the connection breaks or ctx
 // ends. It adds the bytes that it wrote to logw to *off. state is "rc" (the
-// job ended with the exit code rc), "lost", "none" or "" (no last line).
+// job ended with the exit code rc), "lost", "full" (no exit code, and the disk is
+// full), "none" or "" (no last line).
 // attached tells if the follow command gave a line: the VM answered.
 func followOnce(ctx context.Context, conn VMConn, jr *jobRun, off *int64, logw io.Writer) (state string, rc int, attached bool, err error) {
 	proc, err := conn.Start("/bin/bash -c " + shellQuote(jobFollow(jr.job.ID, *off)))
@@ -196,6 +204,13 @@ func followOnce(ctx context.Context, conn VMConn, jr *jobRun, off *int64, logw i
 	_ = proc.Stdin().Close()
 	var got atomic.Bool
 	errDone := make(chan struct{})
+	free := int64(-1)
+	noResult := func(state string) string {
+		if free >= 0 && free <= diskFullKB {
+			return "full"
+		}
+		return state
+	}
 	go func() {
 		defer close(errDone)
 		sc := bufio.NewScanner(proc.Stderr())
@@ -208,19 +223,26 @@ func followOnce(ctx context.Context, conn VMConn, jr *jobRun, off *int64, logw i
 			case vmOffRe.MatchString(line):
 				state = "lost"
 			case strings.HasPrefix(line, "GC-VM"):
-				if h, ok := parseVMHealth(line); ok && jr.health != nil {
-					jr.health(h)
+				if h, ok := parseVMHealth(line); ok {
+					free = h.FreeKB
+					if jr.health != nil {
+						jr.health(h)
+					}
 				}
+			case strings.HasPrefix(line, "GC-USE "):
+				jr.use = parseUse(line)
 			case strings.HasPrefix(line, "GC-JOB rc="):
 				if n, e := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "GC-JOB rc="))); e == nil {
 					state, rc = "rc", n
+					if n != 0 && jr.use == nil && noResult("") != "" {
+						// There was room for the exit code only.
+						jr.use = &jobUse{disks: []diskUse{{start: -1, low: free, end: -1, own: -1}}}
+					}
 				} else {
-					state = "lost" // an rc file with no number: the disk was full
+					state = noResult("lost") // an rc file with no number
 				}
-			case line == "GC-JOB lost":
-				state = "lost"
-			case line == "GC-JOB none":
-				state = "none"
+			case line == "GC-JOB lost", line == "GC-JOB none":
+				state = noResult(strings.TrimPrefix(line, "GC-JOB "))
 			}
 		}
 	}()
@@ -327,6 +349,9 @@ follow:
 		case "lost":
 			cleanRun(conn, id)
 			return -1, errJobLost
+		case "full":
+			cleanRun(conn, id)
+			return -1, errNoRoom
 		case "none":
 			return -1, notStarted("the job did not start in the build VM")
 		}

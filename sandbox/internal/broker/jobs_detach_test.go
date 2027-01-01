@@ -324,8 +324,9 @@ func faultFixture(t *testing.T, fn func(run int, jr *jobRun, logw *os.File) (int
 
 func TestAFaultOfTheMacGivesASecondRun(t *testing.T) {
 	// The disk was full in the first run; the second run passes.
-	s, e, fw, wd, tok := faultFixture(t, func(run int, _ *jobRun, logw *os.File) (int, error) {
+	s, e, fw, wd, tok := faultFixture(t, func(run int, jr *jobRun, logw *os.File) (int, error) {
 		if run == 1 {
+			jr.use = fullByOthers()
 			_, _ = logw.WriteString("error: unable to write file: No space left on device\n")
 			return 65, nil
 		}
@@ -351,7 +352,9 @@ func TestAFaultOfTheMacGivesASecondRun(t *testing.T) {
 }
 
 func TestAFaultOfTheMacInTheSecondRunIsTold(t *testing.T) {
-	s, e, fw, wd, tok := faultFixture(t, func(_ int, _ *jobRun, logw *os.File) (int, error) {
+	s, e, fw, wd, tok := faultFixture(t, func(_ int, jr *jobRun, logw *os.File) (int, error) {
+		jr.use = &jobUse{ran: true, others: true}
+		jr.use.procs.start, jr.use.procs.most, jr.use.procs.limit = 210, 1330, 1333
 		_, _ = logw.WriteString("posix_spawn failed: Resource temporarily unavailable\n")
 		return 1, nil
 	})
@@ -360,7 +363,7 @@ func TestAFaultOfTheMacInTheSecondRunIsTold(t *testing.T) {
 	w := fw.waitWake(t)
 	got := readResult(t, wd, j.ID)
 	if got.State != JobFailed || got.ExitCode == nil || *got.ExitCode != 1 || got.Fault != faultProcLimit ||
-		!strings.Contains(got.Error, "fault of the Mac") || !strings.Contains(got.Error, "not a fault of the code") {
+		!strings.Contains(got.Error, "fault of the Mac") || !strings.Contains(got.Error, "1330 at the most") || strings.Contains(got.Error, "not a fault of the code") {
 		t.Fatalf("result %+v", got)
 	}
 	if e.runs != 2 || !strings.Contains(w.instruction, "fault of the Mac") {

@@ -88,8 +88,9 @@ free does not take a Linux job, and a Linux job does not hold up a macOS job.
 
 These parts are the same as for a Mac: a job continues when the connection breaks,
 when the broker starts again and when the host agent starts again; a job that ended
-because of a fault of the machine runs a second time; the agent wakes up when all
-its jobs are done, the macOS jobs and the Linux jobs together.
+because of a fault of the machine runs a second time, but not a job that filled the
+disk itself (`docs/macos.md`, "A fault of the Mac is not a result of the job"); the
+agent wakes up when all its jobs are done, the macOS jobs and the Linux jobs together.
 
 ## Problems
 

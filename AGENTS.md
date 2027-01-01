@@ -116,8 +116,10 @@ that a test can catch belongs in a test, not here.
 - Change nothing in a build VM while a job runs there. A quiet log is not a
   hang: the log of a step comes when the step ends.
 - To end a job, use the cancel of the broker, not a kill in the VM.
-- The number of processes in a build VM has a limit that grows with its memory.
-  "Resource temporarily unavailable" means too many Simulators.
+- The number of processes in a build VM has a limit that grows with its memory. But
+  words in a job log ("Resource temporarily unavailable", "No space left on device")
+  prove nothing: a test can print them, also one of this repository. Measure the
+  computer, apart from the log (`vmUse`).
 - `gc-host` reads its config only at its start.
 - The check of a new Mac must not need GitHub: a new user has no token there.
 

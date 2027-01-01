@@ -266,8 +266,8 @@ The broker knows these faults of a Mac:
 |---|---|
 | `mac-no-answer` | The Mac or the build VM did not answer before the job started, or the connection did not come back in 10 minutes |
 | `vm-stopped` | The job script does not run and gave no exit code (the VM stopped during the job) |
-| `disk-full` | The job failed and its log has "No space left on device" |
-| `process-limit` | The job failed and its log has "posix_spawn failed: Resource temporarily unavailable" or "fork: Resource temporarily unavailable" |
+| `disk-full` | The job failed, the disk was full during the job, and the job did not fill it itself (see below) |
+| `process-limit` | The job failed, its log says that no process could start ("fork" or "posix_spawn", "Resource temporarily unavailable"), the script of the job saw the same, and the job did not use all the processes itself |
 
 A job that fails with one of these faults goes back to the front of the
 queue and **runs a second time**. The agent gets no wake-up for the first
@@ -276,7 +276,37 @@ folder, and `result.json` has `"attempt": 2` and the name of the fault.
 After `mac-no-answer` and `vm-stopped`, the Mac gets no new job for 2
 minutes, so the second run goes to a different Mac if one is free. If the
 second run fails with a fault of the Mac also, the job fails with the text
-"fault of the Mac: ... This is not a fault of the code".
+"fault of the Mac: ...". For `disk-full` and `process-limit`, the text has the
+numbers and says that the log can also show failures of the code: the broker knows
+that the computer was full, not that the code is good.
+
+**How the broker knows that the disk was full.** Words in the log are no proof: a test
+can print them. The script of the job reads the free space one time each second,
+from the start to the end of the command. On a Linux machine it also reads the disk
+of Docker, if that is a different one. The numbers go to the broker apart from the log.
+
+| What the script measured | Result |
+|---|---|
+| The lowest free space was more than 2 GiB | The disk was not full. The failure is the result of the job |
+| 256 MiB to 2 GiB | The disk was full only if the log says so too ("no space left on device", in upper or lower case) |
+| Less than 256 MiB | The disk was full |
+
+**Who filled it.** A second run helps only if it was not the job:
+
+| Case | Result |
+|---|---|
+| The command started with less than 15 GiB of free space | A fault of the computer: second run |
+| Other programs took space, and the disk was not full without them | A fault of the computer: second run |
+| The job itself took the space | No second run. The agent gets the free space at the start and at the lowest, and makes the job smaller |
+| The script could not find out who took it, or a different job ran at the same time and gave its space back | A fault of the computer: second run |
+
+The space of a job is: the files that it wrote in the home folder and in the folders
+for temporary files, what it added to Docker, and the space that came back before
+its end. For processes the rule is the same: a job that started with less than half
+of the limit, with no other job, and came to the limit, used them itself.
+
+Known limits: a disk that has space but no more file entries (inodes) is not
+"full" here. A test plan gets this check only when its build failed.
 
 The portal shows, for each Mac, what the last job read in the build VM (the
 free disk space and the number of processes) and the last fault.

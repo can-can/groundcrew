@@ -981,12 +981,13 @@ func TestTheCauseAfterAFaultOfTheMac(t *testing.T) {
 	var mu sync.Mutex
 	var codes []int // of the next runs
 	set := func(c ...int) { mu.Lock(); codes = c; mu.Unlock() }
-	f.jobs.Exec = func(_ context.Context, _ *TartManager, _ *jobRun, logw *os.File) (int, error) {
+	f.jobs.Exec = func(_ context.Context, _ *TartManager, jr *jobRun, logw *os.File) (int, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		c := codes[0]
 		codes = codes[1:]
 		if c == 1 {
+			jr.use = fullByOthers()
 			_, _ = logw.WriteString("No space left on device\n")
 		}
 		return c, nil
