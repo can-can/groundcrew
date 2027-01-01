@@ -99,31 +99,42 @@ func repoPrep(r *wire.Repo, id gitIdentity) string {
 		get + checkout + "rm -f " + incomplete + " && " + head("cloned") + "; fi; } && " +
 		excludeOwn +
 		"{ ! { " + ghNoProxy + "; } || git config --get " + q(key) + " >/dev/null || git config " + q(key) + " " + q(ghHelper) + "; } && " +
-		"{ git config user.name >/dev/null || { git config user.name " + q(id.Name) +
+		// The git config of the run (gitidentity.go) always has a name: it does not count here.
+		"{ ( unset GIT_CONFIG_SYSTEM; git config user.name ) >/dev/null || { git config user.name " + q(id.Name) +
 		" && git config user.email " + q(id.Email) + "; }; } && "
 }
 
-// gitIdentityFor gives the identity for the repository of a run: the user of the code
-// account for this repository, when the broker knows the user. Else it reads the user
-// in the background for the next run.
+// gitIdentityFor gives the identity for the repository of a run (none: for the run): the
+// one of the code account that the broker selects for it.
 func (m *Manager) gitIdentityFor(ctx context.Context, req wire.RunRequest) gitIdentity {
-	c, err := m.Code.Pick(ctx, req.Key, req.AgentName, req.Repo.Name)
+	repo := ""
+	if req.Repo != nil {
+		repo = req.Repo.Name
+	}
+	c, err := m.Code.Pick(ctx, req.Key, req.AgentName, repo)
 	if err != nil || c.Token == "" {
 		return defaultIdentity
 	}
-	if c.app != nil {
-		if c.app.Author.Name == "" {
+	return m.identityOf(c.app, c.Token)
+}
+
+// identityOf gives the identity of a code account: the author of its app, or the user of
+// its token when the broker knows the user. Else it reads the user in the background for
+// the next run.
+func (m *Manager) identityOf(app *GitHubApp, token string) gitIdentity {
+	if app != nil {
+		if app.Author.Name == "" {
 			return defaultIdentity
 		}
-		return c.app.Author
+		return app.Author
 	}
-	if m.GitHubUser == nil {
+	if token == "" || m.GitHubUser == nil {
 		return defaultIdentity
 	}
-	if id, ok := m.GitHubUser.Identity(c.Token); ok {
+	if id, ok := m.GitHubUser.Identity(token); ok {
 		return id
 	}
-	m.GitHubUser.Refresh(c.Token)
+	m.GitHubUser.Refresh(token)
 	return defaultIdentity
 }
 

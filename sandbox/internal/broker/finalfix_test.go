@@ -36,7 +36,7 @@ func TestEnvFileDropsDenylistAndForcesTelemetryOff(t *testing.T) {
 	if _, err := m.StartRun(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	data := fs.uploads[0].data
+	data := envUpload(t, fs)
 	if strings.Contains(data, "evil") || strings.Contains(data, "PATH=") || strings.Contains(data, "HOME=") || strings.Contains(data, "LD_PRELOAD=") {
 		t.Fatalf("denied key in env file:\n%s", data)
 	}
