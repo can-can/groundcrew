@@ -1237,7 +1237,7 @@ func TestFormatWakeInstructionBoundsAndTail(t *testing.T) {
 			},
 		})
 	}
-	inst := formatWakeInstruction(key.Key{}, "", batch)
+	inst := formatWakeInstruction(key.Key{}, "", batch, nil)
 	if len(inst) > maxWakeInstructionBytes {
 		t.Fatalf("instruction %d bytes > limit %d", len(inst), maxWakeInstructionBytes)
 	}
@@ -1280,7 +1280,7 @@ func TestFormatWakeInstructionServerAccepts(t *testing.T) {
 			inst := formatWakeInstruction(key.Key{}, "", []pendingJob{{dir: dir, job: Job{
 				ID: "f4b7d5ad5642b11b00e471a076d19d9b", State: JobFailed, ExitCode: &ec, Host: "mini", Dir: dir,
 				Error: "exit\x00 status \x1b[1m1", Started: now.Add(-108 * time.Second), Ended: now,
-			}}})
+			}}}, nil)
 			if n := len(strings.TrimSpace(inst)); n == 0 || n > serverMax {
 				t.Fatalf("instruction is %d bytes, the server accepts 1 to %d", n, serverMax)
 			}

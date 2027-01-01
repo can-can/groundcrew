@@ -799,7 +799,7 @@ data: {"id":"9b1e...","method":"task.state","params":{"key":{"platform":"acme","
 
 | Type | When |
 |---|---|
-| `jobs.completed` | All macOS jobs and Linux jobs that the agent waits for ended |
+| `jobs.completed` | All macOS jobs and Linux jobs of the task ended, or one failed some minutes ago and others did not end (docs/macos.md, "When the agent wakes up"). A task can get more than one, each with different jobs |
 | `limit.reset` | The program of the task was at its usage limit and can run again |
 | `artifact.commented` | A person wrote a comment on a page of the task |
 
@@ -1238,7 +1238,7 @@ the portal) cannot send a job:
 `POST /v1/jobs` gets `403` (`JobGrant.NoMacOS`). A Linux job needs an agent of a
 Linux machine (`JobGrant.Linux`). A key of each run kind can
 send a job, also a local task. A run with a key of kind `issue` gets a wake-up
-from Multica when its jobs are done. A different run gets no wake-up (the job
+from Multica when its jobs are done, or some minutes after one failed. A different run gets no wake-up (the job
 has `"wake":false`) and waits with `macos-run wait <ID>`.
 
 | Method, path | Request | Answer |

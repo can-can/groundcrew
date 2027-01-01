@@ -297,7 +297,7 @@ func TestTheNextStepsFitInAWakeUp(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(dir, "artifacts", "test", "summary.txt"), []byte(strings.Repeat("s", 4000)), 0o644))
 		batch = append(batch, pendingJob{dir: dir, job: Job{ID: randomID(), State: JobFailed, Dir: "/work/ws/w/i/workdir/.macos-jobs/" + randomID(), Next: "N1 " + strings.Repeat("n", 2000)}})
 	}
-	s := formatWakeInstruction(key.Key{}, "", batch)
+	s := formatWakeInstruction(key.Key{}, "", batch, nil)
 	if n := strings.Count(s, "Next: N1"); n != len(batch) || len(s) > maxWakeInstructionBytes {
 		t.Errorf("%d next steps in %d bytes", n, len(s))
 	}

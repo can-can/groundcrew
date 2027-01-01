@@ -44,7 +44,8 @@ type savedState struct {
 	Running   []savedJob           `json:"running"`
 	Wakes     []savedWake          `json:"wakes,omitempty"`
 	LastStart map[string]time.Time `json:"last_start,omitempty"`
-	Tries     []savedTry           `json:"tries,omitempty"` // see jobs_tries.go
+	FailWoke  map[string]time.Time `json:"fail_woke,omitempty"` // JobService.failWoke
+	Tries     []savedTry           `json:"tries,omitempty"`     // see jobs_tries.go
 }
 
 func (s *JobService) statePath() string { return filepath.Join(s.StateDir, "state.json") }
@@ -79,7 +80,7 @@ func (s *JobService) save() {
 	if s.StateDir == "" {
 		return
 	}
-	st := savedState{LastStart: s.lastStart, Tries: s.savedTries()}
+	st := savedState{LastStart: s.lastStart, FailWoke: s.failWoke, Tries: s.savedTries()}
 	for _, jr := range s.queue {
 		st.Queue = append(st.Queue, saved(jr))
 	}
@@ -170,6 +171,9 @@ func (s *JobService) Restore(ctx context.Context) {
 	}
 	for owner, t := range st.LastStart {
 		s.lastStart[owner] = t
+	}
+	for owner, t := range st.FailWoke {
+		s.failWoke[owner] = t
 	}
 	s.loadTries(st.Tries)
 	for _, w := range st.Wakes {

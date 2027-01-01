@@ -86,7 +86,7 @@ func TestTheWordsOfAWakeUp(t *testing.T) {
 		for _, j := range jobs {
 			batch = append(batch, pendingJob{job: j})
 		}
-		if text := formatWakeInstruction(key.Key{}, "", batch); !strings.HasPrefix(text, intro) {
+		if text := formatWakeInstruction(key.Key{}, "", batch, nil); !strings.HasPrefix(text, intro) {
 			t.Errorf("%q does not start with %q", text, intro)
 		}
 	}

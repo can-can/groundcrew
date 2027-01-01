@@ -213,7 +213,7 @@ function state(origin, w) {
   const audio = [{ label: { kind: "issue", issue: "DEMO-2", title: "New game: Puffer Breath" }, used: { voice_chars: 941, sounds: 10, music: 2 } }];
   return { upgrades: w.upgrades, now: w.now || now, started: w.started || ago(2), version: w.version || "abc1234", image: "img", platforms: { multica: "Multica", ...w.titles }, backup, doctor, faults, code_needs: w.codeNeeds, sandboxes: [...sandboxes, ...(w.moreSandboxes || [])], macs,
     queue: w.queued ? w.queued : variant === "jobs" ? [job("job-2", "queued", { position: 1 })] : [],
-    last_jobs: variant === "jobs" ? [job("job-0", "passed", { started: ago(3), ended: ago(2.5), exit_code: 0 }), job("job-00", "failed", { started: ago(5), ended: ago(4.5), exit_code: 65 }),
+    last_jobs: w.lastJobs ? w.lastJobs : variant === "jobs" ? [job("job-0", "passed", { started: ago(3), ended: ago(2.5), exit_code: 0 }), job("job-00", "failed", { started: ago(5), ended: ago(4.5), exit_code: 65 }),
       job("job-000", "failed", { started: ago(7), ended: ago(6.5), exit_code: 1, error: "this job filled the disk of the build VM: 38.2 GiB free at the start, 0.0 GiB at the lowest. The broker does not run it again. Use less disk space, then send the job again. The log can also show failures of the code" })] : [],
     logins, limits, lock: w.lock, page_url: variant === "lan" ? "http://localhost:3200" : origin, audio_on: true, connectors_on: !w.noConnectors, audio_limit: { voice_chars: 10000, sounds: 20, music: 3 }, audio,
     test_accounts: [], mobbin: { state: "ok", connected: ago(6), page_url: origin }, clean_up: !!w.cleaning, update: w.update,
@@ -1868,6 +1868,19 @@ async function sample() {
     await p.waitForSelector(".mach");
     const t = await flat(p.locator("#page"));
     for (const x of want) expect(t.includes(x), name + ": no text '" + x + "' in: " + t);
+    expect(!(await cutBoxes(p)).length, name + ": cut or wider than its box: " + (await cutBoxes(p)).join(", "));
+    await full(p, "page-" + name);
+  });
+  // The broker gives 20 last jobs at most, the newest end first. The first one waited for hours, and then it failed.
+  const lastJobs = Array.from({ length: 20 }, (x, i) => job("last-" + i, i % 7 ? "passed" : "failed", { os: "linux", cmd: "bash scripts/test/suites.sh",
+    queued: ago(i ? 1 + i * 0.2 : 9), started: ago(0.5 + i * 0.2), ended: ago(0.1 + i * 0.2), exit_code: i % 7 ? 0 : 1,
+    label: { ...issue, issue: "DEMO-" + (8 + i % 4), title: ["Encrypt the keys on the disk", "Install an update at night", "Correct the text of the sign-in page", "Add the export button"][i % 4] } }));
+  for (const [size, o] of sizes) await check("macs-last-jobs-" + size, "#machines", { ...o, prep: x => { x.lastJobs = lastJobs; } }, async (p, name) => {
+    const rows = sec(p, "Last jobs").locator(".row");
+    await rows.first().waitFor();
+    expect(await rows.count() === 20, name + ": the rows: " + await rows.count());
+    const t = await flat(rows.first());
+    expect(t.includes("DEMO-8") && t.includes("Failed 6 min ago Exit code 1"), name + ": the first row: " + t);
     expect(!(await cutBoxes(p)).length, name + ": cut or wider than its box: " + (await cutBoxes(p)).join(", "));
     await full(p, "page-" + name);
   });

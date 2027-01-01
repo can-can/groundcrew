@@ -27,7 +27,7 @@ The command runs with `bash` in the repo root on the Linux machine.
 
 ## After you send a job
 {{if .Wakes}}
-Send the job or the jobs that you need, then **end your turn** immediately. The broker wakes you when all jobs of this task are done, and the wake-up text has the results. Do **not** call `linux-run wait`, do **not** `sleep`, and do **not** read `linux-run status` or `list` again and again: the broker refuses this while a job is active. If you cancel all your jobs, no wake-up comes.
+Send the job or the jobs that you need, then **end your turn** immediately. The broker wakes you when all jobs of this task are done, and the wake-up text has the results. If a job fails while others still wait or run, the wake-up comes after about 2 minutes: the text then names the jobs that did not end. Cancel each one whose result has no use now (`linux-run cancel <job ID>`), for example because it tests a commit that you will change. For the others, a later wake-up comes. Do **not** call `linux-run wait`, do **not** `sleep`, and do **not** read `linux-run status` or `list` again and again: the broker refuses this while a job is active. If you cancel all jobs that did not end, no more wake-up comes for them.
 
 One exception: if the `next:` line that `linux-run` prints says that this run gets no wake-up, do what that line says.
 {{else}}

@@ -291,8 +291,9 @@ type AdminState struct {
 }
 
 const (
-	maxFaults   = 20
-	maxLastJobs = 5
+	maxFaults = 20
+	// A task can have 6 jobs (DefaultJobPerKey): the last jobs of 3 busy tasks fit.
+	maxLastJobs = 20
 	maxLogView  = 60
 )
 
@@ -574,7 +575,17 @@ func (s *JobService) all() []ownedJob {
 	for _, jr := range s.jobs {
 		out = append(out, ownedJob{s.view(jr), jr.grant.Key})
 	}
-	slices.SortFunc(out, func(x, y ownedJob) int { return y.job.Queued.Compare(x.job.Queued) })
+	slices.SortFunc(out, func(x, y ownedJob) int {
+		switch xd, yd := x.job.done(), y.job.done(); {
+		case xd && yd:
+			return y.job.Ended.Compare(x.job.Ended)
+		case xd:
+			return 1
+		case yd:
+			return -1
+		}
+		return y.job.Queued.Compare(x.job.Queued)
+	})
 	return out
 }
 
