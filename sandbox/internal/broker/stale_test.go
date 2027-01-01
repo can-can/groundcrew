@@ -118,7 +118,8 @@ func TestCurrentSandboxIsResumedAfterRestart(t *testing.T) {
 func TestStaleSandboxWithActiveRunIsKept(t *testing.T) {
 	fs := &fakeSandboxes{}
 	m, _ := newTestManager(t, fs)
-	if _, err := m.StartRun(context.Background(), req(staleDir)); err != nil {
+	first, err := m.StartRun(context.Background(), req(staleDir))
+	if err != nil {
 		t.Fatal(err)
 	}
 	m.cfg.Image = "img:2"
@@ -128,6 +129,15 @@ func TestStaleSandboxWithActiveRunIsKept(t *testing.T) {
 	}
 	if r.SandboxID != "sb-1" || len(fs.deletes) != 0 {
 		t.Fatalf("run in %s, deletes %v", r.SandboxID, fs.deletes)
+	}
+	// After the last run, the next one gets a sandbox with the new image.
+	m.EndRun(first.ID)
+	m.EndRun(r.ID)
+	if r, err = m.StartRun(context.Background(), req(staleDir)); err != nil {
+		t.Fatal(err)
+	}
+	if r.SandboxID != "sb-2" || fs.creates[1].Image != "img:2" {
+		t.Fatalf("the next run in %s with the image %s", r.SandboxID, fs.creates[len(fs.creates)-1].Image)
 	}
 }
 
