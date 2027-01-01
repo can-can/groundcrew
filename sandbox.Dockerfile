@@ -110,9 +110,12 @@ ENV DO_NOT_TRACK=1 \
     NPM_CONFIG_FUND=false \
     NPM_CONFIG_AUDIT=false
 
+# Agents use python3, file, unzip, xxd and ss (iproute2) with no look if they are there. A missing one
+# costs more than a second try: the next commands of the same line run with the old file.
+# No pip: the network rules of a sandbox do not permit PyPI by default.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client ripgrep procps jq less bash \
-    ffmpeg webp bc \
+    ffmpeg webp bc python3 file unzip xxd iproute2 \
     chromium fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/*
 
@@ -170,6 +173,9 @@ RUN printf '%s\n' 'PATH="$PATH:/opt/gc-tools/bin"' > /etc/profile.d/gc-tools.sh 
 ENV HOME=/home/sandbox
 USER sandbox
 WORKDIR /home/sandbox
+
+# No image comes out without one of the small programs, for each type of computer.
+RUN --mount=type=bind,source=scripts/test/sandbox_test.sh,target=/tmp/sandbox_test.sh sh /tmp/sandbox_test.sh
 
 # ---- Stage 3: the programs of other companies ----
 FROM public

@@ -4,7 +4,8 @@
 # prints one line for each suite and the failures. With no name, it runs all:
 #
 #   lint     gofmt, staticcheck, govulncheck
-#   scripts  the tests of the install, update and join scripts, and shellcheck
+#   scripts  the tests of the install, update and join scripts, the small programs of
+#            the sandbox image, and shellcheck
 #   broker   the Go tests of the broker, in parts at the same time
 #   others   the other Go tests
 #   portal   types, format, rules and unit tests of the portal
@@ -61,6 +62,18 @@ parts() {
   return "$bad"
 }
 
+# sandbox_image builds the public part of the sandbox image, and uses its programs with
+# the rights of an agent: no root, no capabilities, no network.
+sandbox_image() {
+  local image="$label-sandbox" code=0
+  docker build --target public -t "$image" -f "$repo/sandbox.Dockerfile" "$repo" || return 1
+  local test=(-v "$repo/scripts/test/sandbox_test.sh":/sandbox_test.sh:ro --network none "$image" sh /sandbox_test.sh)
+  docker run --rm --cap-drop ALL --security-opt no-new-privileges "${test[@]}" &&
+    docker run --rm --user 0 "${test[@]}" --each-missing || code=1
+  docker rmi "$image" >/dev/null
+  return "$code"
+}
+
 scripts() {
   local on=(docker run --rm -v "$repo":/gc:ro)
   part onboard "${on[@]}" alpine:3 sh /gc/scripts/test/onboard_test.sh &
@@ -86,7 +99,8 @@ scripts() {
   part skill-bash32 "${on[@]}" bash:3.2 bash -c 'apk add -q git nodejs curl; ln -sf /usr/local/bin/bash /bin/sh; node --test /gc/scripts/test/skill_test.mjs' &
   part join "${on[@]}" --network none bash:3.2 bash /gc/scripts/test/join_test.sh &
   part join-linux "${on[@]}" --network none bash:3.2 bash /gc/scripts/test/join_linux_test.sh &
-  part shellcheck "${on[@]}" -w /gc koalaman/shellcheck:stable -S warning linux/join.sh adapters/multica/check-instructions.sh scripts/programs.sh scripts/lib-programs.sh scripts/lib-release.sh scripts/lib-helper.sh scripts/release.sh scripts/release-list.sh scripts/test/release_test.sh scripts/test/release_sh_test.sh scripts/test/install_real.sh scripts/test/programs_there.sh scripts/test/helper_test.sh scripts/lib-host.sh skills/groundcrew/api.sh skills/groundcrew/send.sh install/start.sh install/install.sh scripts/test/start_test.sh scripts/test/install_test.sh scripts/test/suites.sh scripts/test/join_linux_test.sh &
+  part sandbox-image sandbox_image &
+  part shellcheck "${on[@]}" -w /gc koalaman/shellcheck:stable -S warning linux/join.sh adapters/multica/check-instructions.sh scripts/programs.sh scripts/lib-programs.sh scripts/lib-release.sh scripts/lib-helper.sh scripts/release.sh scripts/release-list.sh scripts/test/release_test.sh scripts/test/release_sh_test.sh scripts/test/install_real.sh scripts/test/programs_there.sh scripts/test/helper_test.sh scripts/lib-host.sh skills/groundcrew/api.sh skills/groundcrew/send.sh install/start.sh install/install.sh scripts/test/start_test.sh scripts/test/install_test.sh scripts/test/suites.sh scripts/test/join_linux_test.sh scripts/test/sandbox_test.sh &
   parts
 }
 
