@@ -50,6 +50,7 @@ const code = process.env.PORTAL_URL ? null : require(CHECK + "/code.js");
 const taskPages = process.env.PORTAL_URL ? null : require(CHECK + "/tasks.js");
 const cards = process.env.PORTAL_URL ? null : require(CHECK + "/cards.js");
 const onboardingScreens = process.env.PORTAL_URL ? null : require(CHECK + "/onboarding.js");
+const lockScreens = process.env.PORTAL_URL ? null : require(CHECK + "/lock.js");
 // Chromium says "request failed, ERR_ABORTED" for a fetch that got the answer
 // 204 (no content). That is not a failure: the page got the answer.
 const gave204 = async r => { const a = await r.response().catch(() => null); return !!a && a.status() === 204; };
@@ -214,7 +215,7 @@ function state(origin, w) {
     queue: w.queued ? w.queued : variant === "jobs" ? [job("job-2", "queued", { position: 1 })] : [],
     last_jobs: variant === "jobs" ? [job("job-0", "passed", { started: ago(3), ended: ago(2.5), exit_code: 0 }), job("job-00", "failed", { started: ago(5), ended: ago(4.5), exit_code: 65 }),
       job("job-000", "failed", { started: ago(7), ended: ago(6.5), exit_code: 1, error: "this job filled the disk of the build VM: 38.2 GiB free at the start, 0.0 GiB at the lowest. The broker does not run it again. Use less disk space, then send the job again. The log can also show failures of the code" })] : [],
-    logins, limits, page_url: variant === "lan" ? "http://localhost:3200" : origin, audio_on: true, connectors_on: !w.noConnectors, audio_limit: { voice_chars: 10000, sounds: 20, music: 3 }, audio,
+    logins, limits, lock: w.lock, page_url: variant === "lan" ? "http://localhost:3200" : origin, audio_on: true, connectors_on: !w.noConnectors, audio_limit: { voice_chars: 10000, sounds: 20, music: 3 }, audio,
     test_accounts: [], mobbin: { state: "ok", connected: ago(6), page_url: origin }, clean_up: !!w.cleaning, update: w.update,
     log: [{ at: ago(0.1), text: "run run-1 started for DEMO-12" }, { at: ago(0.3), text: "sandbox key-2 paused" }] };
 }
@@ -246,8 +247,8 @@ const skillsData = w => ({ version: "abc1234", downloaded: w.downloaded, skills:
 // The page Keys (GET /api/keys). w.keysEnding: the GitHub token ends in 12 days.
 const keyRow = (id, title, who, kept, page, more) => Object.assign({ id, title, who, kept, state: "ok", ends: null, since: ago(24 * 12), page }, more);
 const keysData = w => ({
-  store: w.storePlain ? { title: "built-in", place: "On this computer, not encrypted: the key file of the store is not there.", encrypted: false, count: 5 }
-    : { title: "built-in", place: "On this computer, encrypted.", encrypted: true, count: 5 },
+  store: w.storePlain ? { title: "built-in", place: "On this computer, not encrypted: the key file of the store is not there.", encrypted: false, count: 5, ...(w.storeExtra || {}) }
+    : { title: "built-in", place: "On this computer, encrypted.", encrypted: true, count: 5, ...(w.storeExtra || {}) },
   hand_files: w.handFiles || [],
   tools_error: w.toolsDown ? "OpenConnector does not answer, so the keys of the tools are not in this list." : undefined,
   keys: [
@@ -397,6 +398,7 @@ function api(u, body, origin, method) {
   if (p === "/api/sign-out") { w.signedIn = false; return {}; }
   if (p === "/api/state") return w.stateDown ? fail(502, "the broker starts") : { body: state(origin, w) };
   if (p === "/api/keys") return w.keysDown ? fail(502, "the keys are not readable") : { body: keysData(w) };
+  if (p.startsWith("/api/unlock")) { const r = lockScreens.api(w, p, method, json, fail); if (r) return r; }
   if (p === "/api/sessions") return { body: { open: !!w.adminOpen, sessions: w.adminOpen ? [] : w.sessions, passkeys: w.adminOpen ? [] : w.passkeys, passkey_eligible: pkEligible, passkey_rpid: hostName, network: w.network } };
   if (p === "/api/sessions/sign-out-all") { w.sessions = []; w.passkeys = []; w.hasPasskey = false; w.signedIn = false; return {}; }
   if (/^\/api\/sessions\/[a-z0-9]+\/sign-out$/.test(p)) { const id = p.split("/")[3]; if (!w.sessions.some(x => x.id === id)) return fail(404, "This browser is not in the list. It signed out already, or its session ended."); w.sessions = w.sessions.filter(x => x.id !== id); return {}; }
@@ -2349,6 +2351,7 @@ async function sample() {
   await code.checks({ world: () => w, check, expect, reload, full, focusId, flat, sizes, posts, OUT });
   await cards.checks({ world: () => w, check, expect, reload, full, focusId, flat, setupTab, onb, cutBoxes, OUT });
   await onboardingScreens.checks({ world: () => w, check, expect, reload, focusId, focusSet, flat, posts, onb, firstRun, mac, multica, OUT });
+  await lockScreens.checks({ world: () => w, check, expect, full, flat, cutBoxes, OUT });
   // -- Sandboxes of tasks: the task service (with and without the task in the list) and Multica --
   const taskSandboxes = x => {
     x.tasks = [running({ task: "77aa00bb11cc", prompt: "Make the <b>export</b> faster.\nThen run all tests of the app and open a pull request with the result." }), task({ lines: twelveLines })];

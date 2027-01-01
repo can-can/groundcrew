@@ -4,10 +4,12 @@ import { createStore } from "../lib/store.ts";
 export class ApiError extends Error {
   status: number;
   field?: string;
-  constructor(message: string, status: number, field?: string) {
+  data?: Record<string, unknown>;
+  constructor(message: string, status: number, field?: string, data?: Record<string, unknown>) {
     super(message);
     this.status = status;
     this.field = field;
+    this.data = data;
   }
 }
 
@@ -49,7 +51,8 @@ export async function call<T = unknown>(path: string, { method, body }: Options 
   const r = await fetch(path, { method: how, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   if (r.status === 204) return null as T;
   const answer = await dataOf(r);
-  if (!r.ok) throw new ApiError(answer?.error || `The broker gave the status ${r.status}.`, r.status, answer?.field);
+  if (!r.ok)
+    throw new ApiError(answer?.error || `The broker gave the status ${r.status}.`, r.status, answer?.field, answer);
   if (answer === undefined) throw new ApiError("The answer of the broker did not arrive complete.", 0);
   return answer as T;
 }

@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -40,8 +39,11 @@ const (
 // of the broker, and requests with its acks and answers.
 type Adapters struct {
 	ManifestDir string // <platform>/manifest.json
-	SecretsDir  string // adapter_<platform>_token
+	TokenDir    string // <platform>/token: the adapter makes it, only in memory ("": none)
+	SecretsDir  string // adapter_<platform>_token of an older version
 	Dir         string // <platform>/off and <platform>/events
+	// Key gives an adapter the key for the files with its tokens (LockService.AdapterKey).
+	Key func(platform string) (hexKey string, seal bool, err error)
 	// Stopping closes when the broker stops (nil: never).
 	Stopping <-chan struct{}
 	// Removed gets the name of a platform that the person took away (nil: nobody).
@@ -93,7 +95,7 @@ func (a *Adapters) Load() (out []Platform) {
 		if r := m.Relay; r != nil {
 			p.relay = [2]string{os.Getenv(r.From), r.To}
 			if err := ValidateRelayURL(p.relay[0]); err != nil {
-				if a.token(name) != "" { // else it is not installed
+				if a.added(name) { // else it is not installed
 					log.Printf("adapters: the sandboxes of %s have no address of the platform: %s: %v", name, r.From, err)
 				}
 				p.relay[0] = ""
@@ -133,22 +135,11 @@ func (a *Adapters) installed(name string) *remotePlatform {
 	return nil
 }
 
-// token reads the file each time, so a new token and a deleted one count at once.
-// It is empty when there is no good token.
-func (a *Adapters) token(platform string) string {
-	if a == nil || !key.ValidPlatform(platform) {
-		return ""
-	}
-	b, _ := os.ReadFile(filepath.Join(a.SecretsDir, "adapter_"+platform+"_token"))
-	if t := strings.TrimSpace(string(b)); len(t) >= adapterTokenMin {
-		return t
-	}
-	return ""
-}
-
+// tokenOK reads the files each time, so a new token and a deleted one count at once.
 func (a *Adapters) tokenOK(platform, token string) bool {
-	want := a.token(platform)
-	return want != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1
+	return slices.ContainsFunc(a.tokens(platform), func(want string) bool {
+		return subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1
+	})
 }
 
 // platformOf gives the installed platform that has the token, or nil.
@@ -205,6 +196,7 @@ func (a *Adapters) routes(mux *http.ServeMux) {
 		}
 	}
 	mux.HandleFunc("GET /v1/adapters/{platform}/stream", auth(a.stream))
+	mux.HandleFunc("GET /v1/adapters/{platform}/key", auth(a.getKey))
 	mux.HandleFunc("POST /v1/adapters/{platform}/ack", auth(a.postAck))
 	mux.HandleFunc("POST /v1/adapters/{platform}/calls/{id}", auth(a.postAnswer))
 	mux.HandleFunc("PUT /v1/adapters/{platform}/off", auth(a.putOff))

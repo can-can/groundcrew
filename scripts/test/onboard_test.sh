@@ -50,9 +50,9 @@ json '[.steps[].who] | unique | join(",")' terminal
 json '.steps[0] | has("do")' false
 json '.steps[1].do' "sh scripts/onboard.sh install"
 
-new_case "status: a key file is empty"
+new_case "status: the folder for the sign-ins is not there"
 with_settings
-: > "$repo/secrets/broker_token"
+rm -r "$repo/secrets"
 onboard status
 json .next settings
 
@@ -350,7 +350,7 @@ export FAKE_SETUP
 onboard install
 eq "$code" 0 "exit code"
 eq "$(keys_sum)" "$before" "the key files after install"
-[ -s "$repo/secrets/connector.env" ] || fail "setup.sh did not run"
+[ -s "$repo/opensandbox/sandbox.toml.local" ] || fail "setup.sh did not run"
 before="$(all_sum)"
 onboard install
 eq "$code" 0 "exit code of the second install"
@@ -1100,10 +1100,6 @@ chmod 0777 "$FAKE_DOCKER"
 chmod 0666 "$FAKE_DOCKER/log"
 chmod 0700 "$repo/secrets"
 status_as_nobody() { out="$(su -s /bin/sh nobody -c "sh '$repo/scripts/onboard.sh' status" 2>"$tmp/err")"; }
-status_as_nobody
-json .next settings
-called "run --rm --network none -v $repo:/gc:ro alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f sh -c test -s /gc/secrets/broker_token && test -s /gc/secrets/opensandbox.env"
-touch "$FAKE_DOCKER/secrets_there"
 status_as_nobody
 json .next services
 

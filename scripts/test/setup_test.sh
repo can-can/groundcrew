@@ -58,8 +58,17 @@ cannot() { ! as "$1" "$2" || fail "user $1 can: $2"; }
 owner_of() { stat -c '%u:%g' "$repo/$1"; }
 mode_of() { stat -c '%a' "$repo/$1"; }
 
+# The files of an older version. setup.sh keeps them, but it makes none of them.
 env_files="secrets/opensandbox.env secrets/connector.env"
-key_files="secrets/broker_token secrets/store_key secrets/connector_runtime_token secrets/connector_admin_token secrets/connector_encryption_key"
+key_files="secrets/broker_token secrets/connector_runtime_token secrets/connector_admin_token"
+
+# old_files puts the files of an older version into secrets/.
+old_files() {
+  for f in $env_files $key_files; do
+    echo "a value of the old version in $f" > "$repo/$f"
+    chown 1000:1000 "$repo/$f"
+  done
+}
 
 # new_repo starts a case with a repository folder that belongs to $1 (uid:gid).
 new_repo() {
@@ -85,25 +94,32 @@ setup() {
 keys_sum() { (cd "$repo" && cat $key_files $env_files | sha256sum); }
 
 # check_owners checks what each user can do. $1 is the uid:gid of the owner of
-# the repository folder.
+# the repository folder. $2 is "old" for an installation with the files of an older version.
 check_owners() {
   uid="${1%:*}"
   eq "$(owner_of .env)" "$1" "the owner of .env"
   eq "$(owner_of opensandbox/sandbox.toml.local)" "$1" "the owner of sandbox.toml.local"
   eq "$(owner_of secrets)" "1000:${1#*:}" "the owner of secrets/"
   eq "$(mode_of secrets)" 710 "the mode of secrets/"
+  if [ "${2:-}" != old ]; then
+    eq "$(ls -A "$repo/secrets")" "" "the files in secrets/ of a new installation"
+  fi
   for f in $env_files; do
+    [ "${2:-}" = old ] || break
     eq "$(owner_of "$f")" "$1" "the owner of $f"
     eq "$(mode_of "$f")" 600 "the mode of $f"
     can "$uid" "cat $f >/dev/null"
   done
   for f in $key_files; do
+    [ "${2:-}" = old ] || break
     eq "$(owner_of "$f")" "1000:1000" "the owner of $f"
     eq "$(mode_of "$f")" 600 "the mode of $f"
     can 1000 "cat $f >/dev/null"
     [ "$uid" = 1000 ] || [ "$uid" = 0 ] || cannot "$uid" "cat $f >/dev/null"
   done
   [ ! -e "$repo/secrets/broker_admin_key" ] || fail "setup.sh created secrets/broker_admin_key"
+  [ ! -e "$repo/secrets/store_key" ] || fail "setup.sh created secrets/store_key on fresh install"
+  [ ! -e "$repo/secrets/connector_encryption_key" ] || fail "setup.sh created secrets/connector_encryption_key on fresh install"
   for other in 1002 1003; do
     # The user 1003 is in the group of the user 1001.
     for f in $env_files $key_files; do cannot "$other" "cat $f >/dev/null"; done
@@ -125,23 +141,24 @@ for owner in 1001:2001 1000:1000 0:0; do
   case_name="setup.sh: a second run on an old installation of $owner"
   cases=$((cases + 1))
   chown 0:0 "$repo/.env" "$repo/opensandbox/sandbox.toml.local"
+  old_files
   chown -R 1000:1000 "$repo/secrets"
   chmod 0700 "$repo/secrets"
   # The sums let a failure print no key.
   before="$(keys_sum)"
   setup
   eq "$(keys_sum)" "$before" "the key files after a second run"
-  check_owners "$owner"
+  check_owners "$owner" old
 done
 
-new_repo 1001:2001 "setup.sh: the token of an adapter"
+new_repo 1001:2001 "setup.sh: the files of an adapter"
 echo "COMPOSE_FILE=compose.yml:adapters/acme/compose.yml:/x/compose.macos.yml" > "$repo/.env"
 mkdir -p "$repo/adapters/acme" "$repo/secrets"
 cat > "$repo/adapters/acme/compose.yml" <<'END'
 services:
   acme-adapter:
     volumes:
-      - ./secrets/adapter_acme_token:/run/secrets/adapter_token:ro
+      - adapter_acme_mem:/run/gc-adapter
       - ./secrets/acme_key:/run/secrets/acme_key:ro
       - ./secrets/acme_none:/run/secrets/acme_none:ro
       - acme_data:/data
@@ -151,13 +168,18 @@ setup
 eq "$(cat "$repo/secrets/acme_key")" "a key of the person" "a file of the person"
 [ -f "$repo/secrets/acme_none" ] && [ ! -s "$repo/secrets/acme_none" ] || fail "no empty file for a mount"
 eq "$(owner_of secrets/acme_none) $(mode_of secrets/acme_none)" "1000:1000 600" "the owner and the mode of the empty file"
-token="secrets/adapter_acme_token"
-eq "$(owner_of "$token") $(mode_of "$token")" "1000:1000 600" "the owner and the mode of $token"
-eq "$(wc -c < "$repo/$token" | tr -d ' ')" 64 "the size of the token"
-before="$(sha256sum < "$repo/$token")"
+eq "$(find "$repo/secrets" -name 'adapter_*' | wc -l | tr -d ' ')" 0 "the number of tokens on the disk"
+echo "the token of an older version" > "$repo/secrets/adapter_acme_token"
 setup
-eq "$(sha256sum < "$repo/$token")" "$before" "the token after a second run"
-eq "$(find "$repo/secrets" -name 'adapter_*' | wc -l | tr -d ' ')" 1 "the number of tokens"
+eq "$(cat "$repo/secrets/adapter_acme_token")" "the token of an older version" "the token of an older version"
+
+new_repo 1001:2001 "setup.sh: preserves existing legacy store_key and connector_encryption_key until upgrade finishes"
+mkdir -p "$repo/secrets"
+echo "1111111111111111111111111111111111111111111111111111111111111111" > "$repo/secrets/store_key"
+echo "2222222222222222222222222222222222222222222222222222222222222222" > "$repo/secrets/connector_encryption_key"
+setup
+eq "$(cat "$repo/secrets/store_key")" "1111111111111111111111111111111111111111111111111111111111111111" "legacy store_key kept"
+eq "$(cat "$repo/secrets/connector_encryption_key")" "2222222222222222222222222222222222222222222222222222222222222222" "legacy connector_encryption_key kept"
 
 new_repo 1001:2001 "add-mac.sh: .env stays with the owner of the repository"
 setup

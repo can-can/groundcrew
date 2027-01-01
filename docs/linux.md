@@ -49,8 +49,26 @@ firewall, and permit only the Docker host at port 8093 and the DNS server.
 The command gets `linux/join.sh` and the host agent `gc-host` from your broker. It
 checks the machine first; a check that fails does not use the code. Then it
 installs the host agent as a service of the user (`gc-host.service`). It uses
-`sudo` for one step only, and only if it must: `loginctl enable-linger`, so that
-the service runs also when the user is not signed in.
+`sudo` for two steps only, and only if it must: `loginctl enable-linger`, so that
+the service runs also when the user is not signed in, and the steps for a TPM.
+
+**The token of the machine is not in a file on its disk.** The command looks for a TPM 2,
+a chip that keeps keys:
+
+- **With a TPM**, the token is encrypted for this TPM (`/etc/groundcrew`). A system service
+  puts it into `/run`, which is memory, at each start. The machine connects by itself.
+- **With no TPM**, the token is only in memory. After a restart of the machine, the portal
+  says that it waits for your permission. Select **Allow** on the page Now or Machines, and
+  the machine gets a new token. Only the first 4 characters of the question are on the page and
+  in the log of the host agent: when the page shows more than one question for a machine,
+  compare them.
+
+The file `~/.config/gc-host/ask` lets the machine ask. It gives no access. A new start of
+the service alone needs no permission: the token is in memory still.
+
+A machine that joined with an older version has its token in `~/.config/gc-host/token` and
+works as before. The page Machines says it. Select "New code" and run the new command on the
+machine: it takes the file away.
 
 Groundcrew then runs the job `docker version` on the machine. When it passes, the
 machine is ready. The selected agents get the skill `linux-run` at their next run.
@@ -98,11 +116,23 @@ agent wakes up when all its jobs are done, the macOS jobs and the Linux jobs tog
 |---|---|
 | "this user cannot use Docker" | `sudo usermod -aG docker <user>`, sign out, sign in, and run the join command again. |
 | "the systemd of the user does not answer" | Sign in as this user with SSH or on the screen, not with `su`. |
+| The page says that the machine waits for your permission | It started again and has no TPM. Select "Allow". If you did not start it again, look at the machine first. |
 | The page says "Not connected" | Is the machine on? Can it reach the Docker host at port 8093? Read the log of the service. |
 | A job fails with "permission denied" for Docker after you changed the groups | Start the service again: `systemctl --user restart gc-host.service`. If it does not help, restart the machine: the systemd of the user keeps the old groups. |
 
 ## Known limits
 
+- **Unlock on a Linux host running Groundcrew itself:** when Groundcrew runs on
+  Linux with a TPM2 chip (`systemd-creds has-tpm2`), `groundcrew unlock --setup`
+  seals the master key with `systemd-creds encrypt --with-key=tpm2` and installs a
+  systemd timer to unlock automatically at boot. This is tested with real restarts of a
+  virtual machine that has a TPM in software (`scripts/test/tpm_real.sh`); a real TPM
+  chip is not yet verified. On Linux
+  without TPM2, Groundcrew never falls back to a disk-resident host key — it uses
+  a passphrase (>= 12 characters) that you enter after each reboot.
+- **Swap on a kernel before 6.4** (for example Debian 12): such a kernel cannot keep a
+  memory file out of the swap space, so `scripts/setup.sh` writes `GC_KEYS_NOSWAP=`
+  in `.env`. If this computer swaps to a disk, encrypt the swap space.
 - **A return to a version from before the Linux machines.** That version does not
   know the system of a machine and uses a Linux machine as a Mac: its macOS jobs
   can then fail. Remove the Linux machines in the portal before you go back.
@@ -117,6 +147,11 @@ agent wakes up when all its jobs are done, the macOS jobs and the Linux jobs tog
 With tests in containers: the queue for each system, the permissions, the join, the
 check, the clean-up of Docker, and the join script with fake programs
 (`scripts/test/join_linux_test.sh`).
+
+In a virtual machine with Debian 13 and a TPM in software (`scripts/test/tpm_real.sh`):
+the join, a restart with the token from the TPM, and the same disk with a different TPM:
+the machine asks, and works after Allow. In a container with systemd and no TPM
+(`scripts/test/runs_real.sh`): a restart, the question and Allow.
 
 In a virtual machine with Ubuntu (26 December 2026): the join, the check, and the job of
 an agent that worked on an issue of Multica. The end of the job woke the agent, and the

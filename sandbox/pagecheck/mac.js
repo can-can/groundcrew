@@ -58,7 +58,7 @@ function onb(w) {
   return { ...w.onb, addresses: w.addresses || [ADDRESS, "10.0.0.5"], mac: m ? { name: m.name, film: !!m.film } : null, more: { ...w.onb.more, macos: m ? m.steps : steps([{}, {}, {}, {}, {}, {}]) } };
 }
 // stateMacs gives the Macs for the state of the page.
-const stateMacs = w => w.macs.macs.map(m => ({ name: m.name, os: m.os, online: m.steps[1].state === "done" && m.steps[2].detail === m.name + " is online.", busy: false, vm_on: false, places: 1, jobs: (w.macJobs || {})[m.name] || [], steps: m.steps.slice(3), film: !!m.film,
+const stateMacs = w => w.macs.macs.map(m => ({ name: m.name, os: m.os, online: m.steps[1].state === "done" && m.steps[2].detail === m.name + " is online.", busy: false, vm_on: false, places: 1, asks: m.asks, jobs: (w.macJobs || {})[m.name] || [], steps: m.steps.slice(3), film: !!m.film,
   note: m.no_image ? { no_image: true } : {} }));
 
 let film = null;
@@ -77,6 +77,13 @@ function api(w, p, method, json, fail) {
   const [, name, act] = p.match(/^\/api\/macs\/([^/]+)(?:\/(.*))?$/), m = l.macs.find(x => x.name === name);
   if (act === "film") return m && m.film && film && !w.noFilm ? { film } : fail(404, "There is no film of this Mac.");
   if (!m) return fail(404, "The list has no Mac " + name + ". Add it in the portal first.");
+  const allow = /^allow\/(.*)$/.exec(act || "");
+  if (allow) {
+    if (!(m.asks || []).some(a => a.id === allow[1])) return fail(409, name + " does not ask now. Look at the page again.");
+    m.asks = undefined;
+    m.steps[2].detail = name + " is online.";
+    return {};
+  }
   if (act === "code") return w.macFault ? fail(...w.macFault) : make(m, q.address);
   if (act === "check") {
     if (w.macFault) return fail(...w.macFault);
@@ -745,6 +752,39 @@ async function checks({ world, b, check, expect, reload, holdRead, full, focusId
     expect(q.includes("bash ~/.config/gc-host/join.sh --uninstall") && !q.includes("Mac"), n + ": the question: " + q);
     await p.click("#mac-sure");
     await p.waitForSelector("text=There are no Linux machines.");
+  });
+  // A Linux machine with no TPM started again: one click brings it back.
+  const askID = "3f2a" + "0".repeat(28), asks = [{ id: askID, code: "3F2A", since: at(-1) }];
+  const asking = () => list(linux("tests-1", "done"));
+  const waits = (l, a) => () => { const v = l(); v.macs[0].asks = a; v.macs[0].steps[2].detail = "tests-1 is not connected now."; return v; };
+  for (const [size, width] of [["1280", 1280], ["390", 390]]) {
+    await check("gc8-linux-asks-now-" + size, "#now", { width, prep: on(waits(asking, asks)) }, async (p, n) => {
+      const row = p.locator('[data-need="ask:tests-1"]');
+      expect((await flat(row)).includes("tests-1 waits for your permission It started again, and its token was only in its memory."), n + ": the text: " + await flat(row));
+      await shot(p, n);
+      await row.locator("button").click();
+      await p.waitForSelector("text=Allowed. The machine connects in a few seconds.");
+      expect(w().calls.join().trim() === "/api/macs/tests-1/allow/" + askID + " {}", n + ": the request: " + w().calls.join());
+      await p.waitForFunction(() => !document.querySelector('[data-need="ask:tests-1"]'));
+    });
+    await check("gc8-linux-asks-machines-" + size, "#machines", { width, prep: on(waits(asking, asks)) }, async (p, n) => {
+      const text = await flat(p.locator(".asks"));
+      expect(text.includes("tests-1 started again and waits for your permission.") && text.includes("Code 3F2A") && !text.includes("computers ask"), n + ": the text: " + text);
+      await shot(p, n);
+      await p.locator(".asks button").click();
+      await p.waitForFunction(() => !document.querySelector(".asks"));
+      expect(w().calls.join().trim() === "/api/macs/tests-1/allow/" + askID + " {}", n + ": the request: " + w().calls.join());
+      await shot(p, n + "-after");
+    });
+  }
+  await check("gc8-linux-two-ask", "#machines", { width: 1280, prep: on(waits(asking, [...asks, { ...asks[0], id: "9c01" + "1".repeat(28), code: "9C01" }])) }, async (p, n) => {
+    const text = await flat(p.locator(".asks"));
+    expect(text.includes("2 computers ask with this name.") && await p.locator(".asks button").count() === 2, n + ": the text: " + text);
+    await shot(p, n);
+  });
+  await check("gc8-token-on-disk", "#machines", { width: 1280, prep: on(() => list(mac("mini-1", "done", { token_on_disk: true }))) }, async (p, n) => {
+    expect((await flat(p.locator("#macbox-mini-1"))).includes("It is in a file on the disk of this Mac. A new join command moves it to the keychain"), n + ": the text");
+    await shot(p, n);
   });
   // A Mac that did not join is no problem of the health.
   for (const [stage, text, bad] of [["waits", "It did not connect for the first time yet", false], ["away", "The broker has no connection to this Mac. Is the Mac on?", true]]) await check("mac-health-" + stage, "#settings/health", { prep: on(one(stage)) }, async (p, n) => {

@@ -345,7 +345,7 @@ func TestProgramCommandWithPrep(t *testing.T) {
 	if got := programCommand(f, "/work/ws/a", argv, wire.ProgramClaude, "PREP && "); got != before+"PREP && exec claude '-p' 'x'" {
 		t.Fatalf("prep: %q", got)
 	}
-	if got := programCommand(f, "/work/ws/a", nil, wire.ProgramCodex, "PREP && "); got != before+"PREP && "+codexAuthLink+"exec codex" {
+	if got := programCommand(f, "/work/ws/a", nil, wire.ProgramCodex, "PREP && "); got != strings.Replace(before, "cd ", loginLink(wire.ProgramCodex)+"cd ", 1)+"PREP && "+codexAuthLink+"exec codex" {
 		t.Fatalf("codex: %q", got)
 	}
 }

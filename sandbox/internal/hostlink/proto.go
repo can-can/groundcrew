@@ -43,6 +43,9 @@ type Hello struct {
 	Op      string   `json:"op"`
 	Version string   `json:"version"`
 	Verbs   []string `json:"verbs"`
+	// TokenStore is where the machine keeps its token: "keychain", "tpm" or "memory".
+	// It is empty when the token is in a file on the disk.
+	TokenStore string `json:"token_store,omitempty"`
 }
 
 // GateResult is the one frame of a gate stream, from the host.

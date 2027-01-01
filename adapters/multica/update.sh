@@ -55,6 +55,9 @@ fi
     [ -z "$old" ] || docker start "$old" >/dev/null
     exit 1
   fi
+  # The old container read the token of the adapter from this file. It stays only until the
+  # move of the keys is done: the older version can come back until then.
+  [ -e secrets/store_key ] || [ -e secrets/connector_encryption_key ] || rm -f secrets/adapter_multica_token
   rm -f .groundcrew/agent-start
   echo "$(compose ps -q multica-agent) $1" > .groundcrew/agent-start
   for _ in 1 2 3 4 5 6; do

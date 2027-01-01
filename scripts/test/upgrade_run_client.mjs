@@ -93,7 +93,7 @@ function sendSignalTerm() {
   stopping = true;
   if (activeSock && !activeSock.destroyed) {
     try {
-      sendFrame(activeSock, 0x01, JSON.stringify({ type: "signal", signal: "TERM" }));
+      sendFrame(activeSock, 0x01, JSON.stringify({ type: "signal", signal: "SIGTERM" }));
     } catch {}
   }
 }
@@ -230,7 +230,7 @@ async function main() {
       workspace_id: "local",
       agent_id: "upgrade-test",
       kind: "task",
-      parent_id: "upgrade-test",
+      parent_id: process.env.RUN_TASK || "upgrade-test",
     },
     program,
     argv,

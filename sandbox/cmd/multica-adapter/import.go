@@ -24,6 +24,7 @@ const (
 	switchFile   = "sandboxes.json"     // the workspaces whose agents use gc-task
 	setupFile    = "multica-setup.json" // what the adapter knows about Multica
 	secretsDir   = "secrets"
+	sealMark     = ".sealed" // the tokens are encrypted
 )
 
 func command(data string, args []string, out io.Writer) error {

@@ -424,6 +424,7 @@ func NewAdminAPI(a *Admin, open bool) *AdminAPI {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	a.keyRoutes(mux, s.auth)
+	a.lockRoutes(mux, s.auth)
 	if a.M != nil {
 		a.M.Code.routes(mux, s.auth, a.PageURL)
 	}
@@ -460,8 +461,8 @@ func NewAdminAPI(a *Admin, open bool) *AdminAPI {
 	if a.Helper != nil {
 		a.Helper.routes(mux, s.auth)
 	}
-	mux.HandleFunc("GET /api/state", s.auth(func(w http.ResponseWriter, _ *http.Request) {
-		adminReply(w, http.StatusOK, a.State())
+	mux.HandleFunc("GET /api/state", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		adminReply(w, http.StatusOK, a.StateFor(r))
 	}))
 	act := func(pattern string, f func(ctx context.Context, id string) error) {
 		mux.HandleFunc(pattern, s.auth(func(w http.ResponseWriter, r *http.Request) {

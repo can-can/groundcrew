@@ -8,8 +8,8 @@ open the portal, and for the [old way](#the-old-way-scriptsadd-macsh).
 > **Verified on one Mac** (19 December 2026; Tart 2.40.1, the Docker engine
 > on the same Mac): the install as a service of the user, the VM image, jobs,
 > the queue, a cancel, a broker stop, a wrong token and a wrong certificate.
-> **Not verified:** the join command and the check of a new Mac on a real Mac,
-> the system service, a Mac on a different computer than the Docker host, and
+> **Not verified:** the join command, the check of a new Mac and the system
+> service on a real Mac (only on a virtual one), a Mac on a different computer than the Docker host, and
 > the mesh option. See
 > [What is verified](#what-is-verified).
 
@@ -369,11 +369,19 @@ its choice on the Mac itself.
 | The secret store of the broker, name `machines-cert` | The certificate that the broker made for the listener, and its private key. The broker makes them one time, and only when `secrets/` has no certificate. An installation from before the secret store has them in the volume `groundcrew-login-store` (`hosts/hosts_cert.pem`, `hosts/hosts_key.pem`): the broker takes them into the store at its first start, so no Mac joins again. |
 | Docker host, `secrets/hosts_tokens` | For Macs of `scripts/add-mac.sh`. One line for each Mac: the name and the SHA-256 of its token. The broker does not have the tokens. |
 | Docker host, `secrets/hosts_cert.pem`, `secrets/hosts_key.pem` | The certificate of `scripts/add-mac.sh` and its private key. When they are there, the broker uses them and not its own. |
-| Docker host, `secrets/mac_<name>.join` | The join file of one Mac: name, broker address, certificate fingerprint and the token. It is only for the install. You can delete it after the install; then a new install needs `--new-token`. |
-| Mac, `~/.config/gc-host/token` | The token, mode 600. The host agent does not start if other users can read the file. |
+| Your copy of the join block of `scripts/add-mac.sh` | Name, broker address, certificate fingerprint and the token. It is only for the install. Delete it after the install; then a new install needs `--new-token`. |
+| Mac, the keychain, item `dev.groundcrew.host-token` | The token. For a service of the user it is in the login keychain. For a system service, which starts before you sign in, it is in the system keychain. |
+| Mac, `~/.config/gc-host/token` | Only on a Mac that joined with an older version: the token, mode 600. The page Machines says it. A new join command moves the token to the keychain and deletes the file. |
 
-No script has a secret in it, and no script prints a token. `secrets/` is
-not in git.
+**What the keychain protects.** The token is not in a file that a copy of the disk or a
+backup shows. The host agent reads it with `/usr/bin/security`, a program of macOS, because our
+program has no certificate of Apple. So each program that runs as you can ask for the
+token too, while the keychain is open. When the login keychain is locked, the host agent waits
+and shows no question. After a restart of the Mac, it connects when you sign in; with a
+system service it connects before that.
+
+No script has a secret in it. Only `scripts/add-mac.sh` prints a token: the join block, one
+time. `secrets/` is not in git.
 
 **What a build VM can reach.** Tart gives a VM its default network (NAT
 through the Mac). So a build VM can reach the internet, **and also the
@@ -576,6 +584,9 @@ bash ~/.config/gc-host/install-host-agent.sh --status
 bash ~/.config/gc-host/install-host-agent.sh --uninstall
 ```
 
+**With SSH**, the login keychain is locked. Open it first, or the join command stops before
+it uses the code: `security unlock-keychain ~/Library/Keychains/login.keychain-db`.
+
 **Do not mix the two ways on a new installation.** `scripts/add-mac.sh` makes
 its own certificate in `secrets/`, and the broker uses that one from its next
 start. Then each Mac that joined before must join again. The broker log says
@@ -602,9 +613,26 @@ From the repository root. `<name>` is your label for the Mac (a-z, 0-9, `-`).
 docker run --rm -v "$PWD":/gc -w /gc alpine:3 sh scripts/add-mac.sh <name> --broker <broker address for the Mac>
 ```
 
-The script makes the certificate (the first time), the token of this Mac
-and the join file `secrets/mac_<name>.join`, and sets `GC_MACOS_HOSTS` in
-`.env`. It prints the next commands. A second run changes nothing.
+The script makes the certificate (the first time), generates the token of this
+Mac, writes only its SHA-256 hash to `secrets/hosts_tokens`, removes any legacy
+`secrets/mac_<name>.join`, sets `GC_MACOS_HOSTS` in `.env`, and prints the join
+block **once** to stdout (never saved in `secrets/`). Save it to a temporary
+file on the Mac, run `install-host-agent.sh`, and delete the temporary file.
+A second run without `--new-token` keeps the existing hash and prints no token.
+
+## Unlock service on the Mac running Groundcrew
+
+When Groundcrew itself runs on a Mac, `groundcrew install`, `groundcrew update`,
+and `groundcrew unlock --setup` store the secret store master key in the macOS
+login keychain via built-in `/usr/bin/security` (with `-T /usr/bin/security` so
+other programs are refused and `/usr/bin/security` never pops up an approval
+dialog) and verify it by reading it back. A LaunchAgent
+(`~/Library/LaunchAgents/dev.groundcrew.unlock.<id>.plist`) checks every 30
+seconds and automatically unlocks Groundcrew after a Mac restart or outer
+container restart once you sign in. If the keychain is locked, the portal says
+so and the LaunchAgent retries every 30 seconds without showing a dialog.
+To unlock manually or recover on a new Mac, run `groundcrew unlock` or
+`groundcrew unlock --recovery`.
 
 ### 2. On the Docker host: say which agents can send jobs, and start
 
@@ -713,9 +741,9 @@ build of the host agent runs, and the host agent starts no build when
 
 ### 4. On the Mac: install the host agent
 
-Copy `secrets/mac_<name>.join` from the Docker host to the Mac in a private
-way (for example `scp`, or AirDrop). On a Linux Docker host the file belongs
-to uid 1000; read it with that user or with `sudo`. Then:
+Step 1 printed the join block one time. Save it on the Mac in a file that only you can
+read, for example `mac_<name>.join`, and move it in a private way (for example `scp`, or
+AirDrop). An older version wrote this file into `secrets/` on the Docker host. Then:
 
 ```sh
 bash macos/install-host-agent.sh /path/to/mac_<name>.join
@@ -727,13 +755,13 @@ This one command:
    If the Mac has none of the two, build it on the Docker host and give it
    with `--binary`:
    `docker run --rm -v "$PWD":/gc -w /gc golang:1.26.12 sh macos/build-host-agent.sh`
-2. writes the configuration and the token to `~/.config/gc-host/`;
+2. writes the configuration to `~/.config/gc-host/`, and the token to the keychain;
 3. installs the launchd service `dev.groundcrew.gc-host` (it asks for the
    admin password one time, for the system service);
 4. waits for the connection and prints the state of the service and the last
    log lines.
 
-Then delete the copy of the join file on the Mac.
+Then delete the join file on the Mac: it has the token.
 
 Options: `--broker host:port`, `--binary`, `--tart-bin`, `--base-image`,
 `--log-dir`, `--user-service`, `--print` (shows the files and changes nothing).
@@ -824,6 +852,8 @@ other Macs, makes the copy `macs.json.bad`, and says this in the log.
 | The build of the VM image fails | The cause is at the end of `~/Library/Logs/groundcrew/image-build.log` on the Mac. After the correction, select "Try again" on the page. |
 | The check says "The Mac gives a fault each time that Groundcrew asks for its VM image" | The host agent cannot start the build, or cannot read the VMs of Tart. The text has the cause. Correct it on the Mac. Then the check continues, or select "Try again". |
 | The check says "This Groundcrew does not have the files of the sample test" | The broker image is not complete. Run `sh scripts/onboard.sh update`. |
+| The log of the host agent says that it waits for the keychain | The login keychain is locked. Sign in on the screen of the Mac, or run `security unlock-keychain ~/Library/Keychains/login.keychain-db`. |
+| The log says that the keychain has no token | Somebody deleted the item. Select "New code" on the page Machines and run the new command on the Mac. |
 | A job fails with "no base image" | Build the VM image (step 3), or give the right name with `--base-image`. |
 | A job fails with "VM ... did not start" | macOS permits two macOS VMs at the same time on one Mac. Stop a different VM. |
 | The broker does not start: "no host agent token for the Mac ..." | `GC_MACOS_HOSTS` has a name that is not in `secrets/hosts_tokens`. Run step 1 for that name. |
@@ -959,11 +989,10 @@ job as "running".
 
 Not verified:
 
-- The join command on a real Mac: the `curl` of macOS with the pin and TLS 1.3,
-  the check of the session on the screen, and the Local Network question after a
-  second join.
-- 3: the system service (it needs the admin password) and a start of the
-  Mac with no login.
+- The join command on a real Mac, with the Local Network question after a second
+  join. In a virtual Mac with macOS 26 (`scripts/test/mac_real.sh`) the join command,
+  the token in the keychain, the system service and the uninstall work.
+- 3: a start of a real Mac with no login.
 - 11: what a build VM can reach on the LAN.
 - A Mac that is a different computer than the Docker host, and the mesh
   option.

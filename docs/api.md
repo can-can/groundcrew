@@ -49,11 +49,12 @@ token:
 
 | Token | Who has it | Good for |
 |---|---|---|
-| **Broker token**: `secrets/broker_token` | The `groundcrew` command | The routes of the runs with keys of the platform `local`, and all other routes in the table below, but not `/v1/adapters/...`. Also the runs with keys of `multica`: a Multica daemon from before its adapter uses this token until it has its new container. |
-| **Platform token**: `secrets/adapter_<platform>_token`, at least 32 characters | The adapter of this platform | The routes of the runs with keys of this platform, `POST /v1/probes`, `POST /v1/skills/render`, and `/v1/adapters/<platform>/...` |
+| **Broker token**: `broker_token` in the memory volume `cli_mem`, new after each start of the computer | The `groundcrew` command | The routes of the runs with keys of the platform `local`, and all other routes in the table below, but not `/v1/adapters/...`. Also the runs with keys of `multica`: a Multica daemon from before its adapter uses this token until it has its new container. |
+| **Platform token**: `token` in the memory volume of the adapter, at least 32 characters. The adapter makes it at its start | The adapter of this platform | The routes of the runs with keys of this platform, `POST /v1/probes`, `POST /v1/skills/render`, and `/v1/adapters/<platform>/...` |
 
 The broker reads the file of a platform token at each request, so a new, changed
-or deleted file counts at once. A platform token is good only when the platform
+or deleted file counts at once. After an update from an older version, the files
+`secrets/broker_token` and `secrets/adapter_<platform>_token` count too, until the move ends. A platform token is good only when the platform
 has a manifest. For an adapter, a run of a different platform is a run that is not
 there (`404`).
 
@@ -429,7 +430,7 @@ Run it in a container on the compose network (the port is not published).
 
 ```sh
 curl -sS -X POST http://broker:8090/v1/runs \
-  -H "X-GC-Token: $(cat /run/secrets/broker_token)" \
+  -H "X-GC-Token: $(cat /run/gc-cli/broker_token)" \
   -H "Content-Type: application/json" \
   -d '{"key":{"workspace_id":"local","agent_id":"claude","kind":"task","parent_id":"demo1"},
        "program":"claude",
@@ -761,6 +762,18 @@ Each route needs the platform token.
 | `PUT` | `/v1/adapters/{platform}/files/{id}` | File bytes (50 MB at most) | `204` (stage a file before answering `task.tool`); `413` when too large or too many staged files |
 
 `404` also tells that the platform has no good manifest.
+
+#### The key of an adapter
+
+`GET /v1/adapters/{platform}/key` gives `{"key":"<64 hexadecimal characters>","seal":true}`: the
+key for the tokens that the adapter keeps on its volume. It is in the secret store, one for each
+platform, and the adapter keeps it only in memory.
+
+- `seal` is `false` until the keys of Groundcrew left the disk. The adapter then writes plain
+  files, as an older version does, because that version can come back. When `seal` is
+  `true`, the adapter encrypts its files (`internal/seal`, AES-256-GCM, bound to the name of the file).
+- `423`: the secret store is locked. The adapter asks again.
+- `404`: an older broker, which has no such key.
 
 #### The stream
 
@@ -1097,7 +1110,7 @@ Code: `connector_admin.go` (`ConnectorAdmin.Allow`).
 > before it runs an action. Verified with unit tests, and on 15 December 2026 from
 > a real sandbox on the test engine (a write action got 403, a read action
 > went to the connector, the call log had the two calls). The rule needs the admin token of the connector
-> (`secrets/connector_admin_token`, written by `scripts/setup.sh`). If that
+> (`admin_token` in the memory volume `connector_mem`, made by `key-holder`). If that
 > file is missing or empty, the broker applies no rule and an agent can run
 > each action.
 
@@ -1500,6 +1513,7 @@ agents of `.env` that can send jobs to all Macs. Each entry of `macs` has:
 | `film` | The time of the sample test with the film, or `null` |
 | `old_agent` | The host agent cannot tell the state of the VM image |
 | `code_until` | The end of the open join code of this Mac: the `until` of its join command. `null`: the code was used or ended, or there is none |
+| `token_on_disk` | `true`: the host agent has its token in a file, because it joined with an older version. A new join moves it. Not there: no |
 
 The code of the check and the film is in `maccheck.go` (`MacCheck`). In `GET /api/state`,
 each entry of `macs` has `steps` (the three steps `mac_image`, `mac_first_job`
@@ -1514,6 +1528,11 @@ A Linux machine:
   Mac of `.env`.
 - Its entries in `GET /api/macs` and `GET /api/state` have `"os":"linux"`. A Mac has
   no `os`.
+- With no TPM, it asks for a new token after a restart. Its entry in `GET /api/state` then
+  has `asks`, only while the machine is not connected: `[{"id","code","since"}]`. `code` is the
+  start of the ID, and is in the log of the machine too. `POST /api/macs/{name}/allow/{id}` with
+  the body `{}` permits one: `204`, `409` when it is not open now, or `404` for a name that is not known. The machine then gets its
+  token at its next question, for 10 minutes at most.
 - From the limits, only `jobs` has an effect.
 - It has four steps: `mac_added`, `mac_agent`, `mac_online` and `mac_first_job`. The
   check takes only the step `job`.
@@ -1537,7 +1556,12 @@ one more ends the oldest one.
 | `GET` | `/v1/join/install.sh` | The install script (`macos/install-host-agent.sh`) |
 | `GET` | `/join-linux.sh` | The same for a Linux machine (`linux/join.sh`) |
 | `GET` | `/v1/join/gc-host-linux-amd64`, `/v1/join/gc-host-linux-arm64` | The host agent for a Linux machine |
-| `POST` | `/v1/join` | Body `{"code":"XXXX-XXXX"}`, and `"os":"linux"` from a Linux machine. `409` for the code of a computer with a different system; this code then ended. `200` with `{"name","token","cert_sha256"}`. `403` with one text for a code that is wrong, was used, is too old, or ended after too many bad codes: 10 bad codes in 10 minutes end all open codes. |
+| `POST` | `/v1/join` | Body `{"code":"XXXX-XXXX"}`, and `"os":"linux"` from a Linux machine. `409` for the code of a computer with a different system; this code then ended. A Linux machine also sends `"ask"`, the SHA-256 of the key with which it can ask later. `200` with `{"name","token","cert_sha256"}`. `403` with one text for a code that is wrong, was used, is too old, or ended after too many bad codes: 10 bad codes in 10 minutes end all open codes. |
+
+| `POST` | `/v1/join/ask` | A machine that has no token asks for one (`hostlink/ask.go`). Body `{"name","key","id"}`: the key of the file `ask`, and a random ID of 32 hexadecimal characters for this question. It asks again each 5 seconds. `202`: the owner did not permit it yet. `200` with `{"token"}`: a new token; the one before it ends when the machine connects. `403` for a name or a key that is not known. `429`: more than 4 questions are open. |
+
+The first message of a host agent has `token_store`: `keychain`, `tpm` or `memory`. An older one
+does not send it, and then its token is in a file.
 
 #### Sign-in of a program
 
@@ -1789,7 +1813,7 @@ It has names, places and times, and no value of a key.
 
 | Field | Content |
 |---|---|
-| `store` | The secret store of the installation: `title` (`Built-in store`), `place` (a sentence), `encrypted`, `count` (the secrets in it), and `error` when the store does not answer |
+| `store` | The secret store of the installation: `title` (`built-in`), `place` (a sentence), `encrypted`, `count` (the secrets in it), `error` when the store does not answer, plus key custody fields `key_mode` (`mac_keychain`, `linux_tpm`, `passphrase`, `disk`, `ephemeral`, `unencrypted`), `key_place`, `key_tag` (`Automatic`, `Passphrase`, `On disk`), `has_recovery`, `recovery_at`, `recovery_remind`, and `can_type_secret` |
 | `keys` | One row for each key, in this order: the sign-in of each agent program, the code accounts, the GitHub token files of one agent, the Mobbin sign-in, the ElevenLabs key, the two certificate keys of the broker, the key of each connected tool, the tokens of each task platform, each Mac and Linux machine |
 | `hand_files` | The names of the files in `secrets/` that a person made and that the secret store has taken. The person can delete them |
 | `tools_error` | Why the keys of the tools are not in the list: OpenConnector did not answer in 5 seconds, or it gave a fault. Not there when they are in the list |
@@ -1809,6 +1833,36 @@ A row of `keys`:
 
 A GitHub token is `ending` in its last 14 days. A GitHub App has no end. The sign-in of Claude is
 `ending` as on the page "Sign-ins and usage".
+
+### Unlock and recovery
+
+Code: `lock.go`, `lock_api.go`. While the secret store is locked after a
+restart, `POST /v1/runs` returns `503` with `{"code":"LOCKED","error":"..."}`
+and `Retry-After: 15`, queuing the task until unlock (when `broker.unlocked`
+wakes waiting tasks). `GET /api/state` includes `lock` (`LockView`).
+
+Routes that accept a passphrase, recovery code, or empty-store confirmation
+refuse (`403`) requests arriving over non-loopback plain HTTP. Local-only routes
+accept requests only over the broker's local Unix socket (`403` over TCP).
+
+| Method | Path | Access | What it does |
+|---|---|---|---|
+| `GET` | `/api/unlock/status` | Session or local | `200` with `LockView` (`locked`, `needs_setup`, `mode`, `on_disk` (old key files are in `secrets/` still), `host_save` (only the memory has the key: the unlock service saves it), `since`, `timed_out`, `host_error`, `can_type_secret`, `has_recovery`, `recovery_at`, `recovery_remind`, `attempts_left`, `retry_after_seconds`, `command`, `setup_command`, `waits`) |
+| `POST` | `/api/unlock` | Local only | Body `{"key":"<64-hex>","source":"mac_keychain|linux_tpm|passphrase","init":false}`. Unlocks (or initializes) the secret store and writes keys to RAM-only tmpfs. `200` |
+| `POST` | `/api/unlock/host-status` | Local only | Body `{"error":"keychain_refused|keychain_missing|tpm_failed|","detail":"..."}`. Records the host unlock service error for the portal. `204` |
+| `POST` | `/api/unlock/passphrase` | Session + localhost/HTTPS | Body `{"passphrase":"..."}`. Unlocks `.key.age`. Enforces persistent 3-fail exponential backoff (1 min doubling to 15 min, `429` + `Retry-After`). `200` |
+| `POST` | `/api/unlock/passphrase/setup` | Session + localhost/HTTPS | Body `{"passphrase":"..."}` (>= 12 chars). Initializes a fresh store or rotates an `on_disk`/`ephemeral` store to passphrase protection. `200` |
+| `POST` | `/api/unlock/recovery` | Session + localhost/HTTPS | Body `{"code":"XXXX-...","return_key":false}`. Unlocks `.recovery.age` (`400` if < 26 chars). `return_key: true` includes the recovered 64-hex key only on the local Unix socket. `200` |
+| `POST` | `/api/unlock/recovery/make` | Session + localhost/HTTPS | Unlocked only. Creates a 26-character recovery code wrapping the active master key in `.recovery.age` and returns `{"code":"...","created_at":"..."}` once. `200` |
+| `POST` | `/api/unlock/recovery/dismiss` | Session or local | Dismisses the one-time recovery code reminder on Now. `204` |
+| `POST` | `/api/unlock/empty` | Session + localhost/HTTPS | Locked only. Body `{"confirm":true}`. Clears all encrypted secrets and unlocks with a fresh empty store; tasks, work folders, settings, sessions, passkeys, and artifacts stay intact. `200` |
+| `POST` | `/api/unlock/rotate/begin` | Local only | Body `{"key":"<64-hex>","source":"mac_keychain\|linux_tpm"}`. The secure storage must have the key before this call. Starts crash-safe re-encryption of the store to the new key and verifies all secrets open. `200` |
+| `POST` | `/api/unlock/rotate/commit` | Local only | Body `{"source":"..."}`. Commits rotation, updates RAM tmpfs key, and saves the new custody mode. `200` |
+| `POST` | `/api/unlock/rotate/abort` | Local only | Cancels a pending rotation marker. `200` |
+| `GET` | `/api/unlock/key` | Local only | The key of the open store, for the unlock service that saves it (`409` when the store is locked, or when its key is a file of an older version or behind a passphrase). `200` |
+| `POST` | `/api/unlock/connector-key/next` | Local only | The new key for a rotation of OpenConnector. The store keeps it, and gives the same key again until `POST /api/unlock/connector-key`. `200` |
+| `GET`, `POST` | `/api/unlock/connector-key` | Local only | Reads or rotates the OpenConnector encryption key in the secret store and RAM tmpfs file. `200` |
+| `POST` | `/api/unlock/finalize` | Local only | Verifies every secret opens, imports hand files (`gh_pat_*`, managed login seeds), drops legacy 24-hour plain files immediately, and returns verified `hand_files`. `200` |
 
 ### Routes of the code accounts
 
@@ -1899,7 +1953,8 @@ The view:
 A new installation from a release starts its services first. Then it gets the sandbox
 image, and the install sends the host checks with `download` each 3 seconds. Until the
 end of the download, these requests answer `409` with the text for the person: a sign-in,
-the first run, a new task and the daily check. The step `sandbox_check` is `todo`.
+the first run, a new task and the daily check. The step `sandbox_check` is `todo`. It is
+`todo` also while the secret store is locked, and `say` tells the person what to do.
 
 A program of a different company (Claude Code, Codex, Antigravity, Grok) can be away from its
 address. The install goes on without it and names it in `missing`. The daily check does
@@ -1924,7 +1979,8 @@ ID is the name of the part, and `who` is `person`:
 | Files set up the part | `done`, `source` is `file` | Yes |
 
 Files set up the part `macos` when `GC_MACOS_HOSTS` names a Mac, and the part of a task
-platform when `secrets/adapter_<platform>_token` is there: its adapter is installed. The
+platform when its adapter is installed: its token is there, in memory or in a file of an older
+version. The
 files win over a `no`. While an installed adapter does not answer, its question has the
 state `failed` with the cause, and the part has no other step.
 `next` names a question (`ask`) only when no other step is open. The core part is
@@ -2059,7 +2115,7 @@ Multica (`sandbox/cmd/claude-shim`) is such a program too
 | Thing | Why | In `compose.yml`, the `cli` service |
 |---|---|---|
 | The network of the broker | The run API is not published | The compose network |
-| The broker token | Header `X-GC-Token` | `./secrets/broker_token` at `/run/secrets/broker_token` |
+| The broker token | Header `X-GC-Token` | `cli_mem` at `/run/gc-cli` |
 | The work volume, read and write, at `/work` | The adapter makes the folders. The paths in the request must be the paths of the broker. | `work:/work` |
 | User 1000 | The sandbox user is user 1000 and must write the folders | `user: "1000:1000"` |
 
@@ -2114,7 +2170,8 @@ need them.
 | `GC_JOBS_URL`, `GC_JOBS_TOKEN` | Environment in the sandbox | Address and token of the sandbox API. The name says "jobs", but all sandbox services use them. |
 | `GC_GH_PROXY`, `GC_GH_CA` | Environment in the sandbox | GitHub proxy address and CA file |
 | `gc-github-proxy` | `GH_TOKEN` in the sandbox | The placeholder token |
-| `/home/sandbox/.gc/` | Folder in the sandbox | Run environment file, CA file |
+| `/home/sandbox/.gc/` | Folder in the sandbox | CA file, and the git config with the author of the commits. No token |
+| `/dev/shm/gc-*` | Memory of the sandbox | The sign-in and the environment file of a run (`memlogin.go`) |
 | `.gc-auth.sha256`, `.gc-home-pending` | Files in the home of a key | Markers of the broker |
 | `MULTICA_SERVER_URL` | Environment in a sandbox of Multica (`relay.to` in its manifest) | The address of `multica-relay` |
 | `MULTICA_AGENT_NAME`, `MULTICA_TASK_ID` | Request `env` | `claude-shim` sends them as `agent_name` and `external_run_id`. The broker reads them only for an old `claude-shim`. |
@@ -2122,7 +2179,7 @@ need them.
 | `MULTICA_CLAUDE_PATH`, `MULTICA_WORKSPACES_ROOT`, `MULTICA_TASK_ENV_FILE`, `MULTICA_ANTIGRAVITY_PATH`, `MULTICA_GROK_PATH`, `MULTICA_DAEMON_*`, `GC_TOKEN_FILE` | The denied names of `envpolicy` | Dropped from the request `env` |
 | `GC_TOKEN_FILE`, `BROKER_URL` | Environment of `claude-shim` and of the `groundcrew` command | Token file and broker address |
 | Key kinds `issue`, `chat`, `autopilot` | Request `key.kind` | Things of Multica. Its manifest tells what each can do. |
-| `gc.key`, `gc.key_json`, `gc.mounts`, `gc.extra`, `gc.instance`, `gc.spec`, `gc.execd_token`, `gc.signin` | Metadata of a sandbox in OpenSandbox | How the broker finds its sandboxes |
+| `gc.key`, `gc.key_json`, `gc.mounts`, `gc.extra`, `gc.instance`, `gc.spec`, `gc.execd_nonce`, `gc.signin` | Metadata of a sandbox in OpenSandbox | How the broker finds its sandboxes. `gc.execd_nonce` is a random value, and gives no access alone. A sandbox of an older version has `gc.execd_token`. |
 | `/var/lib/gc-logins` | Path in the broker container | The login store |
 | `GC_HOSTS_LISTEN`, `GC_HOSTS_CERT`, `GC_HOSTS_KEY`, `GC_HOSTS_TOKENS`, `GC_BACKUP_STATUS_FILE` | Environment of the broker | Defaults of flags |
 | `GC_MACOS_JOB_AGENTS` | `.env`, for the Macs of `compose.macos.yml` (the old way) | The agents that can send macOS jobs. The list of the portal has the agents of each Mac. |

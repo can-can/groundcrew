@@ -100,7 +100,10 @@ scripts() {
   part join "${on[@]}" --network none bash:3.2 bash /gc/scripts/test/join_test.sh &
   part join-linux "${on[@]}" --network none bash:3.2 bash /gc/scripts/test/join_linux_test.sh &
   part sandbox-image sandbox_image &
-  part shellcheck "${on[@]}" -w /gc koalaman/shellcheck:stable -S warning linux/join.sh adapters/multica/check-instructions.sh scripts/programs.sh scripts/lib-programs.sh scripts/lib-release.sh scripts/lib-helper.sh scripts/release.sh scripts/release-list.sh scripts/test/release_test.sh scripts/test/release_sh_test.sh scripts/test/install_real.sh scripts/test/programs_there.sh scripts/test/helper_test.sh scripts/lib-host.sh skills/groundcrew/api.sh skills/groundcrew/send.sh install/start.sh install/install.sh scripts/test/start_test.sh scripts/test/install_test.sh scripts/test/suites.sh scripts/test/join_linux_test.sh scripts/test/sandbox_test.sh &
+  part unlock "${on[@]}" --network none alpine:3 sh /gc/scripts/test/unlock_test.sh &
+  # shellcheck disable=SC2016
+  part unlock-bash32 "${on[@]}" --network none bash:3.2 bash -c 'ln -sf /usr/local/bin/bash /bin/sh; sh /gc/scripts/test/unlock_test.sh' &
+  part shellcheck "${on[@]}" -w /gc koalaman/shellcheck:stable -S warning linux/join.sh adapters/multica/check-instructions.sh scripts/programs.sh scripts/lib-programs.sh scripts/lib-release.sh scripts/lib-helper.sh scripts/lib-unlock.sh scripts/release.sh scripts/release-list.sh scripts/test/release_test.sh scripts/test/release_sh_test.sh scripts/test/install_real.sh scripts/test/programs_there.sh scripts/test/helper_test.sh scripts/lib-host.sh skills/groundcrew/api.sh skills/groundcrew/send.sh install/start.sh install/install.sh scripts/test/start_test.sh scripts/test/install_test.sh scripts/test/unlock_test.sh scripts/test/unlock_real.sh scripts/test/lib-real.sh scripts/test/runs_real.sh scripts/test/release_real.sh scripts/test/mac_real.sh scripts/test/tpm_real.sh scripts/test/keychain_real.sh scripts/test/suites.sh scripts/test/join_linux_test.sh scripts/test/sandbox_test.sh &
   parts
 }
 
@@ -120,14 +123,14 @@ pages() {
 # shellcheck disable=SC2016 # sh in the container opens the variables.
 run() {
   case "$1" in
-    lint) in_go sh -c 'l=$(gofmt -l .); [ -z "$l" ] || { echo "gofmt: these files need a format: $l"; exit 1; }; go vet ./... && go run ./cmd/workflow-lint ../.github/workflows && go run "$1" ./... && go run "$2" ./...' lint "$staticcheck" "$govulncheck" ;;
+    lint) in_go sh -c 'l=$(gofmt -l .); [ -z "$l" ] || { gofmt -d .; echo "gofmt: these files need a format: $l"; exit 1; }; go vet ./... && go run ./cmd/workflow-lint ../.github/workflows && go run "$1" ./... && go run "$2" ./...' lint "$staticcheck" "$govulncheck" ;;
     scripts) scripts ;;
     broker) in_go sh ../scripts/test/shard.sh ./internal/broker ;;
     others) in_go sh -c 'go test $(go list ./... | grep -v "internal/broker$")' ;;
     portal) in_node "npm run check" ;;
     pages) pages ;;
     race) in_go go test -race ./... ;;
-    mesh) in_mesh sh -c 'l=$(gofmt -l .); [ -z "$l" ] || { echo "gofmt: these files need a format: $l"; exit 1; }; go vet ./... && go run "$1" ./... && go test -race ./...' mesh "$govulncheck" ;;
+    mesh) in_mesh sh -c 'l=$(gofmt -l .); [ -z "$l" ] || { gofmt -d .; echo "gofmt: these files need a format: $l"; exit 1; }; go vet ./... && go run "$1" ./... && go test -race ./...' mesh "$govulncheck" ;;
   esac
 }
 

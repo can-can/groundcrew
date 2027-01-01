@@ -44,6 +44,7 @@ Run Go only in a container, not on the computer of a person.
 | The portal in a Groundcrew sandbox | `node sandbox/pagecheck/run.js` builds the portal, runs the browser checks and saves the screenshots in `sandbox/pagecheck/shots/` |
 | `sandbox/meshhost/` | `make -C sandbox mesh-check` |
 | `scripts/` | The files in `scripts/test/`. The first lines of each file have its command |
+| The keys: `lock*.go`, `lib-unlock.sh`, `lib-host.sh`, the volumes in `compose.yml` | Also `scripts/test/unlock_real.sh` (real containers and power cuts, Linux job) and `scripts/test/keychain_real.sh` (real keychain, macOS job) |
 | All of them | `bash scripts/test/suites.sh`, or with names: `lint scripts broker others portal pages race mesh` |
 
 To run only some browser checks in the sandbox, give a regular expression for
@@ -103,6 +104,17 @@ that a test can catch belongs in a test, not here.
   inside the container even when `docker run` only publishes `127.0.0.1`. Do not
   infer home-network exposure from `GC_BIND_ADDR` alone; check `GC_ONE_CONTAINER`
   or the `docker exec` command prefix.
+- A step that changes a key first keeps the new key in a place that stays, then changes
+  the data, and records the end last. The computer can stop between each two steps: the
+  test of such a step stops it in the middle. A key that does not open the store means
+  "locked", never an error that keeps the broker down.
+- Labels, environment values and `docker logs` are on the disk of Docker. Give a token
+  through a file in a `tmpfs` volume with a name (`noswap` needs Linux 6.4, and
+  `docker run --tmpfs` refuses it). Antigravity replaces its sign-in file (rename), so a
+  link to memory becomes a real file: its whole folder must be in memory.
+- `/usr/bin/security` shows a dialog for a locked keychain: ask `SecKeychainGetStatus` with
+  `osascript` first. Always give it the path of the keychain, or `-U` changes the first item
+  with this name in any keychain. A system service cannot read the login keychain.
 
 **Runs**
 
@@ -113,9 +125,8 @@ that a test can catch belongs in a test, not here.
 
 - An agent sends a test plan. `macos-run` makes and controls the Simulators. Do
   not give this work back to the agents.
-- Change nothing in a build VM while a job runs there. A quiet log is not a
-  hang: the log of a step comes when the step ends.
-- To end a job, use the cancel of the broker, not a kill in the VM.
+- Change nothing in a build VM while a job runs there, and end a job with the cancel of
+  the broker. A quiet log is not a hang: the log of a step comes when the step ends.
 - The number of processes in a build VM has a limit that grows with its memory. But
   words in a job log ("Resource temporarily unavailable", "No space left on device")
   prove nothing: a test can print them, also one of this repository. Measure the
@@ -130,8 +141,6 @@ that a test can catch belongs in a test, not here.
 
 **Tests**
 
-- Start a Go test container with `--init`. Without it,
-  `TestAJobThatDiedIsLost` waits forever.
 - A test that fails only sometimes has a cause. Repeat it (`-test.count`, many at
   the same time) on the unchanged code too, and find the cause. Do not only run it
   again until it passes: in December 2026 one of four such tests showed a real

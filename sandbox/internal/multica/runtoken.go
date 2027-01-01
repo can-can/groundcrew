@@ -19,6 +19,7 @@ import (
 	"github.com/can-can/groundcrew/sandbox/internal/adapter"
 	"github.com/can-can/groundcrew/sandbox/internal/key"
 	"github.com/can-can/groundcrew/sandbox/internal/safetext"
+	"github.com/can-can/groundcrew/sandbox/internal/seal"
 )
 
 const (
@@ -42,6 +43,7 @@ type RunRecord struct {
 // RunTokenStore keeps active run token records as 0600 files under Dir.
 type RunTokenStore struct {
 	Dir string
+	Box *seal.Box // encrypts the records (nil: they are plain)
 	TTL time.Duration
 	now func() time.Time
 
@@ -85,6 +87,15 @@ func (s *RunTokenStore) Put(externalRunID string, rec RunRecord) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.write(dst, b)
+}
+
+// write replaces the file dst of a record in one step. s.mu is held.
+func (s *RunTokenStore) write(dst string, b []byte) error {
+	b, err := s.Box.Close(recordName(dst), b)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return err
 	}
@@ -108,6 +119,38 @@ func (s *RunTokenStore) Put(externalRunID string, rec RunRecord) error {
 	return nil
 }
 
+func recordName(file string) string { return "run/" + filepath.Base(file) }
+
+// read gives the record of a file. s.mu is held.
+func (s *RunTokenStore) read(file string) (rec RunRecord, err error) {
+	b, err := os.ReadFile(file)
+	if err == nil {
+		b, err = s.Box.Open(recordName(file), b)
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &rec)
+	}
+	return rec, err
+}
+
+// CloseAll encrypts the records that are plain.
+func (s *RunTokenStore) CloseAll() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	files, _ := filepath.Glob(filepath.Join(s.Dir, "*.json"))
+	var errs []error
+	for _, p := range files {
+		b, err := os.ReadFile(p)
+		if err == nil && !seal.Sealed(b) {
+			err = s.write(p, b)
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Get returns the non-expired record for externalRunID.
 func (s *RunTokenStore) Get(externalRunID string) (RunRecord, bool) {
 	dst, err := s.recordPath(externalRunID)
@@ -116,12 +159,8 @@ func (s *RunTokenStore) Get(externalRunID string) (RunRecord, bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	b, err := os.ReadFile(dst)
-	if err != nil {
-		return RunRecord{}, false
-	}
-	var rec RunRecord
-	if json.Unmarshal(b, &rec) != nil || rec.Token == "" {
+	rec, err := s.read(dst)
+	if err != nil || rec.Token == "" {
 		return RunRecord{}, false
 	}
 	if !rec.SavedAt.IsZero() && s.clock().Sub(rec.SavedAt) > s.ttl() {
@@ -162,12 +201,7 @@ func (s *RunTokenStore) Sweep(now time.Time) {
 			continue
 		}
 		p := filepath.Join(s.Dir, e.Name())
-		b, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		var rec RunRecord
-		if json.Unmarshal(b, &rec) == nil && !rec.SavedAt.IsZero() {
+		if rec, err := s.read(p); err == nil && !rec.SavedAt.IsZero() {
 			if now.Sub(rec.SavedAt) > ttl {
 				_ = os.Remove(p)
 			}

@@ -1,5 +1,5 @@
 # OpenSandbox lifecycle server config (Docker runtime) for issue sandboxes.
-# The API key comes from OPENSANDBOX_SERVER_API_KEY (secrets/opensandbox.env).
+# The API key comes from a file in memory (compose.yml, service opensandbox-server).
 # No [otel] section and no egress.otlp_endpoint: no telemetry export.
 #
 # scripts/setup.sh writes sandbox.toml.local from this file, with the gateway

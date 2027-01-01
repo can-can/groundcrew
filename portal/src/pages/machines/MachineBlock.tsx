@@ -1,11 +1,11 @@
-import { useMachines, usePlatforms } from "../../api/queries.ts";
+import { useBroker, useMachines, usePlatforms } from "../../api/queries.ts";
 import type { Machine } from "../../api/types.ts";
 import { asking, useBusy } from "../../lib/actions.ts";
 import { forOS } from "../../lib/format.ts";
 import { stepDo } from "../../lib/step-action.ts";
 import { isOpen } from "../../lib/steps.ts";
 import { useStore } from "../../lib/store.ts";
-import { ActButton, AskBox, ErrorLine } from "../../ui/actions.tsx";
+import { ActButton, AskBox, ErrorLine, PostButton } from "../../ui/actions.tsx";
 import { Lines, ShortRow, Tag } from "../../ui/basics.tsx";
 import { stepLook } from "../../ui/StepRow.tsx";
 import { showThenFocus } from "../../ui/show.ts";
@@ -13,6 +13,8 @@ import { codeMade, JoinBox } from "./JoinBox.tsx";
 import { CheckButton, FailedCheck } from "./MachineCheck.tsx";
 import { MachineForm } from "./MachineForm.tsx";
 import {
+  askDone,
+  askPath,
   checkSteps,
   envAgents,
   failedCheck,
@@ -147,6 +149,33 @@ function AgentsText({ machine: m }: { machine: Machine }) {
   );
 }
 
+/** Asks has the button for a machine that started again and has no token. */
+function Asks({ name }: { name: string }) {
+  const asks = useBroker().macs.find((m) => m.name === name)?.asks || [];
+  if (!asks.length) return null;
+  return (
+    <div className="asks" role="status">
+      <p>
+        <b>{name} started again and waits for your permission.</b> Its token was only in its memory, never on its disk.
+      </p>
+      {asks.length > 1 && (
+        <p className="error">
+          {asks.length} computers ask with this name. Allow only the one with the code in the log of your machine:{" "}
+          <code>bash ~/.config/gc-host/join.sh --status</code>
+        </p>
+      )}
+      {asks.map((a) => (
+        <div className="bar" key={a.id}>
+          <PostButton path={askPath(name, a)} done={askDone}>
+            Allow
+          </PostButton>
+          <span className="sub">Code {a.code}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** MachineBlock has the settings of a machine, its check and its buttons. It is below the places of the machine. */
 export function MachineBlock({ machine: m }: { machine: Machine }) {
   const form = useStore(machineForm);
@@ -163,6 +192,7 @@ export function MachineBlock({ machine: m }: { machine: Machine }) {
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset has a different look and is for fields
     <div className="block macset" id={`macbox-${m.name}`} tabIndex={-1} role="group" aria-label={label}>
+      <Asks name={m.name} />
       <dl className="terms">
         <dt>Agents</dt>
         <dd>
@@ -172,6 +202,17 @@ export function MachineBlock({ machine: m }: { machine: Machine }) {
         <dd>
           <Lines of={[limitsText(m), sourceText(m)]} />
         </dd>
+        {m.token_on_disk && (
+          <>
+            <dt>Token</dt>
+            <dd>
+              It is in a file on the disk of {forOS(m.os, "this Mac")}.{" "}
+              {m.os
+                ? "A new join command takes it off the disk."
+                : "A new join command moves it to the keychain, and the file goes away."}
+            </dd>
+          </>
+        )}
       </dl>
       {connected && open && (
         <div className="checks">

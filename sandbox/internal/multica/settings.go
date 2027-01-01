@@ -23,6 +23,7 @@ import (
 
 	"github.com/can-can/groundcrew/sandbox/internal/filestore"
 	"github.com/can-can/groundcrew/sandbox/internal/safetext"
+	"github.com/can-can/groundcrew/sandbox/internal/seal"
 )
 
 // The Multica settings: the address of Multica and two tokens. The person
@@ -92,6 +93,7 @@ func (e Env) config() (Config, bool) {
 // Settings keeps the Multica settings. A nil *Settings has none.
 type Settings struct {
 	Store *filestore.Secrets // the tokens of the page
+	Box   *seal.Box          // encrypts them (nil: they are plain)
 	File  string             // the addresses of the page (JSON)
 	Env   Env
 	Relay string       // the address of multica-relay for the sandboxes ("": none)

@@ -352,8 +352,8 @@ func TestSignInDevice(t *testing.T) {
 		prog, screen, link, code, file, command, host string
 		login                                         []byte
 	}{
-		{wire.ProgramCodex, siCodexScreen, siCodexLink, siCodexCode, "/home/sandbox/.codex/auth.json", "exec codex login --device-auth", "auth.openai.com", codex},
-		{wire.ProgramGrok, siGrokScreen, siGrokLink, siGrokCode, "/home/sandbox/.grok/auth.json", "exec grok login --device-auth", "auth.x.ai", lcGrokLogin(t, nil)},
+		{wire.ProgramCodex, siCodexScreen, siCodexLink, siCodexCode, loginBoxHome + "/.codex/auth.json", "exec codex login --device-auth", "auth.openai.com", codex},
+		{wire.ProgramGrok, siGrokScreen, siGrokLink, siGrokCode, loginBoxHome + "/.grok/auth.json", "exec grok login --device-auth", "auth.x.ai", lcGrokLogin(t, nil)},
 	} {
 		t.Run(tc.prog, func(t *testing.T) {
 			approve := make(chan struct{})
@@ -439,7 +439,7 @@ func TestSignInProgramFails(t *testing.T) {
 
 func TestSignInBadLoginFile(t *testing.T) {
 	f := newSiFix(t, func(c *ws.Conn) { siExit(c, 0) })
-	f.boxes.files["/home/sandbox/.codex/auth.json"] = []byte(`{"tokens":{}}`)
+	f.boxes.files[loginBoxHome+"/.codex/auth.json"] = []byte(`{"tokens":{}}`)
 	must(t, f.s.Begin(wire.ProgramCodex))
 	if e := f.waitEnd(wire.ProgramCodex); !strings.HasPrefix(e, "the login was not saved: ") {
 		t.Fatalf("error %q", e)
@@ -810,7 +810,7 @@ func TestSignInAgy(t *testing.T) {
 	}
 	login := []byte(`{"token":{"refresh_token":"agy-refresh-secret"}}`)
 	f.boxes.mu.Lock()
-	f.boxes.files["/home/sandbox/"+agyAuthRel] = login
+	f.boxes.files[loginBoxHome+"/"+agyAuthRel] = login
 	f.boxes.mu.Unlock()
 	if e := f.waitEnd(wire.ProgramAgy); e != "" {
 		t.Fatalf("error %q", e)

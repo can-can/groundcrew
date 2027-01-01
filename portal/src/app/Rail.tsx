@@ -12,9 +12,11 @@ const step = 45; // the height of a place and its gap (styles/shell.css)
 type Counts = Partial<Record<PlaceID, number>>;
 function useCounts(d: OnboardingData | undefined): Counts {
   const s = useBroker();
+  const needs = useNeeds();
+  const locked = !!s.lock?.locked;
   return {
-    now: useNeeds().length,
-    tasks: s.sandboxes.filter((x) => x.runs.length).length,
+    now: locked ? 0 : needs.length,
+    tasks: locked ? s.lock?.waits?.length || 0 : s.sandboxes.filter((x) => x.runs.length).length,
     settings: d && personSteps(d),
   };
 }
@@ -50,8 +52,8 @@ export function Rail({ place, d, lost }: { place: PlaceID; d: OnboardingData | u
       </nav>
       <div className="railfoot">
         <b>
-          <i className={`dot${lost ? " bad" : ""}`} />
-          {lost ? "The broker does not answer" : "The broker works"}
+          <i className={`dot${lost ? " bad" : s.lock?.locked ? " wait" : ""}`} />
+          {lost ? "The broker does not answer" : s.lock?.locked ? "The broker is locked" : "The broker works"}
         </b>
         <span>
           {lost

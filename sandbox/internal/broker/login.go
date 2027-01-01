@@ -22,14 +22,8 @@ import (
 // agyAuthRel is the agy token file under $HOME (file token storage).
 const agyAuthRel = ".gemini/antigravity-cli/antigravity-oauth-token"
 
-// agySettingsRel is the agy settings file under $HOME. The image has it, but
-// the key home volume hides the image file, so the broker writes it.
-const agySettingsRel = ".gemini/antigravity-cli/settings.json"
-
-// agySettings turns agy telemetry off.
-const agySettings = "{\"telemetryEnabled\": false}\n"
-
-// loginMarker is the name of the SHA-256 marker, next to the login file.
+// loginMarker is the name of the SHA-256 marker that an older version wrote next
+// to the login file in a key home.
 const loginMarker = ".gc-auth.sha256"
 
 // loginSpec says where the login of a program comes from and where it goes.
@@ -53,7 +47,7 @@ func loginFor(prog string) (loginSpec, bool) {
 	return s, ok
 }
 
-// sandboxPath is the path of the login file in the sandbox.
+// sandboxPath is where the program looks for its login file in the sandbox.
 func (s loginSpec) sandboxPath() string { return sandboxHome + "/" + s.Rel }
 
 // markerRel is the path of the marker under $HOME.
@@ -92,73 +86,9 @@ func (m *Manager) freshLogin(s loginSpec, data []byte) []byte {
 	return data
 }
 
-// installLogin puts data into ~/<s.Rel> of the key home through execd (as
-// the sandbox user, so a symlink in the home cannot redirect a broker
-// write). execd makes the missing parent dirs. It does nothing when the
-// marker has the SHA-256 of data. For a managed login, data is the access
-// login and the CLI does not refresh it: the broker syncs it (see
-// SyncHomeLogins). For agy, the CLI can refresh the token in the sandbox,
-// and that copy must stay until the secret changes.
-func (m *Manager) installLogin(ctx context.Context, sandboxID, keyID string, s loginSpec, data []byte) error {
-	sum := sha256.Sum256(data)
-	want := hex.EncodeToString(sum[:])
-	if have, err := m.loginMarkerOf(keyID, s); err == nil && have == want {
-		return nil
-	}
-	if err := m.upload(ctx, sandboxID, s.sandboxPath(), data); err != nil {
-		return fmt.Errorf("upload %s: %w", path.Base(s.Rel), err)
-	}
-	if err := m.upload(ctx, sandboxID, sandboxHome+"/"+s.markerRel(), []byte(want+"\n")); err != nil {
-		return fmt.Errorf("upload auth marker: %w", err)
-	}
-	return nil
-}
-
-// loginMarkerOf reads the marker of s in the key home. A symlink on any
-// part of the way, or as the marker or login file, is an error (then the
-// login is uploaded again, which is safe).
-func (m *Manager) loginMarkerOf(keyID string, s loginSpec) (string, error) {
-	home := filepath.Join(m.cfg.HomeRoot, keyID)
-	var check []string
-	p := home
-	for _, part := range strings.Split(path.Dir(s.Rel), "/") {
-		p = filepath.Join(p, part)
-		check = append(check, p)
-	}
-	marker := filepath.Join(home, filepath.FromSlash(s.markerRel()))
-	check = append(check, marker, filepath.Join(home, filepath.FromSlash(s.Rel)))
-	for _, c := range check {
-		st, err := os.Lstat(c)
-		if err != nil {
-			return "", err
-		}
-		if st.Mode()&os.ModeSymlink != 0 {
-			return "", errors.New(c + " is a symlink")
-		}
-	}
-	b, err := os.ReadFile(marker)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(b)), nil
-}
-
-// installAgySettings writes agySettings into the key home of an agy run.
-// It does nothing when the file (or a link) is there: agy or the user can
-// have changed it. An unreadable path is treated as missing, as for the
-// login marker.
-func (m *Manager) installAgySettings(ctx context.Context, sandboxID, keyID string) error {
-	host := filepath.Join(m.cfg.HomeRoot, keyID, filepath.FromSlash(agySettingsRel))
-	if _, err := os.Lstat(host); err == nil {
-		return nil
-	}
-	if err := m.upload(ctx, sandboxID, sandboxHome+"/"+agySettingsRel, []byte(agySettings)); err != nil {
-		return fmt.Errorf("upload settings.json: %w", err)
-	}
-	return nil
-}
-
-// SyncHomeLogins writes the current access login of each managed program into
+// SyncHomeLogins is for the runs of an older version that are still active after
+// an update: their login is a file in the key home (memlogin.go has the new
+// place). It writes the current access login of each managed program into
 // each key home that has the login file and an old marker. It never reads a
 // login file in a key home. It writes through os.OpenRoot, so a symlink that
 // the sandbox plants in its home cannot redirect the write. Errors of one
@@ -260,6 +190,9 @@ func (m *Manager) syncHomeLogin(root *os.Root, keyID string, s loginSpec, data [
 	}
 	if err != nil {
 		return false, err
+	}
+	if isMemLink(root, s) {
+		return false, nil
 	}
 	if !st.Mode().IsRegular() {
 		return skip()

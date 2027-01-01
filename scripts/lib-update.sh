@@ -276,6 +276,21 @@ start_again() {
   if is_release; then tell install; else echo "cd \"$PWD\" && docker compose --project-directory .$(for f in "$running"/*.yml; do printf ' -f %s' "$f"; done) up -d"; fi
 }
 
+# homes_back gives the folder of Antigravity its place in the homes of the tasks again.
+# While Antigravity runs in the new version, its folder is a link to the memory of the
+# sandbox, and the files are next to it (sandbox/internal/broker/memlogin.go). An older
+# version cannot use the link. The homes belong to the agents: no link of them is followed.
+homes_back() {
+  # shellcheck disable=SC2016 # The variables are of the shell in the container.
+  docker run --rm --network none --user 1000:1000 -v groundcrew-key-homes:/h "$helper_image" sh -c '
+    for g in /h/*/.gemini; do
+      f="$g/antigravity-cli"
+      [ ! -L "${g%/.gemini}" ] && [ ! -L "$g" ] && [ -L "$f" ] && [ -d "$f.disk" ] && [ ! -L "$f.disk" ] || continue
+      rm "$f" && mv "$f.disk" "$f"
+    done
+  ' || echo "Some tasks of Antigravity can have no history in the old version." >&2
+}
+
 # go_back starts the old version again. $1 is the cause.
 go_back() {
   new_missing="${missing:-0}"
@@ -296,6 +311,7 @@ go_back() {
   done
   healthy_soon || die "The old version is not healthy after the return. Look at its log: $(tell logs broker)
 To start the old version again: $(start_again)"
+  homes_back
   rm -f "$state_dir/updating"
   if [ "$(broker_container)" = "$old" ] && numbers="$(run_numbers)"; then
     back="${numbers%% *}" how="The broker did not stop."
@@ -511,6 +527,9 @@ update() {
   echo "The new version ($version) runs. $how"
   agent_later
   start_helper
+  if ! is_release && [ -z "${GC_PORTAL:-}" ] && [ -z "${GC_HELPER:-}" ] && [ ! -f "${GC_CONTAINER_MARK:-/.dockerenv}" ] && [ -f scripts/groundcrew ]; then
+    sh scripts/groundcrew unlock --setup --auto || true
+  fi
   ! is_release || clean_images
   host_checks
   send_host_checks >/dev/null || true

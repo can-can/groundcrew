@@ -19,7 +19,7 @@ import (
 
 const (
 	defaultBrokerURL = "http://broker:8090"
-	defaultTokenFile = "/run/secrets/broker_token"
+	defaultTokenFile = "/run/gc-cli/broker_token"
 
 	exitFailure = 1
 	exitUsage   = 2
@@ -67,7 +67,7 @@ Environment:
   BROKER_URL               the broker address (default http://broker:8090; in
                            the broker container, http://127.0.0.1:8090)
   GC_TOKEN_FILE            the file with the broker token
-                           (default /run/secrets/broker_token)
+                           (default /run/gc-cli/broker_token)
 `
 
 // These are variables so that the tests can replace them.
@@ -290,6 +290,21 @@ func runTask(o options, env map[string]string, stdout, stderr io.Writer, sigs <-
 		var limit *runclient.Limit
 		var se *runclient.StatusError
 		switch {
+		case errors.As(err, &se) && se.Locked():
+			fmt.Fprintln(stderr, "groundcrew: the broker is locked. Waiting for it to unlock...")
+			if o.noWait {
+				return exitLimit
+			}
+			select {
+			case s := <-sigs:
+				fmt.Fprintf(stderr, "groundcrew: stopped during the wait. Run again with --task %s to continue in the same work folder.\n", o.task)
+				if s == syscall.SIGINT {
+					return 130
+				}
+				return 143
+			case <-after(5 * time.Second):
+				continue
+			}
 		case errors.As(err, &se) && se.Limit() != nil:
 			// The run did not start. The same request goes again.
 			limit = se.Limit()

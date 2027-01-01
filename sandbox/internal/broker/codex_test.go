@@ -2,8 +2,6 @@ package broker
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
@@ -108,14 +106,9 @@ func TestCodexRun(t *testing.T) {
 	if !strings.Contains(env, "CODEX_HOME='/work/ws/a/b/codex-home'") || !strings.Contains(env, "GH_TOKEN='gh-tok'") {
 		t.Fatalf("env file:\n%s", env)
 	}
-	auth := uploadsTo(fs, codexAuthPath)
+	auth := uploadsTo(fs, "/dev/shm/gc-codex.json")
 	if len(auth) != 1 || auth[0].data != testCodexAuth || auth[0].mode != 0o600 {
 		t.Fatalf("auth uploads %+v", auth)
-	}
-	sum := sha256.Sum256([]byte(testCodexAuth))
-	mk := uploadsTo(fs, codexMarkerPath)
-	if len(mk) != 1 || mk[0].data != hex.EncodeToString(sum[:])+"\n" {
-		t.Fatalf("marker uploads %+v", mk)
 	}
 	hosts := map[string]bool{}
 	for _, r := range fs.creates[0].NetworkPolicy.Egress {
@@ -163,72 +156,6 @@ func TestCodexRefreshURLOff(t *testing.T) {
 	}
 }
 
-// writeHomeAuth writes what the sandbox would have after an upload.
-func writeHomeAuth(t *testing.T, home, auth, marker string) string {
-	t.Helper()
-	dir := filepath.Join(home, testKey.ID(), ".codex")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	os.WriteFile(filepath.Join(dir, "auth.json"), []byte(auth), 0o600)
-	os.WriteFile(filepath.Join(dir, ".gc-auth.sha256"), []byte(marker+"\n"), 0o600)
-	return dir
-}
-
-func TestCodexAuthKeptWhenSecretSame(t *testing.T) {
-	fs := &fakeSandboxes{}
-	m, home := newTestManager(t, fs)
-	writeCodexSecret(t, m)
-	sum := sha256.Sum256([]byte(testCodexAuth))
-	// Codex refreshed the token in the sandbox: auth.json differs, marker is the secret's.
-	writeHomeAuth(t, home, `{"refreshed":true}`, hex.EncodeToString(sum[:]))
-	run, err := m.StartRun(context.Background(), codexReq("/work/ws/a/b/workdir"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.EndRun(run.ID)
-	if n := len(uploadsTo(fs, codexAuthPath)); n != 0 {
-		t.Fatalf("auth uploaded %d times, want 0", n)
-	}
-}
-
-func TestCodexAuthUploadedWhenSecretChanged(t *testing.T) {
-	fs := &fakeSandboxes{}
-	m, home := newTestManager(t, fs)
-	writeCodexSecret(t, m)
-	writeHomeAuth(t, home, `{"old":true}`, "0000")
-	run, err := m.StartRun(context.Background(), codexReq("/work/ws/a/b/workdir"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.EndRun(run.ID)
-	if n := len(uploadsTo(fs, codexAuthPath)); n != 1 {
-		t.Fatalf("auth uploaded %d times, want 1", n)
-	}
-}
-
-func TestCodexAuthUploadedWhenMarkerIsSymlink(t *testing.T) {
-	fs := &fakeSandboxes{}
-	m, home := newTestManager(t, fs)
-	writeCodexSecret(t, m)
-	sum := sha256.Sum256([]byte(testCodexAuth))
-	dir := writeHomeAuth(t, home, testCodexAuth, "x")
-	good := filepath.Join(t.TempDir(), "marker")
-	os.WriteFile(good, []byte(hex.EncodeToString(sum[:])+"\n"), 0o600)
-	os.Remove(filepath.Join(dir, ".gc-auth.sha256"))
-	if err := os.Symlink(good, filepath.Join(dir, ".gc-auth.sha256")); err != nil {
-		t.Fatal(err)
-	}
-	run, err := m.StartRun(context.Background(), codexReq("/work/ws/a/b/workdir"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.EndRun(run.ID)
-	if n := len(uploadsTo(fs, codexAuthPath)); n != 1 {
-		t.Fatalf("auth uploaded %d times, want 1", n)
-	}
-}
-
 func TestClaudeRunUnchanged(t *testing.T) {
 	fs := &fakeSandboxes{}
 	m, _ := newTestManager(t, fs)
@@ -240,7 +167,7 @@ func TestClaudeRunUnchanged(t *testing.T) {
 	if !strings.HasSuffix(run.Command, "&& exec claude '-p' 'hi'") || strings.Contains(run.Command, "codex") {
 		t.Fatalf("command %q", run.Command)
 	}
-	if len(uploadsTo(fs, codexAuthPath)) != 0 {
+	if len(uploadsTo(fs, "/dev/shm/gc-codex.json")) != 0 {
 		t.Fatal("claude run uploaded a codex login")
 	}
 	if !strings.Contains(envUpload(t, fs), "CLAUDE_CODE_OAUTH_TOKEN='cc-tok'") {

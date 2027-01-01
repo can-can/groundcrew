@@ -19,9 +19,15 @@
 # The broker gives this file and fills in the three values below. The script
 # first checks the machine. Then it gets the host agent from the same broker,
 # changes the code for the token of this machine, and installs the host agent as
-# a service of the user (systemd). It uses sudo for one step only, if it must:
-# the service has to run also when the user is not signed in. A code is good one
-# time; a check that fails does not use it.
+# a service of the user (systemd). It uses sudo for two steps only, if it must:
+# the service has to run also when the user is not signed in, and a TPM is only for
+# root. A code is good one time; a check that fails does not use it.
+#
+# The token is never in a file on the disk. With a TPM (a chip that keeps keys), the
+# token is encrypted for this TPM, and a system service puts it into /run (memory) at
+# each start of the machine. With no TPM, the token is only in memory: after a restart,
+# the machine asks for a new one, and you select Allow in the portal. The file "ask"
+# lets this machine ask. It gives no access.
 set -euo pipefail
 
 # The address of the broker, the SHA-256 of its public key (for curl), and the
@@ -34,6 +40,12 @@ dir="$HOME/.config/gc-host"
 config="$dir/config.json"
 program="$HOME/.local/bin/gc-host"
 service="$HOME/.config/systemd/user/$unit"
+uid="$(id -u)"
+# The token in memory, and the parts of a machine with a TPM.
+token_file="${XDG_RUNTIME_DIR:-/run/user/$uid}/gc-host/token"
+etc=/etc/groundcrew
+tpm_unit="gc-host-token-$uid.service"
+tpm_service="/etc/systemd/system/$tpm_unit"
 # Free disk space in GB that is good for the images of the jobs.
 disk_good=30
 
@@ -91,6 +103,30 @@ check_service() {
   die "the systemd of the user $(id -un) does not answer. Sign in on this machine as this user (not with su), then run the join command again"
 }
 
+# check_memory makes sure that the token can stay in memory.
+check_memory() {
+  [ "$(stat -f -c %T "$XDG_RUNTIME_DIR" 2>/dev/null)" = tmpfs ] ||
+    die "$XDG_RUNTIME_DIR is not a folder in memory on this machine, and the token must not be on a disk"
+}
+
+# has_tpm tells if this machine has a TPM 2 that systemd can use.
+has_tpm() {
+  { [ -c /dev/tpmrm0 ] || [ -c /dev/tpm0 ] || [ -n "${GC_FAKE_TPM:-}" ]; } &&
+    command -v systemd-creds >/dev/null && systemd-creds has-tpm2 -q >/dev/null 2>&1
+}
+
+# get_ask puts the key with which this machine can ask for a token into $tmp/ask. A
+# machine that joins again keeps its key: the old host agent can need it until the end.
+get_ask() {
+  if [ "$(tr -d '0-9a-f\n' < "$dir/ask" 2>/dev/null | wc -c)" = 0 ] && [ "$(tr -d '\n' < "$dir/ask" 2>/dev/null | wc -c)" = 64 ]; then
+    tr -d '\n' < "$dir/ask" > "$tmp/ask"
+  else
+    head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$tmp/ask"
+  fi
+  ask_sum="$(sha256sum < "$tmp/ask" | cut -d ' ' -f 1)"
+  [[ "$ask_sum" =~ ^[0-9a-f]{64}$ ]] || die "sha256sum does not work on this machine"
+}
+
 # text KEY gives a text value of the configuration.
 text() { sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$config" | head -n 1; }
 
@@ -127,7 +163,7 @@ get_files() {
 get_token() {
   local answer status
   local name_re='"name":"([a-z0-9][a-z0-9-]{0,30})"' token_re='"token":"([0-9a-f]{64})"'
-  answer="$(printf '{"code":"%s","os":"linux"}' "$code" | ask /v1/join -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}')" ||
+  answer="$(printf '{"code":"%s","os":"linux","ask":"%s"}' "$code" "$ask_sum" | ask /v1/join -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}')" ||
     die "the broker did not answer. Make a new join command in the portal"
   status="${answer##*$'\n'}"
   case "$status" in
@@ -143,19 +179,80 @@ get_token() {
   [[ "$answer" == *"\"cert_sha256\":\"$cert\""* ]] || die "the answer of the broker is for a different certificate"
 }
 
+# save_in_tpm encrypts the token for the TPM of this machine, and installs the system
+# service that reads it at each start. The token goes in on stdin.
+save_in_tpm() {
+  local cred="$etc/host-token-$uid.cred" name="gc-host-token-$uid" run="/run/gc-host-$uid"
+  echo "== this machine has a TPM. It keeps the token, so the machine connects by itself after a restart. This needs sudo one time."
+  # shellcheck disable=SC2016
+  printf '%s\n' "$token" | sudo sh -c '
+    set -eu; umask 077
+    etc="$1" cred="$2" name="$3" run="$4" owner="$5" service="$6" unit="$7"
+    IFS= read -r token
+    mkdir -p "$etc"
+    printf "%s\n" "$token" | systemd-creds encrypt --with-key=tpm2 --name="$name" - "$cred.new"
+    [ "$(systemd-creds decrypt --name="$name" "$cred.new" -)" = "$token" ]
+    mv "$cred.new" "$cred"
+    # With a fault of the TPM, the folder is still of the user: the host agent asks the
+    # broker for a new token and keeps it there.
+    cat > "$service.new" <<UNIT
+[Unit]
+Description=The token of the Groundcrew host agent, from the TPM
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+ExecStart=/bin/sh -c "mkdir -p $run && chmod 700 $run && if systemd-creds decrypt --name=$name $cred $run/token.new; then chown -R $owner $run && mv $run/token.new $run/token; else rm -f $run/token.new; chown -R $owner $run; exit 1; fi"
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    chmod 644 "$service.new"
+    mv "$service.new" "$service"
+    systemctl daemon-reload
+    systemctl enable "$unit" >/dev/null 2>&1
+    systemctl restart "$unit"
+  ' sh "$etc" "$cred" "$name" "$run" "$uid:$(id -g)" "$tpm_service" "$tpm_unit" &&
+    [ "$(cat "$run/token" 2>/dev/null)" = "$token" ]
+}
+
+# remove_from_tpm removes what save_in_tpm made.
+remove_from_tpm() {
+  [ -f "$tpm_service" ] || return 0
+  echo "== remove the token from the TPM service (this needs sudo)"
+  # shellcheck disable=SC2016
+  sudo sh -c 'systemctl disable --now "$1" >/dev/null 2>&1; rm -f "$2" "$3"; rm -rf "$4"; systemctl daemon-reload' \
+    sh "$tpm_unit" "$tpm_service" "$etc/host-token-$uid.cred" "/run/gc-host-$uid"
+}
+
 # install_agent puts the files in their places and starts the service. mv changes
 # a program that runs.
 install_agent() {
-  local since
+  local since store=memory
   mkdir -p "$dir" "$HOME/.local/bin" "$(dirname "$service")"
   chmod 700 "$dir"
-  (umask 077; printf '%s\n' "$token" > "$dir/token.new")
-  printf '{\n  "name": "%s",\n  "broker_addr": "%s",\n  "cert_sha256": "%s",\n  "token_file": "%s"\n}\n' "$name" "$address" "$cert" "$dir/token" > "$dir/config.json.new"
+  if has_tpm; then
+    if save_in_tpm; then
+      store=tpm token_file="/run/gc-host-$uid/token"
+    else
+      echo "== NOTE: the TPM does not work here. The token stays only in memory."
+    fi
+  fi
+  if [ "$store" = memory ]; then
+    remove_from_tpm || true
+    (umask 077; mkdir -p "${token_file%/*}"; printf '%s\n' "$token" > "$token_file.new")
+    mv -f "$token_file.new" "$token_file"
+  fi
+  (umask 077; cp "$tmp/ask" "$dir/ask.new")
+  chmod 600 "$dir/ask.new"
+  printf '{\n  "name": "%s",\n  "broker_addr": "%s",\n  "cert_sha256": "%s",\n  "token_store": "%s",\n  "token_file": "%s",\n  "ask_file": "%s"\n}\n' "$name" "$address" "$cert" "$store" "$token_file" "$dir/ask" > "$dir/config.json.new"
   cp "$tmp/gc-host" "$program.new"
   chmod 755 "$program.new"
   mv -f "$program.new" "$program"
-  mv -f "$dir/token.new" "$dir/token"
+  mv -f "$dir/ask.new" "$dir/ask"
   mv -f "$dir/config.json.new" "$config"
+  rm -f "$dir/token" # an older version had the token in this file
   cp "$tmp/join.sh" "$dir/join.sh"
   # KillMode: a job is a process of the host agent, and it continues when the
   # host agent starts again. %h is the home folder.
@@ -181,6 +278,8 @@ UNIT
   for _ in $(seq 1 30); do
     if journalctl --user -u "$unit" --since "@$since" --no-pager 2>/dev/null | grep "connected to the broker" >/dev/null; then
       echo "== connected. $name is in Groundcrew. See its check on the page Machines of the portal."
+      [ "$store" = tpm ] ||
+        echo "== this machine has no TPM, so its token is only in memory. After a restart of the machine, open the page Machines and select Allow."
       return 0
     fi
     sleep 1
@@ -192,14 +291,15 @@ UNIT
 uninstall() {
   user_systemd || true
   systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
-  rm -f "$service" "$program" "$config" "$dir/token" "$dir/join.sh"
+  rm -f "$service" "$program" "$config" "$dir/token" "$dir/ask" "$dir/join.sh" "$token_file"
+  remove_from_tpm || echo "== NOTE: the service $tpm_unit is there still. Remove it with sudo." >&2
   rmdir "$dir" 2>/dev/null || true
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   echo "== the host agent is removed. The folder ~/gc-jobs with the work folders of the jobs stays: delete it if you do not need it. Remove the machine in the portal too."
 }
 
 main() {
-  code=""; replace=0; arch=""; name=""; token=""
+  code=""; replace=0; arch=""; name=""; token=""; ask_sum=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --replace) replace=1 ;;
@@ -217,9 +317,11 @@ main() {
   check_machine
   check_agent
   check_service
+  check_memory
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/groundcrew-join.XXXXXX")"
   trap 'rm -rf "$tmp"' EXIT
   get_files
+  get_ask
   get_token
   install_agent
 }

@@ -30,6 +30,8 @@ import (
 	"time"
 
 	"github.com/can-can/groundcrew/sandbox/internal/filestore"
+	"github.com/can-can/groundcrew/sandbox/internal/hostlink"
+	"github.com/can-can/groundcrew/sandbox/internal/secretstore"
 )
 
 // The join of a Mac: the owner adds a Mac in the portal and gets one command
@@ -77,8 +79,11 @@ func loadHostsCert(certFile, keyFile, dir string, store *Secrets) (tls.Certifica
 		return tls.LoadX509KeyPair(certFile, keyFile)
 	}
 	if store != nil {
-		pair, has := inStore()
-		if !has {
+		pair, err := store.Read(secretMachinesCert)
+		if errors.Is(err, secretstore.ErrLocked) {
+			return tls.Certificate{}, err
+		}
+		if errors.Is(err, os.ErrNotExist) {
 			certPEM, keyPEM, err := newHostsCert()
 			if err != nil {
 				return tls.Certificate{}, fmt.Errorf("make the certificate for the Macs: %w", err)
@@ -88,6 +93,8 @@ func loadHostsCert(certFile, keyFile, dir string, store *Secrets) (tls.Certifica
 				return tls.Certificate{}, fmt.Errorf("make the certificate for the Macs: %w", err)
 			}
 			log.Printf("host agents: made the certificate for the Macs, in the secret store")
+		} else if err != nil {
+			return tls.Certificate{}, errors.New("the certificate for the Macs in the secret store cannot be read")
 		}
 		c, err := tls.X509KeyPair(pair, pair)
 		if err != nil {
@@ -346,6 +353,7 @@ type MacJoin struct {
 	Every     time.Duration    // between two looks for a code that ended; 0: 10 s
 
 	codes  JoinCodes
+	asks   macAsks
 	limits portLimits // the zero value: macPortLimits
 
 	mu     sync.Mutex
@@ -359,7 +367,7 @@ type MacJoin struct {
 // Start opens the listener when it is necessary now, and keeps it so until ctx
 // ends.
 func (j *MacJoin) Start(ctx context.Context) {
-	j.codes.Now = j.Now
+	j.codes.Now, j.asks.now = j.Now, j.Now
 	j.Macs.Link.Routes = j.macRoutes
 	_ = j.update()
 	every := j.Every
@@ -427,11 +435,32 @@ func (j *MacJoin) update() error {
 	if err != nil {
 		text = err.Error()
 	}
-	if text != "" && text != j.logged {
+	if text != "" && text != j.logged && !errors.Is(err, secretstore.ErrLocked) {
 		log.Printf("host agents: the Macs cannot connect: %v", err)
 	}
 	j.logged = text
 	return err
+}
+
+// Refresh checks whether the TLS listener for Macs should open now (for example
+// right after the secret store unlocks).
+func (j *MacJoin) Refresh() {
+	if j == nil {
+		return
+	}
+	_ = j.update()
+}
+
+// ResetCert forgets the cached TLS certificate in memory (used after emptying
+// the secret store).
+func (j *MacJoin) ResetCert() {
+	if j == nil {
+		return
+	}
+	j.mu.Lock()
+	j.cert = nil
+	j.mu.Unlock()
+	_ = j.update()
 }
 
 // open opens the listener. j.mu is held.
@@ -614,6 +643,7 @@ func (j *MacJoin) Remove(name string) error {
 		return err
 	}
 	j.codes.End(name)
+	j.asks.end(name)
 	return j.update()
 }
 
@@ -653,6 +683,13 @@ func (j *MacJoin) routes(mux *http.ServeMux, auth func(http.HandlerFunc) http.Ha
 	}))
 	mux.HandleFunc("POST /api/macs/{name}/code", command(func(r *http.Request, in body) (MacCommand, error) {
 		return j.NewCode(r.PathValue("name"), in.Address)
+	}))
+	mux.HandleFunc("POST /api/macs/{name}/allow/{id}", auth(func(w http.ResponseWriter, r *http.Request) {
+		if err := j.Allow(r.PathValue("name"), r.PathValue("id")); err != nil {
+			macFail(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	mux.HandleFunc("DELETE /api/macs/{name}", auth(func(w http.ResponseWriter, r *http.Request) {
 		if err := j.Remove(r.PathValue("name")); err != nil {
@@ -713,6 +750,7 @@ func (j *MacJoin) macRoutes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /v1/join/install.sh", file("install-host-agent.sh", "text/plain; charset=utf-8"))
 	mux.HandleFunc("POST /v1/join", j.serveJoin)
+	mux.HandleFunc("POST "+hostlink.AskPath, j.serveAsk)
 }
 
 // serveScript gives a join script with the address that the Mac used for this
@@ -749,6 +787,8 @@ func (j *MacJoin) serveJoin(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Code string `json:"code"`
 		OS   string `json:"os"` // the join script of a Mac sends none
+		// Ask is the SHA-256 in hex of the key for hostlink.AskPath (Linux).
+		Ask string `json:"ask"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in) // a bad body has no good code
 	name, ok := j.codes.Use(in.Code, r.RemoteAddr)
@@ -762,6 +802,9 @@ func (j *MacJoin) serveJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	cert, _, err := j.pins()
 	var token string
+	if err == nil && in.Ask != "" {
+		err = j.Macs.setAsk(name, in.Ask)
+	}
 	if err == nil {
 		token, err = j.Macs.Join(name)
 	}

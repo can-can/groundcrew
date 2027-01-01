@@ -101,11 +101,21 @@ type sandbox struct {
 	paused bool   // paused by GC (or listed as Paused); StartRun resumes it
 	gone   bool   // deleted by the owner; the record keeps the mounts for the next run
 	spec   string // specID at create ("" for a sandbox from an older broker)
+	// control is the controlID of its control token ("": the token is in its metadata).
+	control string
+
+	// progs has the active runs of each program (under keyState.mu). logins has the
+	// SHA-256 of each login that the broker put into the memory of the sandbox (under
+	// keyState.loginMu). dirty says that this memory can have the login or the token
+	// of a run that ended (memlogin.go).
+	progs  map[string]int
+	logins map[string]string
+	dirty  bool
 }
 
 type keyState struct {
 	mu sync.Mutex
-	// loginMu makes one login write (login file, then marker) one unit. The
+	// loginMu makes one login write one unit. The
 	// run start and the sync loop hold it. It is not mu: pickSandbox holds mu
 	// during a sandbox create, and the sync loop must not wait for that. The
 	// sync loop only tries loginMu (TryLock) and never waits.
@@ -163,6 +173,10 @@ type Manager struct {
 	// GitHubUser knows the GitHub user of a token: the author of the commits
 	// in a repository that a run clones. nil: the default author.
 	GitHubUser *GitHubCheck
+
+	// ControlKey is LockService.ControlKey. nil: the control tokens are in the metadata
+	// of the sandboxes. An idle sandbox with a different kind of token is replaced.
+	ControlKey func() (string, error)
 
 	// Code has the code accounts of the owner. NewManager makes it.
 	Code *CodeAccounts
@@ -302,7 +316,7 @@ func (m *Manager) StartRun(ctx context.Context, req wire.RunRequest) (Run, error
 
 // startRun is the part of StartRun after the request checks: req has a
 // valid key and a known program, need are its mounts and envFile its env
-// file. It installs the program login (and the agy settings). Only when jobs
+// file. It gives the sandbox the program login. Only when jobs
 // is true can the run get a jobs token, and it gets the skills of its tools.
 func (m *Manager) startRun(ctx context.Context, req wire.RunRequest, need []Mount, envFile []byte, jobs bool) (Run, error) {
 	prog := req.Program
@@ -319,12 +333,17 @@ func (m *Manager) startRun(ctx context.Context, req wire.RunRequest, need []Moun
 	ks := m.keyState(keyID)
 
 	ks.mu.Lock()
+	if ks.active == 0 {
+		if err := m.tidyHome(keyID); err != nil {
+			log.Printf("start run: old login files of key %s: %v", keyID, err)
+		}
+	}
 	sb, err := m.pickSandbox(ctx, ks, req, keyID, need)
 	if err != nil {
 		ks.mu.Unlock()
 		return Run{}, err
 	}
-	sb.active++
+	alone := sb.start(prog)
 	ks.active++
 	ks.key = req.Key
 	ks.last = time.Now()
@@ -350,7 +369,7 @@ func (m *Manager) startRun(ctx context.Context, req wire.RunRequest, need []Moun
 	if req.Repo != nil {
 		prep = repoPrep(req.Repo, m.gitIdentityFor(ctx, req))
 	}
-	run.Command = programCommand(envDir+"/"+runID+".env", req.Cwd, req.Argv, prog, prep)
+	run.Command = programCommand(runEnvFile(runID), req.Cwd, req.Argv, prog, prep)
 	rs := &runState{run: run, keyID: keyID, sb: sb, agent: req.AgentName}
 	// Each run gets a token for the sandbox API (web fetch, connector, ...).
 	// Only the runs for which JobAgents is true can send a macOS job with it.
@@ -400,23 +419,17 @@ func (m *Manager) startRun(ctx context.Context, req wire.RunRequest, need []Moun
 			return Run{}, fmt.Errorf("upload the CA of the GitHub proxy: %w", err)
 		}
 	}
-	if err := m.upload(ctx, sb.id, envDir+"/"+runID+".env", envFile); err != nil {
+	if err := m.upload(ctx, sb.id, runEnvFile(runID), envFile); err != nil {
 		m.EndRun(runID)
 		return Run{}, fmt.Errorf("upload env file: %w", err)
 	}
 	if hasLogin {
 		ks.loginMu.Lock()
-		err := m.installLogin(ctx, sb.id, keyID, login, m.freshLogin(login, loginData))
+		err := m.putLogin(ctx, sb, login, m.freshLogin(login, loginData), alone)
 		ks.loginMu.Unlock()
 		if err != nil {
 			m.EndRun(runID)
 			return Run{}, fmt.Errorf("%s login: %w", prog, err)
-		}
-	}
-	if prog == wire.ProgramAgy {
-		if err := m.installAgySettings(ctx, sb.id, keyID); err != nil {
-			m.EndRun(runID)
-			return Run{}, fmt.Errorf("agy settings: %w", err)
 		}
 	}
 	if jobs && m.Skills != nil {
@@ -467,7 +480,8 @@ func (m *Manager) pickSandbox(ctx context.Context, ks *keyState, req wire.RunReq
 	p := ks.primary
 	// An idle sandbox with an old image, old network rules or old tools volume
 	// goes to the default case: it is replaced, and the new one has the same mounts.
-	stale := p != nil && p.active == 0 && p.spec != specID(m.imageSpec(), m.networkPolicy(req), m.toolsVolume(req))
+	control, known := m.control()
+	stale := p != nil && p.active == 0 && (known && p.control != control || p.spec != specID(m.imageSpec(), m.networkPolicy(req), m.toolsVolume(req)))
 	switch {
 	case p == nil:
 	case p.gone:
@@ -496,7 +510,7 @@ func (m *Manager) pickSandbox(ctx context.Context, ks *keyState, req wire.RunReq
 		return sb, nil
 	default:
 		if stale {
-			log.Printf("sandbox %s of key %s has an old image or old network rules; replacing it", p.id, keyID)
+			log.Printf("sandbox %s of key %s has an old image, old network rules or an old control token; replacing it", p.id, keyID)
 		}
 		if err := m.deleteSandbox(ctx, p.id); err != nil {
 			return nil, fmt.Errorf("delete sandbox %s: %w", p.id, err)
@@ -584,6 +598,7 @@ func (m *Manager) create(ctx context.Context, req wire.RunRequest, keyID string,
 		// MetaMounts and would mount the whole work volume at /opt/gc-tools.
 		vols = append(vols, Volume{Name: "tools", ClaimName: tools, MountPath: sandboxTools, ReadOnly: true})
 	}
+	control, _ := m.control() // with an error, the create below has it too
 	id, err := createSandbox(ctx, m.sb, CreateSpec{
 		Image:         m.cfg.Image,
 		Env:           map[string]string{},
@@ -596,7 +611,7 @@ func (m *Manager) create(ctx context.Context, req wire.RunRequest, keyID string,
 	if err != nil {
 		return nil, fmt.Errorf("create sandbox: %w", err)
 	}
-	return &sandbox{id: id, mounts: mounts, extra: extra, spec: spec}, nil
+	return &sandbox{id: id, mounts: mounts, extra: extra, spec: spec, control: control}, nil
 }
 
 // createTries is the number of tries to make a sandbox, and createWait the
@@ -674,21 +689,45 @@ func (m *Manager) EndRun(id string) {
 
 	ks.mu.Lock()
 	defer ks.mu.Unlock()
-	rs.sb.active--
+	rs.sb.end(rs.run.Program)
 	ks.active--
 	ks.last = time.Now()
-	// The command removes the env file when it runs; if it never ran
-	// (take timeout, stream or execd failure) the tokens must not stay at rest.
-	if err := os.Remove(m.envPath(rs.keyID, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("remove env file of run %s: %v", id, err)
-	}
+	deleted := false
 	if rs.sb.extra && rs.sb.active == 0 {
 		if err := m.deleteSandbox(context.Background(), rs.sb.id); err != nil {
 			log.Printf("delete extra sandbox %s: %v", rs.sb.id, err)
 		} else {
+			deleted = true
 			ks.extras = slices.DeleteFunc(ks.extras, func(x *sandbox) bool { return x == rs.sb })
 		}
 	}
+	if !deleted {
+		// The command removes the env file when it runs; it can also not have run
+		// (take timeout, stream or execd failure).
+		m.cleanMemory(ks, rs.sb, id, rs.run.Program)
+	}
+	if ks.active == 0 {
+		if err := m.tidyHome(rs.keyID); err != nil {
+			log.Printf("end run: login files of key %s: %v", rs.keyID, err)
+		}
+	}
+}
+
+// start counts a new run of prog. It says if no other run in the sandbox has the
+// program. The caller holds keyState.mu.
+func (s *sandbox) start(prog string) (alone bool) {
+	if s.progs == nil {
+		s.progs = map[string]int{}
+	}
+	s.active++
+	s.progs[prog]++
+	return s.progs[prog] == 1
+}
+
+// end counts the end of a run of prog. The caller holds keyState.mu.
+func (s *sandbox) end(prog string) {
+	s.active--
+	s.progs[prog]--
 }
 
 // HasRun tells if the key has a run.
@@ -799,7 +838,7 @@ func githubProxyEnv(jobsURL, tok string) []byte {
 // value shell-quoted. The denylist is the same as in claude-shim; the broker
 // applies it again so a shim cannot set a denied key. Only a claude run gets
 // the Claude token (the other programs get their login file, see
-// installLogin).
+// putLogin).
 func (m *Manager) envFileFor(ctx context.Context, req wire.RunRequest, prog string) ([]byte, error) {
 	var cc string
 	if prog == wire.ProgramClaude {
@@ -887,7 +926,7 @@ func quoteArgs(argv []string) string {
 	return strings.Join(q, " ")
 }
 
-// codexAuthLink links the task auth.json to the login in the key home, so
+// codexAuthLink links the task auth.json to the link in the key home, so
 // no token is in the work volume. It runs only when both are there.
 const codexAuthLink = `{ [ -z "${CODEX_HOME:-}" ] || [ ! -f "$HOME/.codex/auth.json" ] || ln -sfn "$HOME/.codex/auth.json" "$CODEX_HOME/auth.json"; } && `
 
@@ -896,7 +935,7 @@ const codexAuthLink = `{ [ -z "${CODEX_HOME:-}" ] || [ ! -f "$HOME/.codex/auth.j
 // in cwd before the program: "" or commands that end with " && ".
 func programCommand(file, cwd string, argv []string, prog, prep string) string {
 	f := shellQuote(file)
-	cmd := "set -a; . " + f + "; rm -f " + f + "; set +a; cd " + shellQuote(cwd) + " && " + prep
+	cmd := "set -a; . " + f + "; rm -f " + f + "; set +a; " + loginLink(prog) + "cd " + shellQuote(cwd) + " && " + prep
 	switch prog {
 	case wire.ProgramCodex:
 		cmd += codexAuthLink + "exec codex"
@@ -919,14 +958,9 @@ func randomID() string {
 	return hex.EncodeToString(b)
 }
 
-// envPath is the broker path of the run env file (/home/sandbox/.gc/<run>.env in the sandbox).
-func (m *Manager) envPath(keyID, runID string) string {
-	return filepath.Join(m.cfg.HomeRoot, keyID, ".gc", runID+".env")
-}
-
 // prepareHome makes <HomeRoot>/<keyID> a real dir (not a symlink), mode 0700,
 // owned by the sandbox uid/gid. With cleanStale (no run of the key is active)
-// it also removes env files left by runs that never started.
+// it also removes the env files that an older version left there.
 func (m *Manager) prepareHome(keyID string, cleanStale bool) error {
 	if err := os.MkdirAll(m.cfg.HomeRoot, 0o755); err != nil {
 		return err
@@ -959,7 +993,8 @@ func (m *Manager) prepareHome(keyID string, cleanStale bool) error {
 	return nil
 }
 
-// CleanStaleEnv removes every run env file under HomeRoot. Call it at startup,
+// CleanStaleEnv removes every run env file under HomeRoot. An older version put
+// them there; now they are in the memory of the sandbox. Call it at startup,
 // before any run exists. The files of the runs in the list stay: such a program
 // can be at its start.
 func (m *Manager) CleanStaleEnv() error {

@@ -39,7 +39,7 @@ func (m *Manager) checkCandidate(ctx context.Context, p string, startup bool) st
 		defer stop()
 		_ = m.deleteSandbox(d, id)
 	}()
-	file := "/tmp/check.env"
+	file := runEnvFile("check")
 	if m.upload(ctx, id, file, []byte{}) != nil {
 		return "failed"
 	}
@@ -72,7 +72,7 @@ func (m *Manager) checkCandidate(ctx context.Context, p string, startup bool) st
 		if errors.As(e, &absent) {
 			return "unsigned"
 		}
-		if e != nil || m.upload(ctx, id, l.sandboxPath(), data) != nil {
+		if e != nil || m.upload(ctx, id, l.memPath(), data) != nil {
 			return "failed"
 		}
 	} else if m.claudeToken() == "" {

@@ -304,7 +304,7 @@ func (h *Helper) adapter(platform string) (installed, away, ok bool) {
 		return false, false, false
 	}
 	_, away = r.Away()
-	return r.a.token(platform) != "", away, true
+	return r.a.added(platform), away, true
 }
 
 // Ask gives the helper a job. The error says why it cannot start.

@@ -20,10 +20,10 @@
 #                                  Macs (made one time; each Mac pins it)
 #   hosts_tokens                   one line "<name> <sha256 of the token>" for
 #                                  each Mac. The broker reads only this file.
-#   mac_<name>.join                the join file for the Mac: name, broker
-#                                  address, certificate fingerprint and token.
 # It also sets GC_MACOS_HOSTS in .env to the names in the token table.
-# It prints no token. A second run with the same name changes nothing.
+# The join block (with the one-time token) is printed once to stdout and never
+# written to secrets/mac_<name>.join. A second run without --new-token keeps
+# the existing hash in hosts_tokens.
 #
 # The image needs openssl. With alpine the script installs it (this needs
 # the network).
@@ -151,32 +151,20 @@ own "$cert" "$key"
 fp="$(openssl x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
 [ "${#fp}" -eq 64 ] || die "cannot read the fingerprint of $cert"
 
-# The token of a Mac is only in its join file. Keep it when the file is
-# there and the Mac is in the table, so a second run changes nothing.
-token=""
-if [ "$new" = 0 ] && [ -s "$join" ] && names | grep -qx "$name"; then
-  token="$(sed -n 's/^token=//p' "$join" | head -n 1)"
+# Never keep a plain join file in secrets/; remove any legacy copy.
+rm -f "$join"
+
+if names | grep -qx "$name" && [ "$new" = 0 ]; then
+  echo "kept     the token of the Mac $name (pass --new-token to make a new one)"
+  own "$table"
+  set_env_hosts
+  echo "certificate fingerprint (SHA-256): $fp"
+  exit 0
 fi
-# Keep the broker address of an older run when this run gives none.
-if [ -z "$broker" ] && [ -s "$join" ]; then
-  broker="$(sed -n 's/^broker=//p' "$join" | head -n 1)"
-  case "$broker" in
-    *[!A-Za-z0-9.:_-]*) broker="" ;;
-  esac
-fi
-case "$token" in
-  *[!0-9a-f]*) token="" ;;
-esac
-if [ "${#token}" -ne 64 ]; then
-  if names | grep -qx "$name" && [ "$new" = 0 ]; then
-    die "the Mac $name is in the token table, but $join is gone. To make a new token: add --new-token (then install on the Mac again)"
-  fi
-  token="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-  [ "${#token}" -eq 64 ] || die "cannot make a random token"
-  echo "made     a token for the Mac $name"
-else
-  echo "kept     the token of the Mac $name"
-fi
+
+token="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+[ "${#token}" -eq 64 ] || die "cannot make a random token"
+echo "made     a token for the Mac $name"
 hash="$(printf '%s' "$token" | sha256sum | cut -d' ' -f1)"
 
 # Put the line of this Mac in its old place, or at the end for a new Mac.
@@ -187,17 +175,7 @@ awk -v n="$name" -v h="$hash" '
   END { if (!done) print n " " h }
 ' "$table" > "$table.new"
 mv "$table.new" "$table"
-
-{
-  echo "# Groundcrew join file for the Mac $name. It has a token: keep it"
-  echo "# private, and delete the copy on the Mac after the install."
-  echo "name=$name"
-  echo "broker=$broker"
-  echo "cert_sha256=$fp"
-  echo "token=$token"
-} > "$join.new"
-mv "$join.new" "$join"
-own "$table" "$join"
+own "$table"
 set_env_hosts
 
 opt=""
@@ -205,13 +183,20 @@ opt=""
 cat <<EOF
 certificate fingerprint (SHA-256): $fp
 
+Join block (shown once; not saved in secrets/):
+---
+name=$name
+broker=$broker
+cert_sha256=$fp
+token=$token
+---
+
 Next:
   1. Start the broker with the macOS module, when no run and no job is
      active. The broker reads the token table only at its start:
        docker compose -f compose.yml -f compose.macos.yml up -d --force-recreate broker
-  2. Copy the file $join to the Mac (it has the token of this Mac).
-     If the Mac is this computer, no copy is necessary.
-  3. On the Mac, in a copy of this repository:
+  2. Save the join block above to a temporary file on the Mac, run:
        bash macos/install-host-agent.sh /path/to/mac_$name.join$opt
+     and delete that temporary file after the install.
      The Mac must have Tart and the VM image (docs/macos.md).
 EOF

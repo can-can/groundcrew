@@ -24,7 +24,7 @@ has_not() { ! grep -qF -- "$1" "$2" || fail "unexpected \"$1\" in $2"; }
 repo="$tmp/repo"
 mkdir -p "$repo/scripts" "$repo/opensandbox" "$repo/adapters/github-issues" "$repo/adapters/multica" "$repo/skills/groundcrew" "$repo/install"
 cp "$src/scripts/release.sh" "$repo/scripts/"
-for f in groundcrew onboard.sh lib.sh lib-host.sh lib-update.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh programs.sh programs.txt tested-engines.txt; do
+for f in groundcrew onboard.sh lib.sh lib-host.sh lib-update.sh lib-unlock.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh programs.sh programs.txt tested-engines.txt; do
   echo "# stub $f" > "$repo/scripts/$f"
 done
 for s in execd relay artifacts; do

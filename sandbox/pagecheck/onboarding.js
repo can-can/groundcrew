@@ -550,8 +550,17 @@ async function checks({ world, check, expect, reload, focusId, focusSet, flat, p
     await p.click("#onb-tools");
     await p.waitForTimeout(300);
     expect((await plane()).includes("-3000"), n + ": the plane is not in the yard of the connectors");
-    // The clock stops when nothing moves.
-    await p.waitForTimeout(6000);
+    // The clock stops when nothing moves. Wait until the camera finishes its
+    // exponential ease (clamped dt in apron.ts takes > 6 s wall-clock when
+    // parallel headless browsers run below 20 fps), then check rAF is idle.
+    const cam = () => p.locator("[data-part=camera]").getAttribute("transform");
+    let prev = await cam();
+    for (let i = 0; i < 60; i++) {
+      await p.waitForTimeout(300);
+      const cur = await cam();
+      if (cur === prev) break;
+      prev = cur;
+    }
     const still = await p.evaluate(() => new Promise(done => { let n = 0; const real = window.requestAnimationFrame; window.requestAnimationFrame = f => { n++; return real(f); }; setTimeout(() => done(n), 500); }));
     expect(still === 0, n + ": the clock runs with no move: " + still);
   });

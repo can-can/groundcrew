@@ -137,9 +137,8 @@ sh scripts/onboard.sh install
 ```
 
 Run it as the user who owns the repository folder: this user must be able to
-use Docker, and no root and no `sudo` are necessary. In `secrets/`, the two
-files that Compose reads (`opensandbox.env`, `connector.env`) belong to this
-user and all other files belong to user 1000, the user of the broker (see
+use Docker, and no root and no `sudo` are necessary. The files in `secrets/`
+belong to user 1000, the user of the broker (see
 "What `scripts/setup.sh` writes").
 
 The command builds the images. It ends with a one-time link to the portal. The link is good for 30
@@ -227,8 +226,9 @@ place. You can close the page: the work continues. The same in a terminal:
 sh scripts/onboard.sh platform add multica
 ```
 
-The command makes the token of the adapter (`secrets/adapter_<name>_token`), adds its
-compose file to `COMPOSE_FILE` in `.env`, builds its images and starts its services.
+The command adds the compose file of the adapter to `COMPOSE_FILE` in `.env`, builds its
+images and starts its services. The adapter makes its token for the broker itself, only in
+memory.
 Then connect the platform in the portal. For Multica, the broker
 starts again, because it gets the address of `multica-relay`. Its runs continue.
 
@@ -239,28 +239,35 @@ After a new `platform add`, they are there again.
 ### What `scripts/setup.sh` writes
 
 The script must run in a container on the default bridge, because it reads
-the gateway address of that bridge. It prints no key.
+the gateway address of that bridge. It makes and prints no key.
 
 | File | Content |
 |---|---|
 | `.env` | `GC_GATEWAY=<gateway address>`. If the line is there, the script changes its value. |
-| `secrets/broker_token` | The token of the run API. 32 random bytes as 64 hexadecimal characters. |
-| `secrets/store_key` | The key of the **secret store** of the broker. 32 random bytes as 64 hexadecimal characters. The broker encrypts with it what you give in the portal: the sign-ins, the GitHub tokens and the keys of the GitHub Apps. Do not change it: the store then cannot read what it has, and you sign in again. |
-| `secrets/opensandbox.env` | `OPENSANDBOX_SERVER_API_KEY=<32 random bytes>` |
-| `secrets/connector_runtime_token`, `secrets/connector_admin_token` | Two tokens of OpenConnector, 24 random bytes each |
-| `secrets/connector_encryption_key` | The encryption key of OpenConnector, 32 random bytes |
-| `secrets/adapter_<name>_token` | For each adapter in `COMPOSE_FILE`: its token for the broker, 32 random bytes |
-| `secrets/connector.env` | The three connector values in the form that OpenConnector reads. The script writes this file again at each run, from the three files above. |
+| `secrets/` | An empty folder, for the files that you put there yourself |
 | `opensandbox/sandbox.toml.local` | A copy of `opensandbox/sandbox.toml` with the gateway address in `host_ip` and `publish_host` |
 
-The script keeps each key file that is there and is not empty. So you can
-run it again: it does not change a key. At each run it sets the owners and
-the modes again. "The owner" is the owner of the repository folder.
+**Where the keys and the tokens are.** No key and no token of Groundcrew is a readable
+file on the disk:
+
+- The key of the secret store is in the keychain of the Mac, in the TPM of a Linux
+  computer, or in a file that only your passphrase opens.
+- The tokens between the containers are only in memory. The service `key-holder` makes
+  them, and they are new after each start of the computer.
+- The sign-in of a program is in the memory of its sandbox, and only during a run.
+
+**An installation from an older version** has files with keys and tokens in `secrets/`. They
+stay until `groundcrew update` or `groundcrew unlock --setup` verifies the new version,
+makes new keys and deletes the files. Until then, the older version can come back by itself.
+After that, a return to it is not possible.
+
+You can run the script again: it changes no key file of an older version. At each run it
+sets the owners and the modes again. "The owner" is the owner of the repository folder.
 
 | Path | Owner : group | Mode |
 |---|---|---|
 | `secrets/` | user 1000 : group of the owner | 0710: the owner can open a file by its name and cannot list the folder |
-| `secrets/opensandbox.env`, `secrets/connector.env` | the owner | 0600: `docker compose` reads them as this user |
+| `secrets/opensandbox.env`, `secrets/connector.env` (only from an older version) | the owner | 0600: `docker compose` of the older version reads them as this user |
 | All other files in `secrets/` | user 1000 : 1000 (the broker) | 0600 |
 | `.env`, `opensandbox/sandbox.toml.local` | the owner | Not changed |
 
@@ -286,8 +293,8 @@ All are optional, but `GC_GATEWAY`. The scripts write `GC_GATEWAY`,
 | `GC_WEBFETCH_AGENTS` | `all` | The agents that can read public web pages |
 | `GC_CONNECTOR_AGENTS` | `all` | The agents that can use connected services. For each service you select its agents on the page Tools ([Who can use it](#who-can-use-it)). |
 | `GC_CONNECTOR_URL` | `http://connector:3000` | The address of a different OpenConnector that you have already. Without it, the connector of this compose project is used. |
-| `GC_CONNECTOR_TOKEN_FILE` | `connector_runtime_token` | The file in `secrets/` with the runtime token of that connector |
-| `GC_CONNECTOR_ADMIN_TOKEN_FILE` | `connector_admin_token` | The file in `secrets/` with the admin token of that connector. No file: the page Tools connects nothing, the rules for the agents do not apply, and you connect accounts on the page of that connector. |
+| `GC_CONNECTOR_TOKEN_FILE` | empty: the connector of this compose project | The file in `secrets/` with the runtime token of that connector |
+| `GC_CONNECTOR_ADMIN_TOKEN_FILE` | empty: the connector of this compose project | The file in `secrets/` with the admin token of that connector. A name of a file that is not there: the page Tools connects nothing, the rules for the agents do not apply, and you connect accounts on the page of that connector. |
 | `GC_ARTIFACTS_AGENTS` | `all` | The agents that can make artifacts (`docs/artifacts.md`) |
 | `GC_AUDIO_AGENTS` | empty | The agents that can make audio with ElevenLabs (`all`, or agent IDs). Needs the file `secrets/elevenlabs_api_key`. |
 | `GC_AUDIO_VOICE` | empty | The ElevenLabs voice ID of spoken lines. Empty: the voice "Jessica", that each ElevenLabs account has. |
@@ -400,8 +407,8 @@ docker compose exec broker /usr/local/bin/sandbox-broker check-secrets
 ```
 
 It prints one line for each file (`<name>: ok` or `<name>: FAIL <reason>`)
-and never a value. Only `broker_token` is necessary. It checks
-`store_key`, `claude_oauth_token`, `gh_pat` and each `gh_pat_<agent>` only when the file is there.
+and never a value. No file is necessary. It checks
+`store_key` (only from an older version), `claude_oauth_token`, `gh_pat` and each `gh_pat_<agent>` only when the file is there.
 
 ## 4. Sign in a program
 
@@ -429,7 +436,7 @@ sandbox. It has no OAuth code of its own for this.
 A sign-in stays open for 15 minutes. The row changes when the sign-in is
 done. The result goes to the secret store of the broker, not to
 `secrets/`. The secret store is in the volume `groundcrew-login-store`, and
-it is encrypted with `secrets/store_key`. The page "Sign-ins and keys" shows
+it is encrypted, and its key is not in this folder. The page "Sign-ins and keys" shows
 each sign-in, where it is kept and when it ends.
 
 Antigravity works as Claude does: open the link, sign in with Google, and
@@ -877,6 +884,37 @@ docker compose up -d --build
   `macs.json` stays, and its Macs work again after the next update. Groundcrew can
   then check them again.
 
+### Unlock, recovery, and moving computers
+
+After a computer or outer-container restart, the RAM-only key volume is empty
+and the broker starts locked. Running tasks wait (`Waits`) and do not fail:
+
+- **Mac:** the **unlock service** (a LaunchAgent using built-in `/usr/bin/security`)
+  reads the master key from your login keychain and unlocks the broker automatically
+  once you sign in to macOS. No password prompt or popup dialog appears. If your
+  keychain is locked, the portal says so and the service retries every 30 seconds.
+  To unlock manually in a terminal: `groundcrew unlock`.
+- **Linux with TPM2:** the unlock service (`systemd-creds --with-key=tpm2`) unlocks
+  automatically at boot.
+- **Computers without secure storage (Linux without TPM, plain Docker container):**
+  you choose a passphrase (12 characters or more) once. After each computer restart,
+  enter it in the portal on `localhost` or HTTPS, or run `groundcrew unlock` in a
+  terminal. Typing a passphrase is disabled over non-localhost plain HTTP.
+- **Existing installations updated from the portal:** the Now page shows **Move the
+  key off the disk** with `groundcrew unlock --setup` (or **Use a passphrase**).
+  Running `groundcrew update` on the host runs this step automatically.
+- **Recovery code (optional):** in the portal under **Sign-ins and keys → Secret
+  store**, click **Make a code** to create a one-time 26-character **recovery code**.
+  Store it in your password manager (not on the same computer).
+- **Moving to a new computer:** copy the Docker volumes, start Groundcrew, and enter
+  your recovery code in the portal or run `groundcrew unlock --recovery` (on a Mac
+  or Linux TPM computer, this also saves the recovered key into the new computer's
+  keychain or TPM).
+- **Lost key without a recovery code:** on the locked screen select **Use a recovery
+  code → I have no code → Empty the secret store**. Old encrypted secrets are
+  cleared so you can reconnect programs and accounts; tasks, work folders, settings,
+  and artifacts stay intact.
+
 ### Back up
 
 With [one container](#one-container), all of this is in one volume: back up `groundcrew`.
@@ -886,12 +924,12 @@ The state is in three files or folders, five volumes, and the volumes of the ada
 
 | What | Where | Content | If you lose it |
 |---|---|---|---|
-| `secrets/` | Repository folder | All keys and tokens, with `store_key`, the key of the secret store; a GitHub token file; sign-in files of way B | Run `setup.sh` for new keys. Put your tokens there again. The data of OpenConnector cannot be read without `connector_encryption_key` (not verified). |
+| `secrets/` | Repository folder | The tokens between the services of Groundcrew; a GitHub token file; sign-in files of way B. The keys of the secret store and of OpenConnector are not here (an older version: `store_key` and `connector_encryption_key`, until the upgrade moves them) | Run `setup.sh` for new tokens. Put your GitHub token there again. |
 | `.env` | Repository folder | The gateway address, the ID of the sandbox image and your settings | `setup.sh` writes the gateway again. `build-sandbox.sh` writes the image ID again. |
 | `opensandbox/sandbox.toml.local` | Repository folder | Made by `setup.sh` | `setup.sh` writes it again. |
 | `groundcrew-work` | Volume | The work folders of all tasks (`ws/`), with the config folder and the sessions of the program in each task folder of `ws/local/`, the config folders of Claude for the other runs (`claude/`), and the files of the artifacts (`artifacts/`) | The work that was not pushed is lost, and the artifacts. |
 | `groundcrew-key-homes` | Volume | The home folder of each key (with the sign-in copies of the sandboxes), the usage limit state (`.limits/state.json`), the levels and the call log of the connectors (`.connectors/state.json`), who can use each service (`.connectors/state-access.json`), and in `.settings/`: the added hosts (`settings.json`), the browsers that are signed in to the portal (`sessions.json`: only a hash of each session), the last 50 tasks with their prompts and output (`tasks.json`), the state of the page Setup with the results of the check of each Mac (`onboarding.json`), the Macs that are not in `.env` (`macs.json`), and the film of the check of each Mac (`mac-checks/<name>/film.mp4`). In `.adapters/<name>/`: the events that wait for an adapter | The broker makes new homes. Caches and program settings in the homes are lost. All services go back to the level `read`, and each connected service is for all agents. Add the hosts and the Macs again. The list of tasks is empty, and an old task cannot continue. The page Setup asks for the first run again, and Groundcrew checks each Mac again. |
-| `groundcrew-login-store` | Volume | The secret store of the broker (`store/`), encrypted with `secrets/store_key`: the sign-ins, the GitHub tokens, the keys of the GitHub Apps, the Mobbin sign-in, the key of the certificate of the GitHub proxy and the certificate for the Macs | Sign in again, and give the token again. Each Mac of the portal must join again. The same when you lose `secrets/store_key` and keep this volume. |
+| `groundcrew-login-store` | Volume | The secret store of the broker (`store/`), encrypted: the sign-ins, the GitHub tokens, the keys of the GitHub Apps, the Mobbin sign-in, the key of the certificate of the GitHub proxy and the certificate for the Macs | Sign in again, and give the token again. Each Mac of the portal must join again. The same when you lose the key of the store and have no recovery code. |
 | `groundcrew_connector_data` | Volume | The data of OpenConnector: the connected accounts | Connect the services again. |
 | `groundcrew_artifacts_data` | Volume | The list of the artifacts, with their comments and versions | The files stay in `groundcrew-work`, but the tab "Artifacts" is empty. |
 | `groundcrew_opensandbox_data` | Volume | The database of OpenSandbox: its list of sandboxes | Not verified. The sandboxes are containers that you can remove. |
@@ -911,8 +949,9 @@ docker run --rm -v groundcrew-login-store:/v:ro -v "$PWD/backup":/b alpine:3 \
 Notes:
 
 - A backup has all secrets. Keep it as safe as the computer. A copy of the
-  volume `groundcrew-login-store` with no copy of `secrets/store_key` has no
-  secret that you can use, and you cannot bring the sign-ins back from it.
+  volume `groundcrew-login-store` does not have its key: that is in the keychain or
+  the TPM of the computer. To use the copy on a different computer you need your
+  passphrase or your recovery code. Make the code before you need it.
 - A user who is not user 1000 cannot read all files of `secrets/`. Copy the
   folder with a container, as in the example for a volume above.
 - **An old copy of `groundcrew-login-store` can be of no use for Codex and
@@ -937,8 +976,7 @@ The texts in the first column come from the code.
 | `docker compose` says that `GC_GATEWAY` has no value: `run scripts/setup.sh first` | `.env` is not there. Run command 1. |
 | `setup: no default route; run this on the default bridge` | The setup container was not on the default bridge. Use the command as it is written, with `--network bridge`. |
 | `build-execd.sh` fails at `git clone` or `git am` | No connection to GitHub from the container, or a patch does not apply to the commit in `opensandbox/UPSTREAM`. |
-| Broker log: `read token file: ...` or `token file ... is empty` | `secrets/broker_token` is missing, empty, or user 1000 cannot read it. Run command 1 again. |
-| Broker log: `OPENSANDBOX_SERVER_API_KEY is empty` | `secrets/opensandbox.env` is missing or empty. Run command 1 again. |
+| Broker log: a line about a token file in `/run/gc-cli` or `/run/gc-opensandbox` | The service `key-holder` did not make the tokens in memory. Look at `docker compose logs key-holder`, then run `docker compose up -d`. |
 | Broker log: `OpenSandbox does not answer (...)`, and then `rebuild key table: list sandboxes: ...` again and again | The broker cannot reach OpenSandbox. At each start it tries again for 60 seconds, and then it ends and starts again. Look at `docker compose logs opensandbox-server`. |
 | Broker log: `no /run/secrets/bot_multica_pat: no Multica (...)`, or `... is empty, the same as no file: ...` | Normal. Groundcrew runs with no Multica. |
 | Broker log: `macOS jobs off: there is no Mac` | Normal with no Mac. |
@@ -966,7 +1004,7 @@ See the logs with `docker compose logs -f broker`.
 
 | What you see | Cause and what to do |
 |---|---|
-| `groundcrew: read the broker token: ...` | The `cli` container cannot read `secrets/broker_token`. Run command 1 again. |
+| `groundcrew: read the broker token: ...` | The service `key-holder` does not run. Run `docker compose up -d`. |
 | `groundcrew: broker request: ...` | The broker does not run. `docker compose ps`. |
 | `groundcrew: make the folder ...: permission denied` | The command does not run as user 1000, or the `work-init` service did not run. |
 | `broker returned 409 ...: claude: no sign-in. Open the portal, page "Sign-ins and keys", and connect claude.` | No sign-in for the program that the text names. Section 4. |

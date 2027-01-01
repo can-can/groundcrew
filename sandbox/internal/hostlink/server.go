@@ -87,6 +87,8 @@ const helloWait = 5 * time.Second
 type AgentInfo struct {
 	Version string   // the version of gc-host ("" for an old agent)
 	Verbs   []string // the gate verbs that it knows (none for an old agent)
+	// TokenStore is that of Hello.
+	TokenStore string
 }
 
 // Old reports that the agent sent no hello: it is from before the verbs about
@@ -327,7 +329,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		var m Hello
 		if json.Unmarshal(b, &m) == nil && m.Op == "hello" {
 			s.mu.Lock()
-			h.info = AgentInfo{Version: cleanText(m.Version, 64), Verbs: m.Verbs}
+			h.info = AgentInfo{Version: cleanText(m.Version, 64), Verbs: m.Verbs, TokenStore: cleanText(m.TokenStore, 16)}
 			s.mu.Unlock()
 		}
 		h.settle()
@@ -405,6 +407,22 @@ func (s *Server) AgentInfo(ctx context.Context, host string) (AgentInfo, error) 
 		return AgentInfo{}, &ErrNotConnected{host}
 	}
 	return h.info, nil
+}
+
+// TokenOnDisk tells that the machine is connected and keeps its token in a file.
+func (s *Server) TokenOnDisk(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.hosts[name]
+	if h == nil || h.c == nil {
+		return false
+	}
+	select {
+	case <-h.heard:
+		return h.info.TokenStore == ""
+	default:
+		return false
+	}
 }
 
 // ErrOldAgent is the error of a verb that the host agent of a Mac does not know.

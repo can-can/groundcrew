@@ -27,13 +27,14 @@ services:
       dockerfile: adapters/multica/Dockerfile
     environment:
       BROKER_URL: http://broker:8090
-      GC_TOKEN_FILE: /run/secrets/adapter_token
+      # The adapter makes this token at its start, only in memory.
+      GC_TOKEN_FILE: /run/gc-adapter/token
       GC_MULTICA_BACKEND: ${GC_MULTICA_BACKEND:-}
       GC_MULTICA_APP_URL: ${GC_MULTICA_APP_URL:-}
       GC_MULTICA_RELAY_URL: http://${GC_GATEWAY}:${GC_MULTICA_RELAY_PORT:-18080}
     volumes:
+      - adapter_multica_mem:/run/gc-adapter
       # scripts/setup.sh makes an empty file for each one that is not there.
-      - ./secrets/adapter_multica_token:/run/secrets/adapter_token:ro
       - ./secrets/multica_token:/run/secrets/multica_token:ro
       - ./secrets/bot_multica_pat:/run/secrets/bot_multica_pat:ro
       # The settings and the tokens that the page saves.
@@ -89,7 +90,10 @@ services:
       GC_ADAPTER_URL: http://multica-adapter:8095
       # The shims start runs with the token of the adapter.
       BROKER_URL: http://broker:8090
-      GC_TOKEN_FILE: /run/secrets/adapter_token
+      GC_TOKEN_FILE: /run/gc-adapter/token
+      # The log of the daemon is in memory, with its token.
+      MULTICA_DAEMON_LOG_MAX_SIZE_MB: "4"
+      MULTICA_DAEMON_LOG_MAX_BACKUPS: "1"
       # A fixed ID for the daemon. No volume here has this file: mount it in a
       # compose file of your own. An empty file changes nothing.
       DAEMON_ID_FILE: /run/secrets/multica_daemon_id
@@ -109,15 +113,24 @@ services:
         target: /work/claude
         volume:
           subpath: claude
-      - ./secrets/adapter_multica_token:/run/secrets/adapter_token:ro
+      - adapter_multica_mem:/run/gc-adapter:ro
     restart: unless-stopped
 
   broker:
     environment:
       # The address of multica-relay for the sandboxes of Multica (manifest.json).
       GC_MULTICA_RELAY_URL: http://${GC_GATEWAY}:${GC_MULTICA_RELAY_PORT:-18080}
+    volumes:
+      - adapter_multica_mem:/run/gc-adapters/multica:ro
 
 volumes:
+  # Only in memory, as keys_mem in compose.yml.
+  adapter_multica_mem:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1m,mode=0700,uid=1000,gid=1000${GC_KEYS_NOSWAP-,noswap}
   multica_data:
   multica_agent_home:
   multica_tools:

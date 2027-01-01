@@ -29,6 +29,9 @@ type MacSettings struct {
 	// NextTokenEnd.
 	NextTokenSHA256 string    `json:"-"`
 	NextTokenEnd    time.Time `json:"-"`
+	// AskSHA256 is the SHA-256 of the key with which a Linux machine can ask for a new
+	// token after a restart, in hex ("": it cannot ask). See MacAsks.
+	AskSHA256 string `json:"-"`
 	// Address is the host name or the address of the broker as this Mac sees
 	// it, with no port. It is for the join command ("": not known).
 	Address string `json:"address,omitempty"`
@@ -61,7 +64,7 @@ func (m MacSettings) check() error {
 	if m.OS != "" && m.OS != osLinux {
 		return errBadInput(fmt.Sprintf("%s: the system must be linux, or empty for a Mac", m.Name))
 	}
-	for _, h := range []string{m.TokenSHA256, m.NextTokenSHA256} {
+	for _, h := range []string{m.TokenSHA256, m.NextTokenSHA256, m.AskSHA256} {
 		if h != "" && !tokenHashRe.MatchString(h) {
 			return errBadInput("Mac " + m.Name + ": the token is not a SHA-256 in hex")
 		}
@@ -110,6 +113,7 @@ type savedMac struct {
 	TokenSHA256     string    `json:"token_sha256,omitempty"`
 	NextTokenSHA256 string    `json:"next_token_sha256,omitempty"`
 	NextTokenEnd    time.Time `json:"next_token_end,omitzero"`
+	AskSHA256       string    `json:"ask_sha256,omitempty"`
 }
 
 // load reads the file once, at the first use. s.mu is held.
@@ -138,6 +142,7 @@ func (s *MacStore) load() {
 	for _, r := range f.Macs {
 		m := r.MacSettings
 		m.TokenSHA256, m.NextTokenSHA256, m.NextTokenEnd = r.TokenSHA256, r.NextTokenSHA256, r.NextTokenEnd
+		m.AskSHA256 = r.AskSHA256
 		err := m.check()
 		if err == nil && s.index(m.Name) >= 0 {
 			err = fmt.Errorf("the name %q is there twice", m.Name)
@@ -170,7 +175,7 @@ func (s *MacStore) write(macs []MacSettings) error {
 	if s.File != "" {
 		f := macsFile{Macs: []savedMac{}}
 		for _, m := range macs {
-			f.Macs = append(f.Macs, savedMac{m, m.TokenSHA256, m.NextTokenSHA256, m.NextTokenEnd})
+			f.Macs = append(f.Macs, savedMac{m, m.TokenSHA256, m.NextTokenSHA256, m.NextTokenEnd, m.AskSHA256})
 		}
 		b, err := json.MarshalIndent(f, "", "  ")
 		if err != nil {
@@ -227,6 +232,9 @@ func (s *MacStore) Put(m MacSettings) error {
 	}
 	if m.TokenSHA256 == "" {
 		m.TokenSHA256, m.NextTokenSHA256, m.NextTokenEnd = macs[i].TokenSHA256, macs[i].NextTokenSHA256, macs[i].NextTokenEnd
+	}
+	if m.AskSHA256 == "" {
+		m.AskSHA256 = macs[i].AskSHA256
 	}
 	if m.Address == "" {
 		m.Address = macs[i].Address

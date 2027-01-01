@@ -166,6 +166,9 @@
   .dot.bad {
     background: #ff8a7a;
   }
+  .dot.wait {
+    background: var(--sun);
+  }
   a,
   button {
     justify-self: start;

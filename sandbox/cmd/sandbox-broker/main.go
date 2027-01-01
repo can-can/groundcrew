@@ -35,7 +35,7 @@ import (
 var instanceRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: sandbox-broker serve [flags] | check-secrets [--secrets-dir /run/secrets] | status [--socket path] | portal-link [--socket path] [--qr-only] | approve [--socket path] [CODE] | api [--socket path] [--data JSON|-] METHOD PATH | mac-join [--socket path] NAME | platform-off [--url http://127.0.0.1:8090] NAME | platform-state [--socket path] NAME | onboarding [--socket path] [--host-json file] | update-state [--socket path] [--json file] | helper-wait [--socket path] | helper-note [--socket path] | check-state [--home /work/home] | count-runs | health [--url http://127.0.0.1:8090] | version")
+	fmt.Fprintln(os.Stderr, "usage: sandbox-broker serve [flags] | check-secrets [--secrets-dir /run/secrets] | status [--socket path] | portal-link [--socket path] [--qr-only] | approve [--socket path] [CODE] | api [--socket path] [--data JSON|-] METHOD PATH | unlock [--socket path] [--source S] [--init|--passphrase|--passphrase-setup|--recovery] | unlock-status [--socket path] | unlock-host-status [--socket path] [--error E] | unlock-rotate [--socket path] --begin|--commit|--abort | unlock-key [--socket path] | connector-key [--socket path] --get|--next|--set | unlock-finalize [--socket path] | mac-join [--socket path] NAME | platform-off [--url http://127.0.0.1:8090] NAME | platform-state [--socket path] NAME | onboarding [--socket path] [--host-json file] | update-state [--socket path] [--json file] | helper-wait [--socket path] | helper-note [--socket path] | check-state [--home /work/home] | count-runs | health [--url http://127.0.0.1:8090] | version")
 	os.Exit(2)
 }
 
@@ -72,6 +72,20 @@ func main() {
 		err = approveCmd(ctx, os.Args[2:], os.Stdin, os.Stdout)
 	case "api":
 		err = apiCmd(ctx, os.Args[2:], os.Stdin, os.Stdout)
+	case "unlock":
+		err = unlockCmd(ctx, os.Args[2:], os.Stdin, os.Stdout)
+	case "unlock-status":
+		err = unlockStatusCmd(ctx, os.Args[2:], os.Stdout)
+	case "unlock-host-status":
+		err = unlockHostStatusCmd(ctx, os.Args[2:])
+	case "unlock-rotate":
+		err = unlockRotateCmd(ctx, os.Args[2:], os.Stdin)
+	case "unlock-key":
+		err = unlockKeyCmd(ctx, os.Args[2:], os.Stdout)
+	case "connector-key":
+		err = connectorKeyCmd(ctx, os.Args[2:], os.Stdin, os.Stdout)
+	case "unlock-finalize":
+		err = unlockFinalizeCmd(ctx, os.Args[2:], os.Stdout)
 	case "mac-join":
 		err = macJoin(ctx, os.Args[2:], os.Stdout)
 	case "platform-off":
@@ -208,14 +222,18 @@ func macJoin(ctx context.Context, args []string, out io.Writer) error {
 func platformOff(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("platform-off", flag.ExitOnError)
 	base := fs.String("url", "http://127.0.0.1:8090", "URL of the run API")
-	dir := fs.String("secrets-dir", "/run/secrets", "dir with the token of the adapter")
+	tokens := fs.String("adapter-token-dir", "/run/gc-adapters", "dir with the token of the adapter in memory")
+	dir := fs.String("secrets-dir", "/run/secrets", "dir with the token of an adapter of an older version")
 	_ = fs.Parse(args)
 	name := fs.Arg(0)
 	if fs.NArg() != 1 || !key.ValidPlatform(name) {
 		return errors.New("usage: sandbox-broker platform-off [--url URL] [--secrets-dir dir] NAME")
 	}
 	c := adapter.Client{URL: *base, Platform: name, Token: func() (string, error) {
-		b, err := os.ReadFile(filepath.Join(*dir, "adapter_"+name+"_token"))
+		b, err := os.ReadFile(filepath.Join(*tokens, name, "token"))
+		if errors.Is(err, os.ErrNotExist) {
+			b, err = os.ReadFile(filepath.Join(*dir, "adapter_"+name+"_token"))
+		}
 		return strings.TrimSpace(string(b)), err
 	}}
 	return c.SetOff(ctx, true)
@@ -403,12 +421,14 @@ func serve(ctx context.Context, args []string) error {
 	stopJobs := func() {} // set when the job service is on
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	listen := fs.String("listen", ":8090", "listen address")
-	tokenFile := fs.String("token-file", "/run/secrets/broker_token", "file with the X-GC-Token value claude-shim sends")
-	osURL := fs.String("opensandbox-url", "http://opensandbox-server:8080/v1", "OpenSandbox lifecycle API base URL (key in env OPENSANDBOX_SERVER_API_KEY)")
+	tokenFile := fs.String("token-file", "/run/gc-cli/broker_token", "file with the X-GC-Token value of the command groundcrew; the broker waits for it at the start")
+	osURL := fs.String("opensandbox-url", "http://opensandbox-server:8080/v1", "OpenSandbox lifecycle API base URL")
+	osKeyFile := fs.String("opensandbox-key-file", "", "file with the API key of OpenSandbox; the broker waits for it at the start (empty: the key is in env OPENSANDBOX_SERVER_API_KEY)")
 	image := fs.String("image", "groundcrew-sandbox:dev", "sandbox image")
 	imageRev := fs.String("image-rev", "", "ID of the sandbox image content (scripts/build-sandbox.sh writes it); a new value makes the old sandboxes stale")
 	secrets := fs.String("secrets-dir", "/run/secrets", "dir with claude_oauth_token, gh_pat_<agent-slug> and gh_pat")
 	homeRoot := fs.String("home-root", "/work/home", "broker path of the key home volume")
+	adapterTokens := fs.String("adapter-token-dir", "/run/gc-adapters", "dir with <platform>/token of each adapter, only in memory")
 	adaptersDir := fs.String("adapters-dir", "/adapters", "dir with <platform>/manifest.json of each task platform that has an adapter")
 	workRoot := fs.String("work-root", "/work", "work volume root")
 	volume := fs.String("volume", "groundcrew-work", "work volume claimName")
@@ -451,9 +471,9 @@ func serve(ctx context.Context, args []string) error {
 	audioState := fs.String("audio-state-file", "/work/home/.audio/usage.json", "file with the audio use of each issue")
 	mobbinAgents := fs.String("mobbin-agents", "", "comma-separated agent IDs that can search Mobbin (the owner signs in on the broker page); empty: no Mobbin")
 	connectorURL := fs.String("connector-url", "", "URL of the owner's OpenConnector, for example http://host.docker.internal:3300; empty: no connector for the agents")
-	connectorTokenFile := fs.String("connector-token-file", "/run/secrets/connector_runtime_token", "file with the runtime token of the connector; no sandbox gets it")
+	connectorTokenFile := fs.String("connector-token-file", "/run/gc-connector/runtime_token", "file with the runtime token of the connector; no sandbox gets it")
 	githubProxyAgents := fs.String("github-proxy-agents", "", "comma-separated agent IDs (or all) whose sandboxes get no GitHub token: gh and git go through the GitHub proxy of the broker on the job API address; empty: every sandbox gets the token")
-	connectorAdminTokenFile := fs.String("connector-admin-token-file", "/run/secrets/connector_admin_token", "file with the admin token of the connector, for the page Tools of the portal; no sandbox gets it")
+	connectorAdminTokenFile := fs.String("connector-admin-token-file", "/run/gc-connector/admin_token", "file with the admin token of the connector, for the page Tools of the portal; no sandbox gets it")
 	connectorStateFile := fs.String("connector-state-file", "/work/home/.connectors/state.json", "file with the write rules of the owner and the log of the actions that agents ran")
 	settingsFile := fs.String("settings-file", "/work/home/.settings/settings.json", "file with the settings that the owner changes in the portal")
 	checkFile := fs.String("check-file", "/work/home/.settings/program-check.json", "file with the result of the last daily check of the programs")
@@ -471,7 +491,7 @@ func serve(ctx context.Context, args []string) error {
 	connectorAgents := fs.String("connector-agents", "", "comma-separated agent IDs (or all) that can use the connector through the broker; empty: none")
 	webfetchAgents := fs.String("webfetch-agents", "", "comma-separated agent IDs (or all) that can read public web pages through the broker (web-fetch in the sandbox); empty: no web fetch")
 	artifactsURL := fs.String("artifacts-url", "", "URL of the service with Open Artifacts, for example http://artifacts:4801; empty: no artifacts")
-	artifactsInfo := fs.String("artifacts-info-file", "/var/lib/gc-artifacts/daemon.json", "file that Open Artifacts writes at its start; it has its port and token; no sandbox gets it")
+	artifactsInfo := fs.String("artifacts-info-file", "/run/gc-artifacts/daemon.json", "file that Open Artifacts writes at its start; it has its port and token; no sandbox gets it")
 	artifactsAgents := fs.String("artifacts-agents", "", "comma-separated agent IDs (or all) that can make artifacts; empty: none")
 	artifactsPageURL := fs.String("artifacts-page-url", "http://localhost:3200", "URL of the artifacts in a browser on this computer: the port of the portal, and the host name must be localhost")
 	command := fs.String("command", "", "how a person calls the command groundcrew on the Docker host, for the texts of the page (empty: the scripts of the repository folder)")
@@ -479,7 +499,10 @@ func serve(ctx context.Context, args []string) error {
 	testAgents := fs.String("test-account-agents", "", "comma-separated agent IDs whose macOS jobs can use a test account (name=token,name=token in env GC_TEST_ACCOUNTS); empty: none")
 	loginStore := fs.String("login-store", "/var/lib/gc-logins", "dir where the broker keeps the managed logins (broker only; no sandbox or VM can read it)")
 	secretStore := fs.String("secret-store", "", "dir of the built-in secret store: the sign-ins and the tokens of the owner, one encrypted file for each (broker only); empty: <login-store>/store")
-	storeKeyFile := fs.String("store-key-file", "", "file with the key of the built-in secret store, 64 hex characters (scripts/setup.sh makes it); empty: <secrets-dir>/store_key. With no such file, the store is not encrypted")
+	storeKeyFile := fs.String("store-key-file", "", "file with the key of the built-in secret store, 64 hex characters (legacy disk key); empty: <secrets-dir>/store_key")
+	keyMemDir := fs.String("key-mem-dir", "", "RAM-only tmpfs noswap dir where the broker keeps store_key across broker restarts (for example /run/gc-keys)")
+	connectorKeyFile := fs.String("connector-key-file", "", "RAM-only tmpfs noswap file where the broker writes the OpenConnector encryption key (for example /run/gc-connector/encryption_key)")
+	unlockAttemptsFile := fs.String("unlock-attempts-file", "/work/home/.settings/unlock-attempts.json", "file with wrong passphrase attempt counts and lockout times")
 	managedLogins := fs.String("managed-logins", defaultManagedLogins, "comma-separated programs whose login the broker keeps and renews in time: grok, codex (empty: none)")
 	backupStatusFile := fs.String("backup-status-file", os.Getenv("GC_BACKUP_STATUS_FILE"), "status file of the backup container, for the broker page (default: $GC_BACKUP_STATUS_FILE); empty: no backup lines")
 	adminListen := fs.String("admin-listen", "", "listen address of the broker page; empty: no page")
@@ -496,46 +519,49 @@ func serve(ctx context.Context, args []string) error {
 	if !instanceRe.MatchString(*instance) {
 		return fmt.Errorf("--instance %q must be 1-63 chars of [a-z0-9-], starting and ending alphanumeric", *instance)
 	}
-	tok, err := os.ReadFile(*tokenFile)
+	token, err := broker.WaitToken(ctx, *tokenFile, tokenWait)
 	if err != nil {
-		return fmt.Errorf("read token file: %w", err)
-	}
-	token := strings.TrimSpace(string(tok))
-	if token == "" {
-		return fmt.Errorf("token file %s is empty", *tokenFile)
+		return fmt.Errorf("the token of the broker (the service key-holder makes it): %w", err)
 	}
 	apiKey := os.Getenv("OPENSANDBOX_SERVER_API_KEY")
+	if *osKeyFile != "" {
+		if apiKey, err = broker.WaitToken(ctx, *osKeyFile, tokenWait); err != nil {
+			return fmt.Errorf("the API key of OpenSandbox (the service key-holder makes it): %w", err)
+		}
+	}
 	if apiKey == "" {
-		return fmt.Errorf("OPENSANDBOX_SERVER_API_KEY is empty")
+		return fmt.Errorf("--opensandbox-key-file and OPENSANDBOX_SERVER_API_KEY are empty")
 	}
 	progs, err := parseManagedLogins(*managedLogins)
 	if err != nil {
 		return fmt.Errorf("--managed-logins: %w", err)
 	}
-	store, err := openSecretStore(ctx, *secretStore, *storeKeyFile, *secrets, *loginStore, progs)
+	store, lockSvc, err := openLockedSecretStore(ctx, *secretStore, *storeKeyFile, *keyMemDir, *connectorKeyFile, *unlockAttemptsFile, *secrets, *loginStore, progs)
 	if err != nil {
 		return err
 	}
 	web := &servers{ctx: ctx}
-	adapters := &broker.Adapters{ManifestDir: *adaptersDir, SecretsDir: *secrets, Dir: filepath.Join(*homeRoot, ".adapters"), Stopping: ctx.Done()}
+	adapters := &broker.Adapters{ManifestDir: *adaptersDir, TokenDir: *adapterTokens, SecretsDir: *secrets, Key: lockSvc.AdapterKey, Dir: filepath.Join(*homeRoot, ".adapters"), Stopping: ctx.Done()}
 	ownAgents := &broker.OwnAgents{File: *ownAgentsFile}
 	platforms := broker.NewPlatforms(append(adapters.Load(), ownAgents.Platform(*workRoot))...)
 	platforms.Adapters = adapters
 	client := broker.NewClient(*osURL, apiKey)
 	client.HTTP = &http.Client{Timeout: 5 * time.Minute}
+	client.ControlKey = lockSvc.ControlKey
 	m := broker.NewManager(client, broker.Config{
 		Image: *image, ImageRev: *imageRev, Relay: platforms.Relay, ToolsVolume: platforms.ToolsVolume, SecretsDir: *secrets, LoginStore: *loginStore, HomeRoot: *homeRoot,
 		WorkRoot: *workRoot, Volume: *volume, HomeVolume: *homeVolume, Instance: *instance, CPU: *cpu, Memory: *mem,
 		SandboxUID: *uid, SandboxGID: *gid, JobsURL: *jobsURL,
 		RunsFile: *runsFile,
 	})
-	m.Store = store
+	m.Store, m.ControlKey = store, lockSvc.ControlKey
 	var logins *broker.LoginService
 	if len(progs) > 0 {
 		logins = broker.NewLoginService(*loginStore, *secrets, progs)
 		logins.UseStore(store)
 		logins.Renew = m.RenewLogin
 		m.Logins = logins
+		lockSvc.Logins = logins
 		log.Printf("managed logins: %s, store %s", strings.Join(progs, ","), *loginStore)
 	}
 	if !*cleanStale {
@@ -548,7 +574,11 @@ func serve(ctx context.Context, args []string) error {
 	}
 	// The first sync uses no network: it writes the logins that are in the store.
 	syncHomes := func() {
-		if _, err := m.SyncHomeLogins(); err != nil {
+		if lockSvc.Locked() {
+			return
+		}
+		_, err := m.SyncHomeLogins()
+		if err = errors.Join(err, m.SyncRunLogins(ctx)); err != nil {
 			logins.LogOnce("home-sync", err.Error())
 		} else {
 			logins.ClearLog("home-sync")
@@ -623,13 +653,18 @@ func serve(ctx context.Context, args []string) error {
 	if logins != nil {
 		// The first pass (seed, renewal, sync) runs at once, in the
 		// background, so the listener does not wait for the network.
-		go loginLoop(ctx, time.Minute, logins.Tick, syncHomes)
+		go loginLoop(ctx, time.Minute, func(lctx context.Context) {
+			if lockSvc.Locked() {
+				return
+			}
+			logins.Tick(lctx)
+		}, syncHomes)
 	}
 	usage := &broker.UsageService{Ask: m.AskUsage}
 	settings := &broker.SettingsService{File: *settingsFile, BrokerVersion: version, OpenSandboxURL: *osURL, ConnectorURL: *connectorURL}
 	m.ExtraHosts = settings.ExtraHosts
-	settings.Check = &broker.ProgramCheck{M: m, File: *checkFile}
-	admin := &broker.Admin{M: m, Pool: pool, Logins: logins, Log: logRing, Version: version, Commands: broker.NewCommands(*command, version), Usage: usage, BackupStatusFile: *backupStatusFile,
+	settings.Check = &broker.ProgramCheck{M: m, File: *checkFile, Locked: lockSvc.Locked}
+	admin := &broker.Admin{M: m, Pool: pool, Logins: logins, Lock: lockSvc, Log: logRing, Version: version, Commands: broker.NewCommands(*command, version), Usage: usage, BackupStatusFile: *backupStatusFile,
 		Platforms: platforms,
 		PageURL:   strings.TrimRight(*pageURL, "/"),
 		CleanUp: func(ctx context.Context) error {
@@ -639,6 +674,8 @@ func serve(ctx context.Context, args []string) error {
 			}
 			return errors.Join(errs...)
 		}}
+	lockSvc.Platforms = platforms
+	lockSvc.Commands = admin.Commands
 	admin.Settings = settings
 	admin.Sessions = &broker.PageSessions{File: *sessionsFile}
 	admin.Passkeys = &broker.PasskeyStore{File: *passkeysFile}
@@ -654,7 +691,9 @@ func serve(ctx context.Context, args []string) error {
 	m.GitHubUser = &broker.GitHubCheck{}
 	// The file comes before the first question about the accounts: they are read one time.
 	m.Code.File = filepath.Join(filepath.Dir(*onboardingFile), "code-accounts.json")
-	m.ReadGitHubUser()
+	if !lockSvc.Locked() {
+		m.ReadGitHubUser()
+	}
 	admin.Onboarding = &broker.OnboardingService{File: *onboardingFile, A: admin, Store: m.Store, GitHub: m.GitHubUser, Runs: admin.PageRuns,
 		// The files (.env and secrets/) set up the Macs, or the page does.
 		HasMac: func() bool { return len(macs) > 0 }}
@@ -701,14 +740,13 @@ func serve(ctx context.Context, args []string) error {
 			log.Fatal("--audio-voice (GC_AUDIO_VOICE) is not an ElevenLabs voice ID: 8 to 64 letters and digits")
 		}
 		audioKey := strings.TrimSpace(os.Getenv("ELEVEN_LABS_APIKEY"))
-		if audioKey == "" {
-			audioKey = store.AudioKey()
-		}
-		audio := &broker.AudioService{Jobs: jobs, APIKey: audioKey,
+		audio := &broker.AudioService{Jobs: jobs, APIKey: audioKey, Store: store,
 			Agents: splitList(*audioAgents), StateFile: *audioState, VoiceID: *audioVoice}
 		mobbin := &broker.MobbinService{Jobs: jobs, Agents: splitList(*mobbinAgents), Store: store, PageURL: strings.TrimRight(*pageURL, "/")}
 		admin.Jobs, admin.Audio, admin.Mobbin = jobs, audio, mobbin
-		mobbin.Load()
+		if !lockSvc.Locked() {
+			mobbin.Load()
+		}
 		log.Printf("mobbin: on %t, agents %q", mobbin.On(), *mobbinAgents)
 		log.Printf("audio: on %t, agents %q", audio.On(), *audioAgents)
 		webfetch := &broker.WebFetchService{Jobs: jobs, Agents: splitList(*webfetchAgents)}
@@ -776,12 +814,53 @@ func serve(ctx context.Context, args []string) error {
 		check.Start(ctx)
 		restored, gone = m.RestoreRuns(ctx)
 	}
+	if *cleanStale {
+		if err := m.TidyHomes(); err != nil {
+			log.Printf("old login files in the key homes: %v (the next run of the key tries again)", err)
+		}
+	}
+	if logins != nil && len(restored) > 0 {
+		go syncHomes() // it asks the sandboxes of these runs
+	}
 	go gc.Run(ctx, *gcInterval) // after RestoreRuns: it must not stop the sandbox of a run
 	if *adminListen != "" {
 		runs = admin.Watch(runs)
 		admin.Restored(restored)
 	}
 	server := broker.NewServer(runs, token)
+	server.Lock = lockSvc
+	if b, err := os.ReadFile(filepath.Join(*secrets, "broker_token")); err == nil {
+		server.OldToken = strings.TrimSpace(string(b))
+	}
+	lockSvc.OnUnlock = func() {
+		if m.GitHub != nil {
+			_ = m.GitHub.EnsureCA()
+		}
+		m.ReadGitHubUser()
+		if admin.Mobbin != nil {
+			admin.Mobbin.Load()
+		}
+		join.Refresh()
+		if logins != nil {
+			logins.ImportSeeds()
+			syncHomes()
+			go logins.Tick(ctx)
+		}
+		_, _ = store.ImportAgentTokens()
+	}
+	lockSvc.OnEmpty = func() {
+		m.Code.Reset()
+		if logins != nil {
+			logins.Reset()
+		}
+		if admin.Mobbin != nil {
+			admin.Mobbin.Reset()
+		}
+		if m.GitHub != nil {
+			m.GitHub.ResetCA()
+		}
+		join.ResetCert()
+	}
 	// Wait and run again: a program at its usage limit gets no new run until
 	// the reset. Tasks of a platform that can wake them get a wake-up then.
 	limits := &broker.LimitService{File: *limitsFile, Usage: usage, Platforms: platforms}
@@ -798,7 +877,8 @@ func serve(ctx context.Context, args []string) error {
 		server.OnRunEnd, server.OnStartFail = admin.Onboarding.RunEnded, admin.Onboarding.StartFailed
 		admin.PageRuns.Continues = m.Continues
 		admin.Update = &broker.UpdateService{File: *updateFile, Runs: server.UpdateRuns}
-		admin.Helper = &broker.Helper{File: *helperFile, A: admin, Ctx: ctx}
+		// An update starts the broker again: with a locked store, nothing could check it.
+		admin.Helper = &broker.Helper{File: *helperFile, A: admin, Ctx: ctx, Locked: lockSvc.Locked}
 		server.Updates = admin.Helper
 		updatesCtx, stopUpdates := context.WithCancel(ctx)
 		updatesDone := make(chan struct{})
@@ -852,6 +932,9 @@ func serve(ctx context.Context, args []string) error {
 	return nil
 }
 
+// tokenWait is how long the broker waits at its start for the tokens in memory.
+const tokenWait = 60 * time.Second
+
 // The plain secret files of a broker before the secret store stay for
 // oldFilesTime after the store took them, so that a person can go back to the
 // older version, which reads these files. The time does not start again when
@@ -869,67 +952,69 @@ func oldFilesWait(since, now time.Time) time.Duration {
 	return min(max(since.Add(oldFilesTime).Sub(now), oldFilesLeast), oldFilesTime)
 }
 
-// openSecretStore gives the secret store of the broker: the built-in store in
-// dir (default <loginStore>/store), encrypted with the key of keyFile (default
-// <secretsDir>/store_key). It takes the secrets of a broker before the secret
-// store, and encrypts the secrets that a broker with no key file kept.
+// openSecretStore gives the secret store of the broker (used by unit tests).
 func openSecretStore(ctx context.Context, dir, keyFile, secretsDir, loginStore string, managed []string) (*broker.Secrets, error) {
+	store, _, err := openLockedSecretStore(ctx, dir, keyFile, "", "", "", secretsDir, loginStore, managed)
+	return store, err
+}
+
+// openLockedSecretStore opens or locks the built-in secret store and starts
+// the fallback 24-hour cleanup goroutine for legacy pre-secretstore plain files
+// (GC-8's unlock-finalize drops them immediately after migration verification).
+func openLockedSecretStore(ctx context.Context, dir, keyFile, keyMemDir, connectorKeyFile, attemptsFile, secretsDir, loginStore string, managed []string) (*broker.Secrets, *broker.LockService, error) {
 	if dir == "" {
 		dir = filepath.Join(loginStore, "store")
 	}
 	if keyFile == "" {
 		keyFile = filepath.Join(secretsDir, "store_key")
 	}
-	k, err := secretstore.ReadKey(keyFile)
-	if err != nil {
-		return nil, err
-	}
-	st := &secretstore.Builtin{Dir: dir, Key: k}
-	if k == nil {
-		log.Printf("secret store: the key file %s is not there, so the secrets are NOT encrypted. The command update of Groundcrew makes the file.", keyFile)
-	}
 	set := map[string]bool{}
 	for _, p := range managed {
 		set[p] = true
 	}
-	took, err := broker.TakeOldSecrets(st, loginStore, set)
-	if err != nil {
-		// The plain files stay, so nothing is lost. The owner sees the cause.
-		log.Printf("secret store: not all secrets of the older version were taken: %v", err)
+	st := &secretstore.Builtin{Dir: dir}
+	secrets := broker.NewSecrets(st, secretsDir, filepath.Join(loginStore, "hand"), set)
+	lockSvc := &broker.LockService{
+		Builtin:          st,
+		Secrets:          secrets,
+		KeyFile:          keyFile,
+		KeyMemDir:        keyMemDir,
+		ConnectorKeyFile: connectorKeyFile,
+		SecretsDir:       secretsDir,
+		LoginStore:       loginStore,
+		Managed:          set,
+		AttemptsFile:     attemptsFile,
 	}
-	if len(took) > 0 {
-		log.Printf("secret store: took from the files of the older version: %s", strings.Join(took, ", "))
+	if err := lockSvc.Init(); err != nil {
+		return nil, nil, err
 	}
-	if n, err := st.Seal(); err != nil {
-		log.Printf("secret store: not all secrets were encrypted: %v", err)
-	} else if n > 0 {
-		log.Printf("secret store: encrypted %d secret(s) that were not encrypted", n)
+	if !lockSvc.Locked() {
+		since, old, err := st.OldSince(false)
+		if err != nil {
+			log.Print(err)
+		}
+		if old {
+			now := time.Now()
+			wait := oldFilesWait(since, now)
+			log.Printf("secret store: the plain files of the older version stay until %s", now.Add(wait).UTC().Format(time.RFC3339))
+			go func() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait):
+				}
+				n, err := st.DropOld()
+				if n > 0 {
+					log.Printf("secret store: removed %d plain file(s) of the older version", n)
+				}
+				if err != nil {
+					log.Printf("secret store: not all plain files of the older version were removed: %v", err)
+				}
+			}()
+		}
 	}
-	since, old, err := st.OldSince(len(took) > 0)
-	if err != nil {
-		log.Print(err)
-	}
-	if old {
-		now := time.Now()
-		wait := oldFilesWait(since, now)
-		log.Printf("secret store: the plain files of the older version stay until %s", now.Add(wait).UTC().Format(time.RFC3339))
-		go func() {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(wait):
-			}
-			n, err := st.DropOld()
-			if n > 0 {
-				log.Printf("secret store: removed %d plain file(s) of the older version", n)
-			}
-			if err != nil {
-				log.Printf("secret store: not all plain files of the older version were removed: %v", err)
-			}
-		}()
-	}
-	log.Printf("secret store: %s, in %s", st.Describe().Title, dir)
-	return broker.NewSecrets(st, secretsDir, filepath.Join(loginStore, "hand"), set), nil
+	log.Printf("secret store: %s, in %s (mode=%s locked=%t)", st.Describe().Title, dir, lockSvc.Mode(), lockSvc.Locked())
+	return secrets, lockSvc, nil
 }
 
 // drainTime is the time that the requests in progress have at the stop of the

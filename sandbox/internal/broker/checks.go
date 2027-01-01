@@ -45,12 +45,12 @@ func ValidateRelayURL(s string) error {
 
 // CheckSecrets opens each secret file the broker reads and writes one line
 // per file ("<name>: ok" or "<name>: FAIL <reason>"). It never writes a value.
-// Only broker_token is necessary. claude_oauth_token, gh_pat (shared), store_key
-// and the files of the form gh_pat_* and adapter_*_token are optional; each one
-// found is checked.
+// No file is necessary: the store has the secrets, and the tokens between the
+// containers are only in memory. The files of a person and of an older version are
+// checked when they are there.
 func CheckSecrets(dir string, w io.Writer) error {
-	names := []string{"broker_token"}
-	for _, n := range []string{"claude_oauth_token", "gh_pat", "store_key"} {
+	var names []string
+	for _, n := range []string{"broker_token", "claude_oauth_token", "gh_pat", "store_key"} {
 		if _, err := os.Lstat(filepath.Join(dir, n)); err == nil {
 			names = append(names, n)
 		}

@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	rnCodexFile = "/home/sandbox/.codex/auth.json"
-	rnGrokFile  = "/home/sandbox/.grok/auth.json"
+	rnCodexFile = loginBoxHome + "/.codex/auth.json"
+	rnGrokFile  = loginBoxHome + "/.grok/auth.json"
 )
 
 // rnLogins gives a login of prog that is due, and the same login after a renewal.

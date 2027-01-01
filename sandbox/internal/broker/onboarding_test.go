@@ -204,6 +204,33 @@ func TestOnboardingProgramCheckRunsAgain(t *testing.T) {
 	}
 }
 
+// No sandbox can start while the secret store is locked. That is no fault: the check
+// starts when the store is open.
+func TestTheProgramCheckWaitsForTheSecretStore(t *testing.T) {
+	f, l := newOnboardingFix(t, checkGood), newLockFix(t, nil)
+	c, fs, _ := newProgramCheck(t, func(conn *ws.Conn) {
+		siOut(conn, wire.Stdout, "GCCHECK OK claude 2\nGCCHECK OK codex 1\n")
+		siExit(conn, 0)
+	})
+	c.Locked = l.lock.Locked
+	f.a.Lock, f.a.Settings.Check = l.lock, c
+	s := stepOf(t, f.view(), "sandbox_check")
+	if s.State != "todo" || s.Who != "person" || !strings.Contains(s.Say, "choose a passphrase") {
+		t.Fatalf("a new installation: %+v", s)
+	}
+	if c.due() || c.Start(context.Background()) || len(fs.creates) != 0 {
+		t.Fatal("a check starts while the store is locked")
+	}
+	must(t, l.lock.SetupPassphrase("a long passphrase"))
+	wantStep(t, f.view(), "sandbox_check", "running", "")
+	for end := time.Now().Add(10 * time.Second); stepOf(t, f.view(), "sandbox_check").State == "running"; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the check did not end")
+		}
+	}
+	wantStep(t, f.view(), "sandbox_check", "done", "")
+}
+
 // With no result of a check, the service starts one check. Many views at the
 // same time do not start more.
 func TestOnboardingStartsOneProgramCheck(t *testing.T) {

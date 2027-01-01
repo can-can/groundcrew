@@ -51,6 +51,10 @@ type config struct {
 	BrokerAddr string `json:"broker_addr"` // host:port
 	CertSHA256 string `json:"cert_sha256"` // of the broker certificate
 	TokenFile  string `json:"token_file"`
+	// TokenStore, Keychain and AskFile: see token.go.
+	TokenStore string `json:"token_store"`
+	Keychain   string `json:"keychain"`
+	AskFile    string `json:"ask_file"`
 	TartBin    string `json:"tart_bin"`   // empty on a Linux machine
 	BaseImage  string `json:"base_image"` // default gc-base
 	LogDir     string `json:"log_dir"`    // default ~/Library/Logs/gc
@@ -88,20 +92,14 @@ func loadConfig(path string) (config, string, error) {
 	} else if st, err := os.Stat(c.TartBin); err != nil || st.IsDir() {
 		return c, "", fmt.Errorf("%s: tart_bin %q is not a file", path, c.TartBin)
 	}
-	st, err := os.Stat(c.TokenFile)
-	if err != nil {
-		return c, "", fmt.Errorf("token file: %w", err)
+	if err := c.checkStore(path); err != nil {
+		return c, "", err
 	}
-	if st.Mode().Perm()&0o077 != 0 {
-		return c, "", fmt.Errorf("the token file %s can be read by other users (chmod 600)", c.TokenFile)
-	}
-	tb, err := os.ReadFile(c.TokenFile)
-	if err != nil {
-		return c, "", fmt.Errorf("token file: %w", err)
-	}
-	token := strings.TrimSpace(string(tb))
-	if token == "" {
-		return c, "", fmt.Errorf("the token file %s is empty", c.TokenFile)
+	token := ""
+	if c.TokenStore == "" {
+		if token, err = readTokenFile(c.TokenFile); err != nil {
+			return c, "", err
+		}
 	}
 	if m := c.Mesh; m != nil {
 		if !hostlink.HostNameRe.MatchString(m.Hostname) {
@@ -126,6 +124,26 @@ func loadConfig(path string) (config, string, error) {
 	return c, token, nil
 }
 
+// readTokenFile reads the token from a file on the disk (no token_store).
+func readTokenFile(file string) (string, error) {
+	st, err := os.Stat(file)
+	if err != nil {
+		return "", fmt.Errorf("token file: %w", err)
+	}
+	if st.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("the token file %s can be read by other users (chmod 600)", file)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("token file: %w", err)
+	}
+	token := strings.TrimSpace(string(b))
+	if token == "" {
+		return "", fmt.Errorf("the token file %s is empty", file)
+	}
+	return token, nil
+}
+
 // Main runs the program. mesh is nil in the LAN-only build.
 func Main(version string, mesh MeshFunc) {
 	if len(os.Args) > 1 && os.Args[1] == "version" {
@@ -147,7 +165,7 @@ func Main(version string, mesh MeshFunc) {
 		log.Fatalf("gc-host: %v", err)
 	}
 	kind, does := "Mac", "tart "+c.TartBin
-	a := &hostlink.Agent{Name: c.Name, Version: version, BrokerAddr: c.BrokerAddr, Token: token, CertSHA256: c.CertSHA256, Dial: dial}
+	a := &hostlink.Agent{Name: c.Name, Version: version, BrokerAddr: c.BrokerAddr, Token: token, TokenStore: c.TokenStore, CertSHA256: c.CertSHA256, Dial: dial}
 	if c.TartBin == "" {
 		kind, does = "Linux machine", "jobs run on this machine"
 		a.Runner = &hostlink.Linux{}
@@ -159,7 +177,7 @@ func Main(version string, mesh MeshFunc) {
 		via = "the mesh node " + c.Mesh.Hostname
 	}
 	log.Printf("gc-host %s: %s %s, broker %s through %s, %s", version, kind, c.Name, c.BrokerAddr, via, does)
-	err = a.Run(ctx)
+	err = c.runAgent(ctx, a)
 	closeMesh()
 	if err != nil {
 		// launchd or systemd starts the program again; the log line says what to correct.

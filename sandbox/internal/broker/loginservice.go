@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -592,6 +593,74 @@ func (s *LoginService) logOnce(key, text string) {
 	s.seen[key] = logSeen{text, now}
 	s.logMu.Unlock()
 	log.Printf("login %s: %s", key, text)
+}
+
+// ImportSeeds copies any valid managed login hand files (codex_auth.json,
+// grok_auth.json) from SecretsDir into the secret store right away.
+func (s *LoginService) ImportSeeds() {
+	if s == nil {
+		return
+	}
+	for prog := range s.Managed {
+		ps := s.progs[prog]
+		codec, spec := loginCodecs[prog], loginSpecs[prog]
+		if ps == nil || codec == nil || spec.Program == "" {
+			continue
+		}
+		ps.mu.Lock()
+		st := s.readState(prog)
+		cur := s.readCur(prog)
+		_ = s.seed(prog, ps, codec, spec, &cur, &st)
+		ps.mu.Unlock()
+	}
+}
+
+// SeededHandFiles returns the filenames in SecretsDir (e.g. codex_auth.json,
+// grok_auth.json) whose content is already verified in the secret store and
+// can be deleted from disk.
+func (s *LoginService) SeededHandFiles() []string {
+	if s == nil || s.SecretsDir == "" || s.Store == nil {
+		return nil
+	}
+	var out []string
+	for prog := range s.Managed {
+		spec := loginSpecs[prog]
+		if spec.Secret == "" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(s.SecretsDir, spec.Secret))
+		if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+			continue
+		}
+		sum := sha256.Sum256(raw)
+		hash := hex.EncodeToString(sum[:])
+		old, err := os.ReadFile(s.path(prog, ".seed.sha256"))
+		if err != nil || strings.TrimSpace(string(old)) != hash {
+			continue
+		}
+		if cur, err := s.Store.Read(signInSecret(prog)); err == nil && len(bytes.TrimSpace(cur)) > 0 {
+			out = append(out, spec.Secret)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Reset removes per-program login state and seed markers when the owner
+// empties the secret store.
+func (s *LoginService) Reset() {
+	if s == nil {
+		return
+	}
+	for prog, ps := range s.progs {
+		ps.mu.Lock()
+		ps.pending, ps.pendingDone = nil, nil
+		ps.fails, ps.lastTry, ps.wait = 0, time.Time{}, time.Time{}
+		ps.signIns++
+		_ = os.Remove(s.path(prog, ".state"))
+		_ = os.Remove(s.path(prog, ".seed.sha256"))
+		ps.mu.Unlock()
+	}
 }
 
 // LogOnce is logOnce for callers outside the service (the sync loop).

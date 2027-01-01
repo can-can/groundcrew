@@ -1,13 +1,15 @@
-import { useSyncExternalStore } from "react";
-import { textOf } from "../../api/client.ts";
+import { useState, useSyncExternalStore } from "react";
+import { post, textOf } from "../../api/client.ts";
 import { useBroker, useKeys } from "../../api/queries.ts";
+import { reload } from "../../api/query.ts";
 import type { KeyRow, Keys } from "../../api/types.ts";
 import { byEnd, endMarks, endText } from "../../lib/ends.ts";
-import { count, programLabel } from "../../lib/format.ts";
+import { count, date, programLabel } from "../../lib/format.ts";
 import { href } from "../../lib/route.ts";
 import { useNow } from "../../rows/labels.tsx";
 import { ProgramUsage } from "../../rows/usage.tsx";
 import { Empty, Fault, Lines, Section, ShortRow, Tag, type TagKind } from "../../ui/basics.tsx";
+import { CommandBox } from "../../ui/output.tsx";
 import { PageHead } from "../../ui/Page.tsx";
 import { CodeAccountPage } from "./CodeAccountPage.tsx";
 import { CodeAccounts } from "./CodeAccounts.tsx";
@@ -140,6 +142,27 @@ function KeyLine({ k, now }: { k: KeyRow; now: string }) {
 /** Store is where Groundcrew keeps what the owner gave. */
 function Store({ d }: { d: Keys }) {
   const s = d.store;
+  const [madeCode, setMadeCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const makeRecovery = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const res = await post<{ code: string }>("api/unlock/recovery/make", {});
+      setMadeCode(res.code);
+      await Promise.all([reload("keys"), reload("state")]);
+    } catch (e) {
+      setErr(textOf(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const keyTagKind: TagKind =
+    s.key_mode === "disk" || s.key_mode === "ephemeral" || s.key_mode === "unencrypted" ? "wait" : "run";
+
   return (
     <Section title="Secret store" sub="Where Groundcrew keeps what you gave" className="short">
       <ShortRow name={s.title} sub={s.error || `${s.place} It answers. ${count(s.count, "secret", "secrets")}.`}>
@@ -147,6 +170,58 @@ function Store({ d }: { d: Keys }) {
           {s.error ? "No answer" : s.encrypted ? "Encrypted" : "Not encrypted"}
         </Tag>
       </ShortRow>
+      {s.key_place && (
+        <ShortRow name="Key of the store" sub={s.key_place}>
+          <Tag kind={keyTagKind}>{s.key_tag || "Automatic"}</Tag>
+        </ShortRow>
+      )}
+      {s.encrypted && !s.error && s.key_mode && (
+        <div id="recovery-row">
+          {madeCode ? (
+            <div className="block stack" style={{ gap: "12px" }}>
+              <div>
+                <div className="name">Your recovery code</div>
+                <div className="sub">
+                  Groundcrew shows it one time. Keep it in your password manager, not on this computer.
+                </div>
+              </div>
+              <CommandBox id="copy-recovery-code" command={madeCode} what="recovery code" />
+              <div>
+                <button
+                  type="button"
+                  className="main"
+                  id="recovery-saved"
+                  onClick={() => {
+                    setMadeCode("");
+                  }}
+                >
+                  I saved it
+                </button>
+              </div>
+            </div>
+          ) : (
+            <ShortRow
+              name="Recovery code"
+              sub={
+                <>
+                  {s.has_recovery
+                    ? `You have one${s.recovery_at ? `, from ${date(s.recovery_at)}` : ""}.`
+                    : "You have none. With a code, you can open the store on a different computer."}
+                  {err && <Fault>{err}</Fault>}
+                </>
+              }
+            >
+              {s.can_type_secret === false ? (
+                <span className="sub">Open on localhost or HTTPS</span>
+              ) : (
+                <button type="button" id="make-recovery" disabled={busy} onClick={() => void makeRecovery()}>
+                  {busy ? "Wait" : s.has_recovery ? "Make a new code" : "Make a code"}
+                </button>
+              )}
+            </ShortRow>
+          )}
+        </div>
+      )}
       {d.hand_files.length > 0 && (
         <ShortRow
           name={d.hand_files.length === 1 ? "A file that you can delete" : "Files that you can delete"}

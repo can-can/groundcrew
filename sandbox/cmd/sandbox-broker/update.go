@@ -66,6 +66,7 @@ func checkState(args []string, out io.Writer) error {
 		Jobs: filepath.Join(*home, ".jobs", "state.json"), Settings: set("settings.json"),
 		Tasks: set("tasks.json"), Onboarding: set("onboarding.json"), Macs: set("macs.json"),
 		Helper: set("helper.json"), Sessions: set("sessions.json"), Passkeys: set("passkeys.json"),
+		UnlockAttempts: set("unlock-attempts.json"),
 	}
 	if err := files.Check(); err != nil {
 		return fmt.Errorf("check-state: %w", err)

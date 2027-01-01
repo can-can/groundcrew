@@ -52,7 +52,7 @@ func startHostAgentAt(t *testing.T, srv *hostlink.Server, addr, cert, name, toke
 		t.Fatal(err)
 	}
 	bin, _ := filepath.Abs("../hostlink/testdata/fake-tart")
-	a := &hostlink.Agent{Name: name, BrokerAddr: addr, Token: token, CertSHA256: cert,
+	a := &hostlink.Agent{Name: name, BrokerAddr: addr, Token: token, TokenStore: "memory", CertSHA256: cert,
 		Runner: &hostlink.Tart{Bin: bin, LogDir: filepath.Join(d, "logs"), RunPrefix: []string{}, Poll: 20 * time.Millisecond, Logf: t.Logf},
 		Logf:   t.Logf}
 	ctx, cancel := context.WithCancel(context.Background())

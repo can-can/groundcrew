@@ -100,6 +100,8 @@ type ProgramCheck struct {
 	// File keeps the last result through a broker restart ("" keeps no file).
 	File string
 	Now  func() time.Time
+	// Locked tells that the secret store is locked: no sandbox can start (nil: it is open).
+	Locked func() bool
 
 	startPause time.Duration // test hook; default 1 second
 
@@ -118,10 +120,15 @@ func (c *ProgramCheck) stale(v ProgramCheckView) bool {
 	return !v.At.IsZero() && v.Image != c.M.imageSpec()
 }
 
+// can tells if a sandbox can start: the image is there, and the secret store is open.
+func (c *ProgramCheck) can() bool {
+	return c.M.ready("") == nil && (c.Locked == nil || !c.Locked())
+}
+
 // due tells if it is time for a check: there is no result for this image, the
 // last check is one day old, or it failed and the time for the next try came.
 func (c *ProgramCheck) due() bool {
-	if c.M.ready("") != nil {
+	if !c.can() {
 		return false
 	}
 	c.mu.Lock()
@@ -171,9 +178,9 @@ func (c *ProgramCheck) View() ProgramCheckView {
 }
 
 // begin marks that a check runs. It returns false when one runs already, or when
-// there is no sandbox image yet.
+// no sandbox can start yet.
 func (c *ProgramCheck) begin() bool {
-	if c.M.ready("") != nil {
+	if !c.can() {
 		return false
 	}
 	c.mu.Lock()

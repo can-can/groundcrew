@@ -17,6 +17,11 @@ ARG OPEN_ARTIFACTS_COMMIT=5d41f248ac48bcb09a9d220c74a2f69afc22ca08
 RUN git init -q /oa && cd /oa \
  && git fetch -q --depth 1 https://github.com/openartifactsai/open-artifacts.git "$OPEN_ARTIFACTS_COMMIT" \
  && git checkout -q FETCH_HEAD && rm -rf .git
+# The file with the token of the daemon goes to a different folder, one that is only in
+# memory. The program has no setting for it, so this adds one.
+RUN f=/oa/packages/daemon/src/paths.ts \
+ && sed -i "s#daemon: (): string => join(openArtifactsHome(), 'daemon.json')#daemon: (): string => process.env.OPEN_ARTIFACTS_DAEMON_FILE || join(openArtifactsHome(), 'daemon.json')#" "$f" \
+ && grep -q OPEN_ARTIFACTS_DAEMON_FILE "$f"
 
 # node:22.23.5-bookworm-slim. The build result has only JavaScript: it is the same
 # for each type of computer.

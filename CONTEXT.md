@@ -15,6 +15,9 @@ your answers. One thing has one name.
 | **agent program** | The official program that an agent runs: Claude, Codex, Grok, Antigravity | model, CLI |
 | **sign-in** | The login of an agent program, made with the subscription of the owner | account, API key |
 | **secret store** | The part of the broker that keeps what the owner gave: the sign-ins, the tokens and the keys of the code accounts. An installation has one. The built-in store keeps them in encrypted files | vault, keychain, login store |
+| **unlock service** | The small host login item (macOS LaunchAgent or Linux systemd timer) that reads the secret store master key from the Mac keychain or Linux TPM and sends it to the broker after a restart | key daemon, agent |
+| **recovery code** | An optional 26-character code that wraps the secret store master key with `age`, shown once, so the owner can open the store on a new computer or if the key is lost | backup phrase, seed |
+| **move** | The step after an update from an older version that takes the keys and tokens off the disk: new keys go into the secure storage, each secret is read back, and only then the old files go away. Until its end the older version can come back | migration |
 | **store service** | The program that connects a different secret store, for example of a cloud, to the broker. It is not built | plugin, provider |
 | **task** | What a person asks for. In Multica it is an **issue** | ticket |
 | **run** | One start of an agent program for a task. A task can have many runs | session, execution |

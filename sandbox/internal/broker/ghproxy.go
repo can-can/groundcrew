@@ -32,6 +32,7 @@ import (
 
 	"github.com/can-can/groundcrew/sandbox/internal/key"
 	"github.com/can-can/groundcrew/sandbox/internal/safetext"
+	"github.com/can-can/groundcrew/sandbox/internal/secretstore"
 	"github.com/can-can/groundcrew/sandbox/internal/wire"
 )
 
@@ -65,11 +66,12 @@ type GitHubProxy struct {
 	// Upstream sends the requests to GitHub. nil: a transport with no proxy.
 	Upstream http.RoundTripper
 
+	store *Secrets
+
+	mu     sync.Mutex
 	caCert *x509.Certificate
 	caKey  *ecdsa.PrivateKey
 	caPEM  []byte
-
-	mu     sync.Mutex
 	grants map[string]ghGrant // by tokenHash
 	certs  map[string]*tls.Certificate
 	// tunnels has the server of each open tunnel. http.Server.Shutdown of the
@@ -96,35 +98,72 @@ type codeSource interface {
 }
 
 // NewGitHubProxy makes a proxy with the CA (certificate and key) of the secret
-// store. When store has no good CA, it makes one. store nil: the CA is only in
-// memory.
+// store. When store has no good CA, it makes one. When store is locked, it waits
+// until EnsureCA runs after unlock. store nil: the CA is only in memory.
 func NewGitHubProxy(store *Secrets) (*GitHubProxy, error) {
-	p := &GitHubProxy{grants: map[string]ghGrant{}, certs: map[string]*tls.Certificate{}, tunnels: map[*http.Server]bool{}}
-	save := store != nil
-	switch text, err := store.Get(secretGitHubCA); {
-	case err == nil:
-		if err = p.useCA([]byte(text)); err == nil {
-			return p, nil
+	p := &GitHubProxy{store: store, grants: map[string]ghGrant{}, certs: map[string]*tls.Certificate{}, tunnels: map[*http.Server]bool{}}
+	if err := p.EnsureCA(); err != nil && !errors.Is(err, secretstore.ErrLocked) {
+		return nil, err
+	}
+	return p, nil
+}
+
+// EnsureCA loads the proxy CA from the secret store, or creates and saves one
+// when none is stored. Calling it again after the secret store unlocks loads
+// the stored CA.
+func (p *GitHubProxy) EnsureCA() error {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.caCert != nil {
+		return nil
+	}
+	save := p.store != nil
+	if p.store != nil {
+		switch text, err := p.store.Get(secretGitHubCA); {
+		case err == nil:
+			if err = p.useCA([]byte(text)); err == nil {
+				p.certs = map[string]*tls.Certificate{}
+				return nil
+			}
+			log.Printf("ghproxy: a new CA, because the CA in the store is not good: %v", err)
+		case errors.Is(err, secretstore.ErrLocked):
+			return err
+		case !errors.Is(err, os.ErrNotExist):
+			// The CA can be good: with the correct key file the store gives it again.
+			save = false
+			log.Printf("ghproxy: a CA only in memory, because the store cannot read its CA: %v", err)
 		}
-		log.Printf("ghproxy: a new CA, because the CA in the store is not good: %v", err)
-	case !errors.Is(err, os.ErrNotExist):
-		// The CA can be good: with the correct key file the store gives it again.
-		save = false
-		log.Printf("ghproxy: a CA only in memory, because the store cannot read its CA: %v", err)
 	}
 	text, err := newGitHubCA()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := p.useCA(text); err != nil {
-		return nil, err
+		return err
 	}
+	p.certs = map[string]*tls.Certificate{}
 	if save {
-		if err := store.Set(secretGitHubCA, string(text)); err != nil {
+		if err := p.store.Set(secretGitHubCA, string(text)); err != nil {
 			log.Printf("ghproxy: the CA is only in memory: %v", err)
 		}
 	}
-	return p, nil
+	return nil
+}
+
+// ResetCA forgets the loaded CA in memory so the next EnsureCA reads or creates
+// a new CA in the secret store (used after emptying the store).
+func (p *GitHubProxy) ResetCA() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.caCert, p.caKey, p.caPEM = nil, nil, nil
+	p.certs = map[string]*tls.Certificate{}
+	p.mu.Unlock()
+	_ = p.EnsureCA()
 }
 
 // newGitHubCA makes a CA: the certificate and the key as PEM.
@@ -181,7 +220,12 @@ func (p *GitHubProxy) useCA(text []byte) error {
 }
 
 // CAPEM is the CA certificate that a sandbox must trust for gh and git.
-func (p *GitHubProxy) CAPEM() []byte { return p.caPEM }
+func (p *GitHubProxy) CAPEM() []byte {
+	_ = p.EnsureCA()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.caPEM
+}
 
 // Grant gives a proxy token for one run. Requests with it get the account of from.
 // repo is the repository of the run ("": not known).
@@ -507,8 +551,14 @@ func answerOfGit(resp *http.Response, from codeSource, repo string) {
 
 // leaf gives the certificate of host, signed by the CA.
 func (p *GitHubProxy) leaf(host string) (*tls.Certificate, error) {
+	if err := p.EnsureCA(); err != nil {
+		return nil, err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.caCert == nil || p.caKey == nil {
+		return nil, secretstore.ErrLocked
+	}
 	if c, ok := p.certs[host]; ok && time.Now().Before(c.Leaf.NotAfter.Add(-time.Hour)) {
 		return c, nil
 	}

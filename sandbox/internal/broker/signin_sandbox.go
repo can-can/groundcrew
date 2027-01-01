@@ -1,8 +1,8 @@
 package broker
 
 // The sign-in sandbox: a sandbox with the normal image where the broker runs
-// the sign-in command of one program. It has no volume (no key home, no work
-// of a task), no GitHub token, no job or connector token, and its network
+// the sign-in command of one program, with its home folder in the memory. It has no
+// volume (no key home, no work of a task), no GitHub token, no job or connector token, and its network
 // policy allows only the sign-in hosts of the program. It lives for one
 // sign-in. It is not in the key table: Rebuild does not adopt it and GC does
 // not see it. The SignInService deletes it.

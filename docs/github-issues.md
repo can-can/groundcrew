@@ -59,6 +59,9 @@ of yours, and your own comments start the agent.
 
 ## Take it away
 
+The volume of the adapter has the token of GitHub encrypted. The key is in the secret store of
+the broker.
+
 "Disconnect" in the portal deletes the token and stops the runs. To remove the adapter too:
 
     sh scripts/onboard.sh platform remove github-issues

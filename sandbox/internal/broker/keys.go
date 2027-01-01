@@ -53,7 +53,14 @@ type KeyStoreView struct {
 	Encrypted bool   `json:"encrypted"`
 	Count     int    `json:"count"` // the secrets in the store
 	// Error is the fault of the store ("": it answers).
-	Error string `json:"error,omitempty"`
+	Error          string     `json:"error,omitempty"`
+	KeyMode        string     `json:"key_mode,omitempty"`
+	KeyPlace       string     `json:"key_place,omitempty"`
+	KeyTag         string     `json:"key_tag,omitempty"`
+	HasRecovery    bool       `json:"has_recovery,omitempty"`
+	RecoveryAt     *time.Time `json:"recovery_at,omitempty"`
+	RecoveryRemind bool       `json:"recovery_remind,omitempty"`
+	CanTypeSecret  bool       `json:"can_type_secret,omitempty"`
 }
 
 // KeysView is the data of the page Sign-ins and keys.
@@ -119,13 +126,16 @@ func (a *Admin) codeKeys(now time.Time, since func(string) *time.Time) (out []Ke
 			k.EndsText = ""
 		}
 		if x.Source == "agents" {
-			// A row for each file that a person made by hand.
+			// A row for each agent token (file on disk, or imported into the secret store).
 			for _, agent := range x.Agents {
 				f := k
-				f.ID, f.Title, f.Kept = "file:gh_pat_"+agent, "GitHub token of one agent: "+agent, keptFile
+				f.ID, f.Title, f.Kept = "file:gh_pat_"+agent, "GitHub token of one agent: "+agent, keptStore
 				if fi, err := os.Stat(filepath.Join(a.M.cfg.SecretsDir, "gh_pat_"+agent)); err == nil {
+					f.Kept = keptFile
 					at := fi.ModTime().UTC()
 					f.Since = &at
+				} else if at := since(secretAgentGHTokens); at != nil {
+					f.Since = at
 				}
 				out = append(out, codeKeyState(f, x, now, "The GitHub token of the agent "+agent, "That agent cannot push"))
 			}
@@ -166,11 +176,19 @@ func codeKeyState(k KeyView, x CodeAccountView, now time.Time, name, push string
 
 // Keys gives the data of the page Sign-ins and keys. It asks OpenConnector for the tools,
 // and no other service.
-func (a *Admin) Keys(ctx context.Context) KeysView {
+func (a *Admin) Keys(ctx context.Context) KeysView { return a.KeysFor(ctx, nil) }
+
+// KeysFor gives the data of the page Sign-ins and keys for HTTP request r.
+func (a *Admin) KeysFor(ctx context.Context, r *http.Request) KeysView {
 	now := time.Now().UTC()
 	store := a.M.Store
 	info := store.Describe()
 	v := KeysView{Store: KeyStoreView{Title: info.Title, Place: info.Place, Encrypted: info.Encrypted}, Keys: []KeyView{}, HandFiles: []string{}}
+	if a.Lock != nil {
+		canType := isSecureUnlockRequest(r)
+		v.Store.KeyMode, v.Store.KeyPlace, v.Store.KeyTag, v.Store.HasRecovery, v.Store.RecoveryAt, v.Store.RecoveryRemind = a.Lock.KeyStoreDetails(canType)
+		v.Store.CanTypeSecret = canType
+	}
 	entries, err := store.Entries()
 	if err != nil {
 		v.Store.Error = "The secret store does not answer. The log of the broker has the cause."
@@ -245,6 +263,10 @@ func (a *Admin) Keys(ctx context.Context) KeysView {
 		v.Keys = append(v.Keys, KeyView{ID: secretMachinesCert, Title: "Certificate key of the port for the machines", Kept: keptStore, State: "ok", Since: since(secretMachinesCert), Page: "machines",
 			Who: "The broker only. Groundcrew made it.", EndsText: "No end"})
 	}
+	if has(secretConnectorKey) {
+		v.Keys = append(v.Keys, KeyView{ID: secretConnectorKey, Title: "Encryption key of OpenConnector", Kept: keptStore, State: "ok", Since: since(secretConnectorKey), Page: "tools",
+			Who: "OpenConnector only, in memory. Groundcrew made it.", EndsText: "No end"})
+	}
 
 	// The keys of the tools: OpenConnector keeps them.
 	if a.Connectors.On() {
@@ -301,14 +323,22 @@ func (a *Admin) Keys(ctx context.Context) KeysView {
 	}
 
 	if files := store.HandCopies(); files != nil {
-		v.HandFiles = files
+		v.HandFiles = append(v.HandFiles, files...)
 	}
+	if a.Logins != nil {
+		v.HandFiles = append(v.HandFiles, a.Logins.SeededHandFiles()...)
+	}
+	if a.Lock != nil && a.Lock.Mode() != KeyModeDisk {
+		v.HandFiles = append(v.HandFiles, a.Lock.PlainKeyFiles()...)
+	}
+	slices.Sort(v.HandFiles)
+	v.HandFiles = slices.Compact(v.HandFiles)
 	return v
 }
 
 // keyRoutes adds the route of the page Sign-ins and keys.
 func (a *Admin) keyRoutes(mux *http.ServeMux, auth func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/keys", auth(func(w http.ResponseWriter, r *http.Request) {
-		adminReply(w, http.StatusOK, a.Keys(r.Context()))
+		adminReply(w, http.StatusOK, a.KeysFor(r.Context(), r))
 	}))
 }

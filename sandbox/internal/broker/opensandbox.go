@@ -190,12 +190,17 @@ type Client struct {
 	APIKey  string
 	HTTP    *http.Client
 
+	// ControlKey gives the key of the control tokens (LockService.ControlKey). With
+	// nil or an empty key, the raw token of a new sandbox is in its metadata.
+	ControlKey func() (string, error)
+
 	mu     sync.Mutex
 	tokens map[string]string // sandbox id -> raw execd token
+	nonces map[string]string // sandbox id -> MetaExecdNonce
 }
 
 func NewClient(baseURL, apiKey string) *Client {
-	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), APIKey: apiKey, HTTP: http.DefaultClient, tokens: map[string]string{}}
+	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), APIKey: apiKey, HTTP: http.DefaultClient, tokens: map[string]string{}, nonces: map[string]string{}}
 }
 
 type apiError struct {
@@ -306,7 +311,6 @@ func createBody(s CreateSpec, execdToken string) (*createJSON, error) {
 	}
 	b.Image.URI = s.Image
 	b.Env[execdTokenEnv] = execdVerifier(execdToken)
-	b.Metadata[MetaExecdToken] = execdToken
 	for _, v := range s.Volumes {
 		b.Volumes = append(b.Volumes, volumeJSON{Name: v.Name, PVC: pvcJSON{ClaimName: v.ClaimName}, MountPath: v.MountPath, SubPath: v.SubPath, ReadOnly: v.ReadOnly})
 	}
@@ -314,11 +318,24 @@ func createBody(s CreateSpec, execdToken string) (*createJSON, error) {
 }
 
 func (c *Client) Create(ctx context.Context, s CreateSpec) (string, error) {
-	tok := newExecdToken()
+	key := ""
+	if c.ControlKey != nil {
+		var err error
+		if key, err = c.ControlKey(); err != nil {
+			return "", fmt.Errorf("the control token of the sandbox: %w", err)
+		}
+	}
+	tok, label := newExecdToken(), MetaExecdToken
+	value := tok
+	if key != "" {
+		label, value = MetaExecdNonce, newExecdToken()+"-"+controlID(key)
+		tok = controlToken(key, value)
+	}
 	body, err := createBody(s, tok)
 	if err != nil {
 		return "", err
 	}
+	body.Metadata[label] = value
 	var out struct {
 		ID string `json:"id"`
 	}
@@ -339,6 +356,7 @@ func (c *Client) Delete(ctx context.Context, id string) error {
 	if err == nil {
 		c.mu.Lock()
 		delete(c.tokens, id)
+		delete(c.nonces, id)
 		c.mu.Unlock()
 	}
 	return err
@@ -352,7 +370,7 @@ func (c *Client) Resume(ctx context.Context, id string) error {
 	return c.doSoon(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/resume", nil, nil)
 }
 
-// List returns all sandboxes and remembers the execd token from their metadata.
+// List returns all sandboxes and remembers what their metadata has for the control token.
 func (c *Client) List(ctx context.Context) ([]SandboxInfo, error) {
 	var out []SandboxInfo
 	for page := 1; ; page++ {
@@ -374,11 +392,13 @@ func (c *Client) List(ctx context.Context) ([]SandboxInfo, error) {
 		}
 		for _, it := range r.Items {
 			out = append(out, SandboxInfo{ID: it.ID, State: it.Status.State, Metadata: it.Metadata, CreatedAt: parseTime(it.CreatedAt)})
+			c.mu.Lock()
 			if t := it.Metadata[MetaExecdToken]; t != "" {
-				c.mu.Lock()
 				c.tokens[it.ID] = t
-				c.mu.Unlock()
+			} else if n := it.Metadata[MetaExecdNonce]; n != "" {
+				c.nonces[it.ID] = n
 			}
+			c.mu.Unlock()
 		}
 		if len(r.Items) == 0 || len(out) >= r.Pagination.TotalItems {
 			return out, nil
@@ -397,8 +417,15 @@ func (c *Client) ExecdEndpoint(ctx context.Context, id string) (Endpoint, error)
 		return Endpoint{}, errors.New("opensandbox: empty execd endpoint")
 	}
 	c.mu.Lock()
-	tok := c.tokens[id]
+	tok, nonce := c.tokens[id], c.nonces[id]
 	c.mu.Unlock()
+	if tok == "" && nonce != "" && c.ControlKey != nil {
+		key, err := c.ControlKey()
+		if err != nil {
+			return Endpoint{}, fmt.Errorf("the control token of the sandbox: %w", err)
+		}
+		tok = controlToken(key, nonce)
+	}
 	return Endpoint{Addr: strings.TrimPrefix(r.Endpoint, "http://"), Header: execdHeader(tok)}, nil
 }
 

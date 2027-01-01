@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log"
 	"maps"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -57,6 +58,7 @@ type Admin struct {
 	Helper    *Helper
 	Usage     *UsageService // nil: no account usage on the page
 	Limits    *LimitService // nil: no wait at a usage limit
+	Lock      *LockService  // nil: no secret store lock state
 	Platforms *Platforms
 	// Sessions are the browsers that are signed in to the portal. nil: the
 	// broker keeps them only in memory.
@@ -173,6 +175,8 @@ type MacView struct {
 	// and the first test. Film: the film of the check is there.
 	Steps []StepView `json:"steps,omitempty"`
 	Film  bool       `json:"film,omitempty"`
+	// Asks are the questions of the machine for a new token (macask.go).
+	Asks []MacAsk `json:"asks,omitempty"`
 }
 
 // JobView is a macOS job on the page.
@@ -279,6 +283,7 @@ type AdminState struct {
 	TestAccounts []string     `json:"test_accounts"`
 	Mobbin       MobbinView   `json:"mobbin"`
 	Limits       *LimitView   `json:"limits,omitempty"`
+	Lock         *LockView    `json:"lock,omitempty"`
 	CleanUp      bool         `json:"clean_up"`
 	Upgrades     *upgradeView `json:"upgrades,omitempty"`
 	Update       *UpdateNote  `json:"update,omitempty"` // the last update of Groundcrew
@@ -750,6 +755,9 @@ func (a *Admin) macViews(st *AdminState) {
 		if a.MacCheck != nil {
 			v.Steps, v.Film = a.MacCheck.of(h.Name)
 		}
+		if a.MacJoin != nil && !v.Online {
+			v.Asks = a.MacJoin.asks.of(h.Name)
+		}
 		st.Macs = append(st.Macs, v)
 	}
 }
@@ -829,8 +837,23 @@ func (a *Admin) loginViews(now time.Time) []LoginView {
 	return out
 }
 
-// State returns all data of the page.
-func (a *Admin) State() AdminState {
+// lockView returns the lock view for request r (r may be nil for local/tests).
+func (a *Admin) lockView(r *http.Request) *LockView {
+	if a == nil || a.Lock == nil {
+		return nil
+	}
+	var labelOf func(key.Key) Label
+	if a.Platforms != nil {
+		labelOf = a.Platforms.Label
+	}
+	return a.Lock.View(isSecureUnlockRequest(r), labelOf)
+}
+
+// State returns all data of the page (local / request-independent).
+func (a *Admin) State() AdminState { return a.StateFor(nil) }
+
+// StateFor returns all data of the page for HTTP request r.
+func (a *Admin) StateFor(r *http.Request) AdminState {
 	a.mu.Lock()
 	a.init()
 	st := AdminState{Now: time.Now().UTC(), Started: a.started, Version: a.Version, Image: a.M.cfg.Image, CleanUp: a.clean,
@@ -889,6 +912,9 @@ func (a *Admin) State() AdminState {
 	}
 	if a.Limits != nil {
 		st.Limits = a.Limits.View()
+	}
+	if a.Lock != nil {
+		st.Lock = a.lockView(r)
 	}
 	st.Log = a.logView()
 	return st

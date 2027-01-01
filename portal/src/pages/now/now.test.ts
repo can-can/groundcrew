@@ -183,6 +183,21 @@ test("what needs the person: problems first, and a computer that is off only whe
   assert.equal(got[2].text, "mac-1 is not connected. Is the computer on?");
 });
 
+test("a machine that started again with no token needs one click", () => {
+  const ask = (id: string) => ({ id, code: id.toUpperCase(), since: "2026-12-09T08:00:00Z" });
+  const box = (...ids: string[]) => ({ name: "tests-1", os: "linux", online: false, asks: ids.map(ask) }) as never;
+  const queue = [{ id: "j", os: "linux", label: label(1) } as never];
+  const got = needsOf(state({ macs: [box("ab12")], queue }), [], undefined);
+  assert.deepEqual(
+    got.map((n) => [n.kind, n.title, n.post?.[0]]),
+    [["wait", "tests-1 waits for your permission", "api/macs/tests-1/allow/ab12"]],
+  );
+  // Two computers with the same name: the page Machines explains it.
+  const [two] = needsOf(state({ macs: [box("ab12", "cd34")] }), [], undefined);
+  assert.equal(two.post, undefined);
+  assert.deepEqual(two.to, ["#machines", "Open Machines"]);
+});
+
 test("a push that no account can do needs the person", () => {
   const need = { id: "n1", repo: "ada/tool", owner: "ada", agent: "Tim", at: "2026-12-09T08:00:00Z" };
   const [none, closed] = needsOf(state({ code_needs: [need, { ...need, id: "n2", account: "b1" }] }), [], undefined);
@@ -221,4 +236,36 @@ test("Groundcrew signature refusal, rollback, and owner decision appear in Needs
       ["gc-decide", "wait", "Groundcrew 0.3.0 needs your decision", "It does not install by itself.", "View update"],
     ],
   );
+});
+
+test("a store key still on disk shows a Move the key off the disk need", () => {
+  const got = needsOf(
+    state({
+      lock: {
+        locked: false,
+        mode: "disk",
+        on_disk: true,
+        can_type_secret: true,
+        setup_command: "groundcrew unlock --setup",
+        waits: [],
+      },
+    }),
+    [],
+    undefined,
+  );
+  assert.equal(got.length, 1);
+  assert.equal(got[0].id, "move-key");
+  assert.equal(got[0].title, "Move the key off the disk");
+  assert.equal(got[0].moveKeyCommand, "groundcrew unlock --setup");
+});
+
+test("a key only in memory, and old key files, are each one need", () => {
+  const of = (mode: string, on_disk: boolean) =>
+    needsOf(state({ lock: { locked: false, mode, on_disk, can_type_secret: true, waits: [] } }), [], undefined).map(
+      (n) => [n.id, !!n.choosePassphrase],
+    );
+  assert.deepEqual(of("ephemeral", false), [["save-key", true]]);
+  assert.deepEqual(of("mac_keychain", true), [["old-keys", false]]);
+  assert.deepEqual(of("passphrase", true), [["old-keys", false]]);
+  assert.deepEqual(of("mac_keychain", false), []);
 });
