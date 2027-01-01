@@ -165,6 +165,22 @@ if [ -n "$_free" ] && [ "$_free" -lt "$MIN_FREE_KB" ] 2>/dev/null; then
   done < <(ls -1drt "$J/work"/*/* 2>/dev/null)
 fi`
 
+// vmFetch is a shell function that gets the commit $BASE and all branches of
+// origin into the repository $1. The branches go to the names that start with $2,
+// and a branch that origin deleted goes away. When the branches cannot be
+// updated, but the commit is there, the job runs: most commands read only the
+// commit, and that one is correct. _old then has a value, and the log of the job
+// gets a warning.
+//
+// A work folder is a clone with --shared: it has no copy of the objects, and it
+// reads them from the mirror. So git must not delete an object of the mirror
+// (gc.pruneExpire), also when no branch has it any more.
+const vmFetch = `_old=
+_vm_fetch() {
+  git -C "$1" -c gc.pruneExpire=never fetch --quiet --prune origin "$BASE" "+refs/heads/*:$2*" && return 0
+  git -C "$1" -c gc.pruneExpire=never fetch --quiet origin "$BASE" && _old=1
+}`
+
 // jobScript is the bash script of one job in the build VM. It gets the
 // GitHub token, and the test token (only with sp.TestAccount), in its
 // environment from jobLaunch. Paths are relative to the VM home.
@@ -196,9 +212,11 @@ func jobScript(sp JobSpec, id, issue string, slot int) string {
 		sync = []string{
 			`echo "== macos job $ID: sync ` + sp.Repo + ` at $BASE"`,
 			`if [ ! -d "$M" ]; then git clone --bare --quiet ` + q(jobRemoteBase+sp.Repo+".git") + ` "$M" || { echo "== cannot clone the repo"; exit 90; }; fi`,
-			`git -C "$M" fetch --quiet origin "$BASE" || { echo "== cannot fetch $BASE (push the base commit to GitHub)"; exit 90; }`,
+			vmFetch,
+			`_vm_fetch "$M" refs/heads/ || { echo "== cannot fetch $BASE (push the base commit to GitHub)"; exit 90; }`,
 			`if [ ! -d "$W/.git" ]; then git clone --quiet --shared --no-checkout "$M" "$W" || exit 90; fi`,
-			`cd "$W" && git fetch --quiet origin "$BASE" && git checkout --quiet -f --detach "$BASE" && git clean -fdq || { echo "== checkout failed"; exit 90; }`,
+			`cd "$W" && _vm_fetch . refs/remotes/origin/ && git checkout --quiet -f --detach "$BASE" && git clean -fdq || { echo "== checkout failed"; exit 90; }`,
+			`if [ -n "$_old" ]; then echo "== macos job $ID: WARNING: origin/* can be old, because the update of the branches failed (see above). The commit $BASE is correct."; fi`,
 		}
 	}
 	prepare, before, after := systemParts(sp.OS)

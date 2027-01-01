@@ -47,7 +47,9 @@ The parts:
 
 A job does this in the build VM: it gets the repository from GitHub at the
 base commit, applies the changes of the agent as a patch, runs the command,
-and sends back the log and the artifact files.
+and sends back the log and the artifact files. The branches `origin/*` are those
+of GitHub at the start of the job. If their update fails but the base commit is
+there, the job runs, and its log has a warning.
 
 ### The queue
 
