@@ -564,6 +564,9 @@ async function sample() {
     w.hold = null;
     return release;
   };
+  // focusSet ends after the page gave the focus to its new place. An action does that in the
+  // second timer after it is done (painted), and a slow computer needs longer than a fixed time.
+  const focusSet = p => p.evaluate(() => new Promise(done => { setTimeout(() => setTimeout(done)); }));
   const focusId = p => p.evaluate(() => document.activeElement && document.activeElement.id);
   const posts = () => w.calls.join(" | ");
   // lowContrast gives the texts of the page that are hard to read (ratio below 4.5).
@@ -2339,13 +2342,13 @@ async function sample() {
   await check("settings-log", "#settings/log", {}, async p => expect((await sec(p, "Newest first").innerText()).includes("run run-1 started for DEMO-12"), "settings: the log"));
 
   await multica.checks({ world: () => w, check, expect, reload, full, focusId, flat, setupTab, onb, cutBoxes, OUT });
-  await mac.checks({ world: () => w, b, check, expect, reload, holdRead, full, focusId, setupTab, onb, cutBoxes, need, flat, job, PORT, OUT });
+  await mac.checks({ world: () => w, b, check, expect, reload, holdRead, full, focusId, focusSet, setupTab, onb, cutBoxes, need, flat, job, PORT, OUT });
   await taskPages.checks({ world: () => w, check, expect, reload, full, focusId, flat, currentPlace, job, issue, task, running, OUT });
   await tools.checks({ world: () => w, check, expect, reload, full, focusId, flat, sizes, sec, goTo, posts, BASE, OUT });
   await own.checks({ world: () => w, check, expect, reload, full, flat, sizes, sec, goTo, OUT });
   await code.checks({ world: () => w, check, expect, reload, full, focusId, flat, sizes, posts, OUT });
   await cards.checks({ world: () => w, check, expect, reload, full, focusId, flat, setupTab, onb, cutBoxes, OUT });
-  await onboardingScreens.checks({ world: () => w, check, expect, reload, focusId, flat, posts, onb, firstRun, mac, multica, OUT });
+  await onboardingScreens.checks({ world: () => w, check, expect, reload, focusId, focusSet, flat, posts, onb, firstRun, mac, multica, OUT });
   // -- Sandboxes of tasks: the task service (with and without the task in the list) and Multica --
   const taskSandboxes = x => {
     x.tasks = [running({ task: "77aa00bb11cc", prompt: "Make the <b>export</b> faster.\nThen run all tests of the app and open a pull request with the result." }), task({ lines: twelveLines })];

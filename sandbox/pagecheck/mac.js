@@ -95,7 +95,7 @@ function api(w, p, method, json, fail) {
   return {};
 }
 
-async function checks({ world, b, check, expect, reload, holdRead, full, focusId, setupTab, onb: sample, cutBoxes, need, flat, job, PORT, OUT }) {
+async function checks({ world, b, check, expect, reload, holdRead, full, focusId, focusSet, setupTab, onb: sample, cutBoxes, need, flat, job, PORT, OUT }) {
   const w = () => world();
   // A film that the browser of the checks can show: a record of a page. The folder of the
   // pictures is the same for all parts of the checks, so the film has a folder of its own.
@@ -137,7 +137,7 @@ async function checks({ world, b, check, expect, reload, holdRead, full, focusId
   }, text);
   const shown = async (p, text) => (await p.content()).includes(text);
   // settle waits for the end of the action and of the read after it, also on a slow computer.
-  const settle = async p => { await p.waitForFunction(() => portal.settled()); await p.waitForTimeout(150); };
+  const settle = async p => { await p.waitForFunction(() => portal.settled()); await focusSet(p); await p.waitForTimeout(150); };
   // saidOnce: an error stays the same element through each new draw, so a screen
   // reader says it one time.
   const saidOnce = async (p, sel) => {
