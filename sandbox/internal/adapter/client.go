@@ -343,7 +343,7 @@ type events struct {
 	mu     sync.Mutex
 	queue  map[Key][]Event // a key is there while its worker runs
 	known  map[string]bool // the IDs in queue, and the last ones that ended
-	acking map[string]bool // the IDs whose ack is in progress
+	acking map[string]bool // the IDs whose ack is in progress; true: the event came again since its start
 	ended  []string        // the oldest first
 }
 
@@ -384,8 +384,10 @@ func (w *events) take(e Event) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.known[e.ID] {
-		if slices.Contains(w.ended, e.ID) && !w.acking[e.ID] {
-			w.acking[e.ID] = true
+		if _, acks := w.acking[e.ID]; acks {
+			w.acking[e.ID] = true // the broker can have that ack already, so this one needs its own
+		} else if slices.Contains(w.ended, e.ID) {
+			w.acking[e.ID] = false
 			w.wg.Go(func() { w.ack(e.ID) })
 		}
 		return
@@ -422,7 +424,7 @@ func (w *events) work(k Key) {
 			w.ended = w.ended[1:]
 		}
 		w.save()
-		w.acking[e.ID] = true
+		w.acking[e.ID] = false
 		w.mu.Unlock()
 		if !w.ack(e.ID) {
 			return
@@ -430,20 +432,29 @@ func (w *events) work(k Key) {
 	}
 }
 
-// ack sends the ack of id until the broker accepts it or Run ends.
+// ack sends the ack of id until the broker accepts it or Run ends. It sends one more
+// when the event came again in that time.
 func (w *events) ack(id string) bool {
-	defer func() {
+	for {
+		if err := w.c.ack(w.ctx, id); err != nil {
+			log.Printf("adapter %s: the ack of the event %s did not get to the broker: %v", w.c.Platform, id, err)
+			if !sleep(w.ctx, EventRetry) {
+				return false
+			}
+			continue
+		}
 		w.mu.Lock()
-		delete(w.acking, id)
+		again := w.acking[id]
+		if again {
+			w.acking[id] = false
+		} else {
+			delete(w.acking, id)
+		}
 		w.mu.Unlock()
-	}()
-	for err := w.c.ack(w.ctx, id); err != nil; err = w.c.ack(w.ctx, id) {
-		log.Printf("adapter %s: the ack of the event %s did not get to the broker: %v", w.c.Platform, id, err)
-		if !sleep(w.ctx, EventRetry) {
-			return false
+		if !again {
+			return true
 		}
 	}
-	return true
 }
 
 // do gives e to the adapter until it has no error. It is false when the client
