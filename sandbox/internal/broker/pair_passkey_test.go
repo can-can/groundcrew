@@ -527,7 +527,7 @@ func TestHelperNetworkToggle(t *testing.T) {
 	f := newOnboardingFix(t, checkGood)
 	f.a.PortalBind = "127.0.0.1"
 	f.a.PortalPort = 3200
-	f.a.Helper = &Helper{A: f.a, File: filepath.Join(t.TempDir(), "helper.json"), waitTime: 200 * time.Millisecond}
+	f.a.Helper = &Helper{A: f.a, File: filepath.Join(t.TempDir(), "helper.json")}
 	api := NewAdminAPI(f.a, false)
 	srv := httptest.NewServer(api.Handler())
 	t.Cleanup(srv.Close)
@@ -552,7 +552,7 @@ func TestHelperNetworkToggle(t *testing.T) {
 		if j.Action != "network" || j.Platform != "open" {
 			t.Fatalf("helper job: %+v", j)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("helper did not receive network job")
 	}
 	if w := f.a.Helper.NetworkWork(); w == nil || w.Action != "open" || w.State != stepRunning {

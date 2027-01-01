@@ -75,11 +75,14 @@ func New(set *Settings, setupFile, cleanFile string) *Platform {
 	return &Platform{Set: set, C: c, names: &Names{C: c}, Setup: setup, Agents: list, clean: &SkillCleanUp{List: list, File: cleanFile}}
 }
 
-// Run keeps the state of the cards and the list of the agents until ctx ends.
+// Run keeps the state of the cards and the list of the agents until ctx ends. After its
+// return, no part of it works: the clean-up writes a file.
 func (p *Platform) Run(ctx context.Context) {
-	go p.Agents.Run(ctx)
-	go p.clean.Run(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() { p.Agents.Run(ctx) })
+	wg.Go(func() { p.clean.Run(ctx) })
 	p.Setup.Run(ctx)
+	wg.Wait()
 }
 
 // Calls has the handlers for adapter.Client.

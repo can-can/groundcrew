@@ -14,11 +14,25 @@ import (
 	"time"
 )
 
+// nextJob is for a job that must come. Next writes files before it looks at the time, so a
+// short waitTime loses the job on a slow computer.
 func nextJob(t *testing.T, h *Helper) (HelperJob, bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	return h.Next(ctx)
+	return h.Next(t.Context())
+}
+
+// noJob is for a job that must not come. Next selects a job before it waits, so this needs
+// no time, and it also sees a job that Next selected too late to give it.
+func noJob(t *testing.T, h *Helper, when string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	h.Next(ctx)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.job.State == helperAsked {
+		t.Fatalf("%s: there is a job: %+v", when, h.job.HelperJob)
+	}
 }
 
 func TestUpdateCatalog(t *testing.T) {
@@ -741,10 +755,7 @@ func TestGCAutomaticDefaultOffAndIndependent(t *testing.T) {
 	if h.viewUpdates().GCAutomatic {
 		t.Fatal("enabling programs automatic must not enable GCAutomatic")
 	}
-	h.waitTime = 50 * time.Millisecond
-	if job, ok := nextJob(t, h); ok {
-		t.Fatalf("unexpected job with GCAutomatic off: %+v", job)
-	}
+	noJob(t, h, "with GCAutomatic off")
 
 	// Enabling gc-automatic queues fixed word auto-update with empty platform when idle.
 	must(t, h.requestUpdate("gc-automatic", ""))
@@ -773,7 +784,6 @@ func TestGCAutomaticWaitsFor24HoursAndNonResumableRuns(t *testing.T) {
 	runs := UpdateRuns{Active: 2, Ending: 0}
 	f.a.Update = &UpdateService{Runs: func() UpdateRuns { return runs }}
 	h := f.h
-	h.waitTime = 50 * time.Millisecond
 	f.there(h)
 	h.upgrades.Offers = map[string]offer{"groundcrew": {Version: "0.2.1"}}
 	h.upgrades.GCSeenVersion = "0.2.1"
@@ -786,9 +796,7 @@ func TestGCAutomaticWaitsFor24HoursAndNonResumableRuns(t *testing.T) {
 	if v.GCPlannedAt.IsZero() || v.GCWaitingRuns != 0 {
 		t.Fatalf("planned view: %+v", v)
 	}
-	if job, ok := nextJob(t, h); ok {
-		t.Fatalf("auto-update started before 24h with active runs: %+v", job)
-	}
+	noJob(t, h, "before 24h with active runs")
 
 	// Scenario 22: non-resumable run (Ending > 0) delays even after 24h.
 	f.at = f.at.Add(24 * time.Hour)
@@ -797,9 +805,7 @@ func TestGCAutomaticWaitsFor24HoursAndNonResumableRuns(t *testing.T) {
 	if v.GCWaitingRuns != 1 {
 		t.Fatalf("GCWaitingRuns = %d, want 1", v.GCWaitingRuns)
 	}
-	if job, ok := nextJob(t, h); ok {
-		t.Fatalf("auto-update started while Ending > 0: %+v", job)
-	}
+	noJob(t, h, "while Ending > 0")
 
 	// Once Ending == 0 and >= 24h elapsed, auto-update runs while resumable runs continue.
 	runs = UpdateRuns{Active: 2, Ending: 0}
@@ -814,7 +820,6 @@ func TestGCReturnedSkipsBadVersionUntilNewerOrManualRetry(t *testing.T) {
 	f.a.Version = "0.2.0"
 	f.a.Commands = NewCommands("groundcrew", f.a.Version)
 	h := f.h
-	h.waitTime = 50 * time.Millisecond
 	f.there(h)
 	h.upgrades.Offers = map[string]offer{"groundcrew": {Version: "0.2.1"}}
 	h.upgrades.GCSeenVersion = "0.2.1"
@@ -834,9 +839,7 @@ func TestGCReturnedSkipsBadVersionUntilNewerOrManualRetry(t *testing.T) {
 		t.Fatalf("GCReturned = %q, want 0.2.1", v.GCReturned)
 	}
 	f.at = f.at.Add(48 * time.Hour)
-	if job2, ok2 := nextJob(t, h); ok2 {
-		t.Fatalf("auto-update retried bad version 0.2.1: %+v", job2)
-	}
+	noJob(t, h, "after the bad version 0.2.1")
 
 	// Owner clicking "Try 0.2.1 again" (POST /api/updates/groundcrew) starts manual update.
 	must(t, h.requestUpdate("groundcrew", ""))
@@ -863,7 +866,6 @@ func TestGCRefusedVsTemporarySignatureError(t *testing.T) {
 	f.a.Version = "0.2.0"
 	f.a.Commands = NewCommands("groundcrew", f.a.Version)
 	h := f.h
-	h.waitTime = 50 * time.Millisecond
 	f.there(h)
 	h.upgrades.Offers = map[string]offer{"groundcrew": {Version: "0.2.1"}}
 
@@ -920,7 +922,6 @@ func TestGCManualBelowSkippedVersionsUnknownLinesAndLocked(t *testing.T) {
 	f.a.Version = "0.2.0"
 	f.a.Commands = NewCommands("groundcrew", f.a.Version)
 	h := f.h
-	h.waitTime = 50 * time.Millisecond
 	h.programListURL = srv.URL + "/programs.txt"
 	h.releaseListURL = srv.URL + "/releases"
 	f.there(h)
@@ -931,9 +932,7 @@ func TestGCManualBelowSkippedVersionsUnknownLinesAndLocked(t *testing.T) {
 	if !v.GCNeedsDecision || v.Offers["groundcrew"].ManualBelow != "0.3.0" || v.Offers["groundcrew"].DecideNote != "Back up volumes first." {
 		t.Fatalf("skipped GC_MANUAL_BELOW not detected: %+v", v)
 	}
-	if job, ok := nextJob(t, h); ok {
-		t.Fatalf("auto-update ran across GC_MANUAL_BELOW: %+v", job)
-	}
+	noJob(t, h, "across GC_MANUAL_BELOW")
 
 	// Scenario 30: unknown field in release.env blocks automatic update.
 	h.releaseListURL = srv.URL + "/unknown.env"
@@ -943,9 +942,7 @@ func TestGCManualBelowSkippedVersionsUnknownLinesAndLocked(t *testing.T) {
 	if !v.GCNeedsDecision || !v.Offers["groundcrew"].Unknown {
 		t.Fatalf("unknown release.env field not detected: %+v", v)
 	}
-	if job, ok := nextJob(t, h); ok {
-		t.Fatalf("auto-update ran with unknown field: %+v", job)
-	}
+	noJob(t, h, "with an unknown field")
 
 	// Scenario 34: locked store defers automatic update until unlocked.
 	locked := true
@@ -953,9 +950,7 @@ func TestGCManualBelowSkippedVersionsUnknownLinesAndLocked(t *testing.T) {
 	h.upgrades.Offers["groundcrew"] = offer{Version: "0.2.6"}
 	h.upgrades.GCSeenVersion = "0.2.6"
 	h.upgrades.GCFirstSeen = f.at
-	if job, ok := nextJob(t, h); ok {
-		t.Fatalf("auto-update ran while locked: %+v", job)
-	}
+	noJob(t, h, "while locked")
 	locked = false
 	if job, ok := nextJob(t, h); !ok || job.Action != "auto-update" {
 		t.Fatalf("auto-update did not run after unlock: %+v ok=%v", job, ok)
@@ -989,7 +984,6 @@ func autoRelease(t *testing.T, files map[string]string) (f *helperFix, srv *http
 	clock = &atomic.Int64{}
 	clock.Store(f.at.UnixNano())
 	f.h.Now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
-	f.h.waitTime = 20 * time.Millisecond
 	f.h.programListURL = srv.URL + "/programs.txt"
 	f.h.releaseListURL = srv.URL + "/releases"
 	f.there(f.h)
@@ -1005,6 +999,7 @@ const oneRelease = `[{"tag_name":"v0.2.1","assets":[{"name":"release.env","brows
 func TestSignatureCheckRetriesByItself(t *testing.T) {
 	f, _, clock, _ := autoRelease(t, map[string]string{"/releases": oneRelease, "/0.2.1.env": "GC_VERSION=0.2.1\n"})
 	h := f.h
+	h.waitTime = 20 * time.Millisecond // the loop below asks again, as the helper does
 	h.checkInterval = 24 * time.Hour
 	h.retryDelays = []time.Duration{30 * time.Millisecond, 120 * time.Millisecond, 480 * time.Millisecond}
 
@@ -1055,9 +1050,7 @@ func TestSignatureCheckRetriesByItself(t *testing.T) {
 		t.Fatalf("a wrong signature must not start a quick retry: next check in %s", d)
 	}
 	clock.Add(int64(48 * time.Hour))
-	if job, ok := h.Next(noWait()); ok {
-		t.Fatalf("a wrong signature was tried again: %+v", job)
-	}
+	noJob(t, h, "after a wrong signature")
 }
 
 // The broker can offer a release that gc-verify does not install by itself. Here the broker
@@ -1083,9 +1076,7 @@ func TestVerifierAnswerStopsAutomaticForThisVersion(t *testing.T) {
 			none := func(when string) {
 				t.Helper()
 				clock.Add(int64(2 * time.Minute))
-				if job, ok := h.Next(noWait()); ok {
-					t.Fatalf("%s: started again by itself: %+v", when, job)
-				}
+				noJob(t, h, when)
 			}
 			answer := func(when, action string) {
 				t.Helper()
@@ -1117,7 +1108,7 @@ func TestVerifierAnswerStopsAutomaticForThisVersion(t *testing.T) {
 
 			now := h.Now
 			h = f.again()
-			h.Now, h.waitTime = now, 20*time.Millisecond
+			h.Now = now
 			h.programListURL, h.releaseListURL = f.h.programListURL, f.h.releaseListURL
 			none("after a new start of the broker")
 
