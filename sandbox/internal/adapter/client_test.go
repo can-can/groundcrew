@@ -32,7 +32,8 @@ type fakeBroker struct {
 
 	mu       sync.Mutex
 	open     []Event
-	loseAcks int // so many acks get an error
+	loseAcks int                 // so many acks get an error
+	onAck    func(*http.Request) // runs before the answer to an ack
 	live     chan string
 	cut      chan struct{} // ends the stream
 	streams  int
@@ -79,6 +80,9 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 			IDs []string `json:"ids"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if f.onAck != nil {
+			f.onAck(r)
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.loseAcks > 0 {
@@ -248,6 +252,45 @@ func TestEventAgainAfterACutAndALostAck(t *testing.T) {
 	defer mu.Unlock()
 	if got["e1"] != 1 || got["e2"] != 1 {
 		t.Errorf("the work was done %v times", got)
+	}
+}
+
+// The broker has the ack and sends the event again before the client has the answer.
+func TestAnEventThatComesAgainDuringItsAckGetsOneMore(t *testing.T) {
+	f := newFakeBroker(t)
+	f.open = []Event{ev("e1", "t1")}
+	var works atomic.Int32
+	next := make(chan struct{})
+	var once sync.Once
+	f.onAck = func(r *http.Request) {
+		once.Do(func() {
+			f.add(ev("e1", "t1"))
+			f.add(ev("e2", "t2")) // when this one is in work, the client has the second e1
+			select {
+			case <-next:
+			case <-r.Context().Done():
+			}
+		})
+	}
+	f.start(&Client{Event: func(_ context.Context, e Event) error {
+		if e.ID == "e2" {
+			close(next)
+		} else {
+			works.Add(1)
+		}
+		return nil
+	}})
+	acks := func() (n int) {
+		for _, id := range f.acks {
+			if id == "e1" {
+				n++
+			}
+		}
+		return n
+	}
+	f.wait("the second ack of e1", func() bool { return acks() == 2 })
+	if n := works.Load(); n != 1 {
+		t.Errorf("the work was done %d times", n)
 	}
 }
 
