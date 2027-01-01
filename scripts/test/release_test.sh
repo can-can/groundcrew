@@ -658,6 +658,102 @@ eq "$code" 0 "works"
 [ ! -d "$folder/.groundcrew/programs-prev/claude" ] || fail "the old copy is still there"
 unset GC_PORTAL
 
+in_sandbox() { ls "$FAKE_DOCKER/programs" | tr '\n' ' '; }
+missing_now() { tail -n 1 "$FAKE_DOCKER/hosts" | sed -n 's/.*"missing":\[\([^]]*\)\].*/\1/p'; }
+
+new_case "programs: one download fails, and the other programs change"
+installed
+export GC_PORTAL=1
+touch "$FAKE_DOCKER/no_grok"
+printf 'grok 2.0 100 ccc2\nclaude 2.0 100 aaa2\n' > "$FAKE_DOCKER/list"
+onboard change-programs programs ""
+eq "$code" 0 "exit code"
+[ "$code" = 0 ] || cat "$tmp/err"
+eq "$(cat "$FAKE_DOCKER/programs/claude")" "claude 1" "the program that came"
+eq "$(cat "$FAKE_DOCKER/programs/grok")" "grok new" "the program that did not come"
+eq "$(cat "$folder/.groundcrew/program-report")" "grok download-failed the server gave the error 404
+claude local" "the report"
+eq "$(cut -d ' ' -f 1,2 "$folder/.groundcrew/current" | sort | tr '\n' ' ')" "agy 1.0 claude 2.0 grok 1.0 " "the versions"
+rm "$FAKE_DOCKER/no_grok" "$folder/.groundcrew/program-report"
+echo 'grok 2.0 100 ccc2' > "$FAKE_DOCKER/list"
+onboard change-programs programs ""
+eq "$code" 0 "exit code of the next try"
+eq "$(cat "$FAKE_DOCKER/programs/grok")" "grok 1" "the program after the next try"
+unset GC_PORTAL
+
+new_case "programs: no download comes: nothing changes, and the text has the cause"
+installed
+export GC_PORTAL=1
+touch "$FAKE_DOCKER/no_grok"
+echo 'grok 2.0 100 ccc2' > "$FAKE_DOCKER/list"
+onboard change-programs programs ""
+eq "$code" 1 "exit code"
+tail -n 1 "$tmp/err" | grep -qF "Grok: the server gave the error 404." || fail "the last line: $(tail -n 1 "$tmp/err")"
+not_called "^(commit|compose up) "
+unset GC_PORTAL
+
+new_case "programs: a program that is not in the sandbox does not stop the others"
+touch "$FAKE_DOCKER/no_grok"
+installed
+export GC_PORTAL=1
+echo 'claude 2.0 100 aaa2' > "$FAKE_DOCKER/list"
+onboard change-programs programs ""
+eq "$code" 0 "exit code"
+[ "$code" = 0 ] || cat "$tmp/err"
+eq "$(cat "$FAKE_DOCKER/programs/claude")" "claude 1" "the new program"
+eq "$(in_sandbox)" "agy claude " "the programs in the image"
+eq "$(missing_now)" '"grok"' "the missing programs"
+unset GC_PORTAL
+# The sandbox image says that it does not have the program, so the next update gets it.
+rm "$FAKE_DOCKER/no_grok"
+: > "$FAKE_DOCKER/log"
+onboard update
+eq "$code" 0 "exit code of the update"
+called "^programs grok$"
+eq "$(in_sandbox)" "agy claude grok " "the programs after the update"
+eq "$(cat "$FAKE_DOCKER/programs/claude")" "claude 1" "the new program after the update"
+eq "$(missing_now)" "" "the missing programs after the update"
+
+new_case "programs: a newer version brings the program that was missing"
+touch "$FAKE_DOCKER/no_grok" "$FAKE_DOCKER/no_agy"
+installed
+rm "$FAKE_DOCKER/no_grok" "$FAKE_DOCKER/no_agy"
+export GC_PORTAL=1
+# In this test, agy does not pass the check in the sandbox.
+printf 'grok 2.0 100 ccc2\nagy 2.0 100 bbb2\n' > "$FAKE_DOCKER/list"
+onboard change-programs programs ""
+eq "$code" 0 "exit code"
+[ "$code" = 0 ] || cat "$tmp/err"
+eq "$(in_sandbox)" "claude grok " "the programs in the image"
+eq "$(missing_now)" '"agy"' "the missing programs"
+onboard change-programs return grok
+eq "$code" 1 "exit code of a return with no old version"
+has "There is no previous version of Grok."
+unset GC_PORTAL
+
+new_case "update: the old version has no Grok, and the new one gets it"
+touch "$FAKE_DOCKER/no_grok"
+installed
+eq "$(in_sandbox)" "agy claude " "the programs before"
+rm "$FAKE_DOCKER/no_grok"
+release 0.2.0 2
+GC_PORTAL=1 onboard update
+eq "$code" 0 "exit code"
+[ "$code" = 0 ] || cat "$tmp/err"
+called "^programs grok$"
+eq "$(in_sandbox)" "agy claude grok " "the programs after"
+eq "$(missing_now)" "" "the missing programs"
+
+new_case "update: a program that is missing still does not stop the new version"
+touch "$FAKE_DOCKER/no_grok"
+installed
+release 0.2.0 2
+GC_PORTAL=1 onboard update
+eq "$code" 0 "exit code"
+[ "$code" = 0 ] || cat "$tmp/err"
+has "The new version (0.2.0) runs."
+eq "$(missing_now)" '"grok"' "the missing programs"
+
 [ -z "${KEEP-}" ] || cp -R "$tmp" "$KEEP"
 echo "$cases cases, $fails failures"
 [ "$fails" = 0 ]

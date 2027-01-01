@@ -1624,7 +1624,8 @@ last lines of a job that failed), and `done` and `total` (the bytes of a downloa
 
 `GET /api/state` includes `upgrades` when a setup helper is configured.
 `programs` maps names to the installed version, first-task state, check and returned
-version. `offers` maps names and `groundcrew` to a version, note, wait date,
+version. The check `download-failed` has also a `cause`: this program did not come, and the
+other programs of the same update changed. `offers` maps names and `groundcrew` to a version, note, wait date,
 security fix, or Groundcrew decision flags (`manual_below`, `decide_note`,
 `unknown`). The response also includes the last successful check (`checked`),
 whether a check runs now (`checking`), errors, independent automatic switches

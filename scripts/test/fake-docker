@@ -124,6 +124,10 @@ case "$*" in
     case "$note" in
       *'"action":"probe"'*)
         case "$note" in *'"platform":"agy"'*) echo failed ;; *) echo local ;; esac ;;
+      # The broker starts each program in the new sandbox image.
+      *'"action":"startup"'*)
+        name="${note#*\"platform\":\"}"
+        [ ! -f "$f/real_images" ] || [ -f "$f/programs/${name%%\"*}" ] || { echo "The program did not start." >&2; exit 1; } ;;
     esac ;;
   # The base images of a build. pull_base_fails: the registry does not answer.
   "pull -q "*@sha256:*) [ ! -f "$f/pull_base_fails" ] || { echo "Error response from daemon: $(printf '%0400d' 0) Head \"https://registry.example/v2/manifests/x\": dial tcp 192.0.2.1:443: connect: connection refused" >&2; exit 1; } ;;

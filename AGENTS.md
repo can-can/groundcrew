@@ -131,6 +131,9 @@ that a test can catch belongs in a test, not here.
   reuse the same port and causes silent bind conflicts on side servers; track used
   addresses while holding colliding listeners open, and wait for every
   file-writing goroutine before `serve` returns.
+- Before you trust a check, let it see the fault one time. The check of a new
+  installation read a field that the broker does not give, so it was always green, and
+  two releases came out with no Codex.
 
 **Portal**
 

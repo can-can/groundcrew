@@ -471,7 +471,10 @@ update() {
     cause="No connection of an adapter to the new version:$not_back."
   fi
   if [ -z "$cause" ] && [ -n "${GC_PORTAL:-}" ]; then
+    read_sandbox
     for p in $(sh scripts/programs.sh --list); do
+      # A program that could not be downloaded does not stop the new version.
+      ! is_missing "$p" || continue
       if ! printf '{"action":"startup","platform":"%s","state":"running"}' "$p" | helper_cmd helper-note >/dev/null; then
         cause="The new sandbox cannot start $p."
         break
