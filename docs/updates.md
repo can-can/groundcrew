@@ -33,8 +33,10 @@ the ones installed, even if the list changed after the click. The broker checks
 each changed program in a new sandbox with no volumes. It checks for unexpected
 credentials, starts the version command and, if signed in, asks Codex, Grok or
 Antigravity for usage. For Claude it checks only local sign-in status.
-No task or model request is part of this check. When a check fails, other
-programs that passed can still change. Interrupted downloads resume on retry.
+No task or model request is part of this check. When a check or a
+download fails, the other programs still change, and the row of this program shows
+the cause. A program that is not in the sandbox stops no update, and the next
+`groundcrew update` gets it. Interrupted downloads resume on retry.
 The portal works offline, shows the time of the last successful check and offers
 **Check again** to re-check on demand (repeated clicks share one request). When
 a check fails, previously found updates stay visible and usable, the page shows
@@ -122,6 +124,8 @@ dependency-only changes release automatically on a weekly schedule (or same
 day for a reviewed security fix) with zero manual inputs. Product code, major
 versions, services, modified tests, missing or unverified baselines, and
 manual dispatches require one owner approval in the `release` environment.
+Each of these installations must start all four agent programs in its sandbox
+(`scripts/test/programs_there.sh`), or the check fails with the name of the program.
 After all eight suites pass, `release.sh` builds per-architecture images,
 reuses `execd`, `relay` and `artifacts` only by verified digests from the
 previous signed release (never mutable `inputs-*` tags), passes immutable

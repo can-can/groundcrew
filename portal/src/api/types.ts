@@ -139,7 +139,7 @@ interface AudioUse {
 
 /** GET api/state */
 export interface Upgrades {
-  programs: Record<string, { version: string; state?: string; check?: string; returned?: string }>;
+  programs: Record<string, { version: string; state?: string; check?: string; cause?: string; returned?: string }>;
   offers: Record<
     string,
     {

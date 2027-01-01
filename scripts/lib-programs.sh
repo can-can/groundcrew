@@ -122,12 +122,24 @@ restore_program() (
   tar -xf files.tar -C ../../image
 )
 
+# is_missing is true when the sandbox does not have the program $1 (see read_sandbox).
+is_missing() { case " $late " in *" $1=missing "*) return 0 ;; esac; return 1; }
+
+# A program that does not change keeps its label. One that is missing has none, so the
+# next update gets it.
 make_candidate() (
   image="$(docker create "$GC_IMAGE_SANDBOX")"
   trap 'docker rm -f "$image" >/dev/null' EXIT
   docker cp "$stage/image/usr/local/." "$image:/usr/local/"
-  labels="$(awk '{print $1 "=" $4}' "$stage/rows" | paste -sd ' ' -)"
-  docker commit -c "LABEL groundcrew.programs=\"$labels\"" "$image" groundcrew-sandbox:next >/dev/null
+  labels=""
+  for p in $(sh scripts/programs.sh --list); do
+    case " $changed " in
+      *" $p "*) label="$p=$(awk -v n="$p" '$1 == n {print $4}' "$stage/rows")" ;;
+      *) label="$(printf '%s\n' "$sums" | tr ' ' '\n' | grep "^$p=" || true)" ;;
+    esac
+    labels="$labels${label:+ $label}"
+  done
+  docker commit -c "LABEL groundcrew.programs=\"${labels# }\"" "$image" groundcrew-sandbox:next >/dev/null
 )
 
 replace_row() {
@@ -147,8 +159,11 @@ prepare_programs() {
   touch "$skip"
   cp "$skip" "$stage/skip"
   changed=""
+  read_sandbox
+  sums="$(docker image inspect -f '{{index .Config.Labels "groundcrew.programs"}}' "$sandbox_image" 2>/dev/null || true)"
   if [ "$program_action" = return ]; then
     changed="$program_name"
+    [ -d "$state_dir/programs-prev/$changed" ] || die "There is no previous version of $(program_title "$changed")."
     cp -R "$state_dir/programs-prev/$changed" "$stage/prev/"
     restore_program "$stage/prev/$changed" "$changed" || die "The previous files of $changed failed verification."
     replace_row "$changed" "$stage/prev/$changed/row"
@@ -161,7 +176,7 @@ prepare_programs() {
       if [ "$program_action" = retry ]; then
         [ "$p" = "$program_name" ] || continue
       elif grep -qxF "$p $v" "$skip"; then continue; fi
-      save_program "$p"
+      is_missing "$p" || save_program "$p"
       changed="$changed $p"
       replace_row "$p" "$stage/new"
     done < "$stage/new"
@@ -169,11 +184,25 @@ prepare_programs() {
     mkdir -p "$state_dir/downloads"
     ln -s ../../downloads "$stage/image/.downloads"
     # shellcheck disable=SC2086
-    GC_PROGRAMS="$stage/rows" sh scripts/programs.sh "$stage/image" "$arch" $changed || die "Download failed. Verified partial downloads stay for the next try."
+    GC_PROGRAMS="$stage/rows" sh scripts/programs.sh "$stage/image" "$arch" $changed > "$stage/result" || true
+    cat "$stage/result"
+    # A program that did not come stays as it is. The others change.
+    came="" causes=""
+    for p in $changed; do
+      if grep -qxF "$p ok" "$stage/result"; then came="$came $p"; continue; fi
+      cause="$(sed -n "s/^$p failed: //p" "$stage/result" | cut -c 1-200)"
+      cause="${cause:-the download stopped}"
+      echo "$p download-failed $cause" >> "$state_dir/program-report"
+      causes="$causes $(program_title "$p"): $cause."
+      replace_row "$p" "$stage/current"
+    done
+    [ -n "$came" ] || die "No program changed. The parts that came stay for the next try.$causes"
+    changed="$came"
   fi
   source_id="$(docker create "$sandbox_image")"
   for p in $(sh scripts/programs.sh --list); do
     case " $changed " in *" $p "*) continue ;; esac
+    ! is_missing "$p" || continue
     docker cp "$source_id:/usr/local/bin/$p" "$stage/image/usr/local/bin/"
     [ ! -L "$stage/image/usr/local/bin/$p" ] || docker cp "$source_id:/usr/local/lib/$p" "$stage/image/usr/local/lib/"
   done
@@ -191,20 +220,27 @@ prepare_programs() {
           mv "$stage/tmp" "$stage/skip" ;;
         *)
           case "$answer" in usage-failed|auth-failed) ;; *) answer=failed ;; esac
-          restore_program "$stage/prev/$p" "$p" || die "Cannot restore $p."
+          if is_missing "$p"; then rm -rf "$stage/image/usr/local/bin/$p" "$stage/image/usr/local/lib/$p"
+          else restore_program "$stage/prev/$p" "$p" || die "Cannot restore $p."; fi
           replace_row "$p" "$stage/current" ;;
       esac
       echo "$p $answer" >> "$state_dir/program-report"
     done
     [ -n "$accepted" ] || die "No program passed the sandbox checks. $(cat "$state_dir/program-report")"
-    [ "$accepted" = "$changed" ] || make_candidate
-    changed="$accepted"
+    if [ "$accepted" != "$changed" ]; then
+      changed="$accepted"
+      make_candidate
+    fi
   fi
   GC_PROGRAMS="$stage/rows"
   export GC_PROGRAMS
   docker tag groundcrew-sandbox:next "$sandbox_image"
+  still=""
+  for p in $late; do
+    case " $changed " in *" ${p%%=*} "*) ;; *) still="$still $p" ;; esac
+  done
   read_sandbox
-  echo "$key 0 $(image_id "$sandbox_image")" > "$state_dir/sandbox"
+  echo "$key 0 $(image_id "$sandbox_image")$still" > "$state_dir/sandbox"
   rev="$(sandbox_revision)"
   docker tag "$sandbox_image" "$sandbox_name:${rev%%-*}"
   note_image "$sandbox_image" "$sandbox_name:${rev%%-*}"
@@ -217,7 +253,7 @@ finish_programs() {
   mkdir -p "$state_dir/programs-prev"
   for p in $changed; do
     rm -rf "$state_dir/programs-prev/$p"
-    if [ "$program_action" != return ]; then mv "$stage/prev/$p" "$state_dir/programs-prev/"; fi
+    if [ -d "$stage/prev/$p" ] && [ "$program_action" != return ]; then mv "$stage/prev/$p" "$state_dir/programs-prev/"; fi
   done
   mv "$stage/skip" "$state_dir/programs-skip"
   mv "$stage/rows" "$state_dir/current"

@@ -2025,7 +2025,7 @@ async function sample() {
     expect(w.calls.includes('/api/settings/hosts {"hosts":["pypi.org","example.org"]}'), name + ": the clean list was sent: " + posts());
     expect(await hosts.locator(".error").count() === 0, name + ": the error goes after a good save");
   });
-  for (const [size,o] of sizes) for (const mode of ["available","offline","check-error","recheck","returned","new","busy","failed","automatic","done"]) {
+  for (const [size,o] of sizes) for (const mode of ["available","offline","check-error","recheck","returned","new","busy","failed","download","automatic","done"]) {
     await check("updates-"+mode+"-"+size,"#settings/health",{...o,prep:x=>{
       x.check=checkResult(ago(1),true);
       if (mode==="recheck") { x.checkClearsError=true; }
@@ -2034,11 +2034,16 @@ async function sample() {
         offers:["done","new","offline"].includes(mode)?{}:{claude:{version:"2.1.358",note:"Improves recovery after a network error."},groundcrew:{version:"0.2.0",fixed:"0.2.0",note:"Updates the sandbox tools."},grok:{version:"1.0.122",wait:"2027-01-02"}},
         error:mode==="offline"?"Groundcrew cannot look for updates. Check the internet connection.":mode==="check-error"?"The program list was not found on GitHub (HTTP 404).":undefined,
         busy:mode==="busy"?"Waits for 1 run":undefined};
+      // One download failed, and the other program of the same update changed.
+      if (mode==="download") Object.assign(x.upgrades,{last_change:ago(1),
+        programs:{...x.upgrades.programs,claude:{version:"2.1.358",state:"New",check:"local"},codex:{version:"0.179.0",state:"Works",check:"download-failed",cause:"curl: (28) Connection timed out after 20001 milliseconds"}},
+        offers:{codex:{version:"0.180.0",note:"Starts faster."}}});
     }},async(p,name)=>{
       await p.waitForSelector(".program-updates");
       const t=await p.locator(".program-updates").innerText();
-      const want={available:"Update all",offline:"cannot look","check-error":"HTTP 404",recheck:"Last checked Dec 9 at 07:00",returned:"Try 2.1.358 again",new:"Only a task",busy:"Waits for 1 run",failed:"Failed",automatic:"Automatic",done:"All is up to date"};
+      const want={available:"Update all",offline:"cannot look","check-error":"HTTP 404",recheck:"Last checked Dec 9 at 07:00",returned:"Try 2.1.358 again",new:"Only a task",busy:"Waits for 1 run",failed:"Failed",download:"The download failed: curl: (28) Connection timed out",automatic:"Automatic",done:"All is up to date"};
       expect(t.includes(want[mode]),name+": "+t);
+      if (mode==="download") expect(t.includes("The old version stayed.") && t.includes("2.1.358") && t.includes("Update the 1 program"),name+": "+t);
       if (mode==="check-error") {
         expect(!t.toLowerCase().includes("internet"),name+": 404 must not blame internet: "+t);
         expect(t.includes("Update all") && t.includes("2.1.358"),name+": offers kept on check error: "+t);

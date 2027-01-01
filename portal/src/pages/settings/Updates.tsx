@@ -268,10 +268,10 @@ export function Updates({ data: u, check }: { data: Upgrades; check?: Settings["
           const failed = s?.check?.endsWith("failed"),
             missing = check?.missing?.includes(p);
           const issue = failed || missing || daily?.ok === false;
-          const detail = failed
-            ? "The old version stayed."
-            : missing
-              ? "Not in the sandbox"
+          const detail = missing
+            ? "Not in the sandbox"
+            : failed
+              ? "The old version stayed."
               : daily?.error ||
                 (
                   {
@@ -304,7 +304,10 @@ export function Updates({ data: u, check }: { data: Upgrades; check?: Settings["
                   )}
                   {p === "grok" && v && <OutLink href="https://docs.x.ai/developers/changelog">Release notes</OutLink>}
                   {detail && <div>{detail}</div>}
-                  {failed && (
+                  {s?.check === "download-failed" && (
+                    <div style={{ overflowWrap: "anywhere" }}>The download failed: {s.cause}</div>
+                  )}
+                  {failed && s.check !== "download-failed" && (
                     <details>
                       <summary>Log</summary>
                       {s.check === "usage-failed"

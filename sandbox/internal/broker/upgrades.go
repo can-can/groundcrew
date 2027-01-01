@@ -59,9 +59,15 @@ type programStatus struct {
 	Version  string `json:"version"`
 	State    string `json:"state,omitempty"`
 	Check    string `json:"check,omitempty"`
+	Cause    string `json:"cause,omitempty"`
 	Returned string `json:"returned,omitempty"`
 	Pending  string `json:"pending,omitempty"`
 }
+
+// checkDownload is the check of a program that the setup helper could not download. Its
+// Cause tells why, and the old version stays.
+const checkDownload = "download-failed"
+
 type upgradeState struct {
 	Programs         map[string]programStatus `json:"programs"`
 	Offers           map[string]offer         `json:"offers"`
@@ -1034,17 +1040,18 @@ func (h *Helper) completed(n HelperNote) error {
 		s := u.Programs[n.Platform]
 		s.Returned = prev.Version
 		s.State = "Returned"
-		s.Check = ""
+		s.Check, s.Cause = "", ""
 		u.Programs[n.Platform] = s
 	}
 	if n.Action == "programs" || n.Action == "retry" {
 		for _, line := range strings.Split(n.Output, "\n") {
 			f := strings.Fields(line)
-			if len(f) != 2 || !slices.Contains(checkPrograms, f[0]) {
+			if len(f) < 2 || !slices.Contains(checkPrograms, f[0]) || len(f) > 2 && f[1] != checkDownload {
 				continue
 			}
 			s := u.Programs[f[0]]
 			s.Check = f[1]
+			s.Cause = safetext.Line(safetext.Addresses(safetext.Secrets(strings.Join(f[2:], " "))), hostTextMax)
 			if s.Check == "unsigned" || s.Check == "signed" || s.Check == "local" {
 				s.State = "New"
 				s.Returned = ""
@@ -1060,6 +1067,13 @@ func (h *Helper) completed(n HelperNote) error {
 		u.GCLastChange = h.now().UTC()
 		u.GCBySelf = n.Action == "auto-update"
 		u.GCLastNote = u.Offers["groundcrew"].Note
+		// The new version got the programs again, so an old failure says nothing now.
+		for p, s := range u.Programs {
+			if s.Check == checkDownload {
+				s.Check, s.Cause = "", ""
+				u.Programs[p] = s
+			}
+		}
 		u.GCLastRuns = 0
 		if h.A != nil && h.A.Update != nil {
 			if note := h.A.Update.View().Note; note != nil && note.Result == "done" {

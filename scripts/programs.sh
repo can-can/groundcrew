@@ -99,6 +99,9 @@ download() {
   return 1
 }
 
+# unpack_fault prints the cause when tar gives the output $1.
+unpack_fault() { echo "the download cannot be unpacked: $(printf '%s\n' "$1" | grep . | head -n 1)"; }
+
 # get puts the program $1 into the folder. The other values are its line in the table.
 get() {
   name="$1" version="$2" bytes="$3" sum="$4" member="$5" address="$6"
@@ -114,17 +117,26 @@ get() {
   *//*)
     # The program finds its other files from its own place, so its name is a link.
     from="${member%%//*}" lib="$folder/usr/local/lib/$name"
-    rm -rf "$lib" "$lib.new"
-    mkdir -p "$lib.new"
-    tar -xzf "$part" -C "$lib.new" "$from" && [ -f "$lib.new/$from/${member#*//}" ] || { rm -rf "$lib.new"; echo "the download has no file $member"; return 1; }
-    mv "$lib.new/$from" "$lib"
+    rm -rf "$lib" "$lib.new" "$program.new"
+    # Unpack all of it, and not only the folder. An npm package has no entry for a
+    # folder, and then the tar of BusyBox fails for its name after it wrote the files.
+    if ! said="$({ mkdir -p "$lib.new" && tar -xzf "$part" -C "$lib.new"; } 2>&1)"; then
+      rm -rf "$lib.new"
+      unpack_fault "$said"
+      return 1
+    fi
+    [ -f "$lib.new/$from/${member#*//}" ] || { rm -rf "$lib.new"; echo "the download has no file $member"; return 1; }
+    chmod 0755 "$lib.new/$from/${member#*//}" && mv "$lib.new/$from" "$lib" &&
+      ln -s "../lib/$name/${member#*//}" "$program.new" && mv "$program.new" "$program" ||
+      { rm -rf "$lib" "$lib.new" "$program.new"; echo "the files of the program cannot be written"; return 1; }
     rm -rf "$lib.new" "$part"
-    chmod 0755 "$lib/${member#*//}"
-    ln -s "../lib/$name/${member#*//}" "$program.new"
-    mv "$program.new" "$program"
     return 0 ;;
   *)
-    tar -xzOf "$part" "$member" > "$program.new" || { echo "the download has no file $member"; return 1; }
+    if ! said="$({ tar -xzOf "$part" "$member" > "$program.new"; } 2>&1)"; then
+      rm -f "$program.new"
+      unpack_fault "$said"
+      return 1
+    fi
     rm -f "$part" ;;
   esac
   chmod 0755 "$program.new"

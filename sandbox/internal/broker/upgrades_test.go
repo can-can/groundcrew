@@ -79,6 +79,56 @@ func TestProgramsFollowSuccessfulReleaseOnly(t *testing.T) {
 		t.Fatal("no trial")
 	}
 }
+
+// One program did not come: the others changed, and the portal has the cause.
+func TestProgramDownloadFails(t *testing.T) {
+	f := newHelperFix(t)
+	f.a.Version = "1.0.0"
+	f.a.Commands = NewCommands("groundcrew", f.a.Version)
+	h := f.h
+	f.there(h)
+	h.inventory("claude 1.0.0\ncodex 1.0.0")
+	h.upgrades.Offers = map[string]offer{"claude": {Version: "2.0.0"}, "codex": {Version: "2.0.0"}}
+	run := func(output string) {
+		t.Helper()
+		must(t, h.requestUpdate("programs", ""))
+		job, ok := nextJob(t, h)
+		if !ok || job.Action != "programs" {
+			t.Fatal(job)
+		}
+		must(t, h.Note(HelperNote{HelperJob: job, State: stepRunning}))
+		must(t, h.Note(HelperNote{HelperJob: job, State: stepDone, Text: "claude 2.0.0\ncodex 1.0.0", Output: output}))
+	}
+	run("codex download-failed curl: (28) Connection timed out\nclaude local\ngrok local extra words")
+	h = f.again()
+	v := h.viewUpdates()
+	if p := v.Programs["claude"]; p.State != "New" || p.Version != "2.0.0" || p.Cause != "" {
+		t.Fatalf("claude: %+v", p)
+	}
+	if p := v.Programs["codex"]; p.Check != checkDownload || p.Cause != "curl: (28) Connection timed out" || p.Version != "1.0.0" || p.State == "New" {
+		t.Fatalf("codex: %+v", p)
+	}
+	if p := v.Programs["grok"]; p.Check != "" {
+		t.Fatalf("grok: %+v", p)
+	}
+	if _, ok := v.Offers["codex"]; !ok || v.Failure != "" {
+		t.Fatalf("the owner cannot try again: %+v", v)
+	}
+	f.there(h)
+	run("codex signed")
+	if p := h.viewUpdates().Programs["codex"]; p.Check != "signed" || p.Cause != "" {
+		t.Fatalf("codex after the next try: %+v", p)
+	}
+	// An update of Groundcrew gets the programs again.
+	h.upgrades.Programs["codex"] = programStatus{Version: "1.0.0", Check: checkDownload, Cause: "x"}
+	h.upgrades.Offers["groundcrew"] = offer{Version: "1.1.0"}
+	must(t, h.requestUpdate("groundcrew", ""))
+	job, _ := nextJob(t, h)
+	must(t, h.Note(HelperNote{HelperJob: job, State: stepDone}))
+	if p := h.viewUpdates().Programs["codex"]; p.Check != "" || p.Cause != "" {
+		t.Fatalf("codex after the update of Groundcrew: %+v", p)
+	}
+}
 func TestProgramTrial(t *testing.T) {
 	for _, what := range []string{"cancel", "success", "failure", "restored", "old", "quota"} {
 		t.Run(what, func(t *testing.T) {

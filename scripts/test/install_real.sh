@@ -48,7 +48,13 @@ wait_ready() {
     sleep 5
   done
   jq -r '.steps[] | "\(.state)\t\(.id)\t\(.detail // "")"' "$tmp/info.json"
-  jq -e '(.missing // []) == []' "$tmp/info.json" >/dev/null || bad "a program did not come: $(jq -c .missing "$tmp/info.json")"
+}
+
+# programs_there [CONTAINER] is a fault for each agent program that does not start. The
+# status of the broker does not name a program that did not come.
+programs_there() {
+  sh "$repo/scripts/test/programs_there.sh" "$@" > "$tmp/programs" || bad "an agent program is not good: $(sed -n 's/^FAULT: //p' "$tmp/programs" | paste -sd ';' -)"
+  cat "$tmp/programs"
 }
 
 sign_in_portal() {
@@ -264,6 +270,8 @@ END
   # shellcheck disable=SC2086
   set -- $nums_after
   [ "$1" -ge 1 ] && [ "$4" -ge 1 ] && [ "$5" = 0 ] || bad "active run did not survive upgrade: $nums_after"
+  # Also a program that the previous release did not get.
+  programs_there
 
   step "check rollback compatibility to $prev_version"
   if [ -n "$manual_below" ] && ver_lt "$prev_version" "$manual_below"; then
@@ -334,6 +342,7 @@ PATH="$HOME/.local/bin:$HOME/bin:$PATH"
 
 step "the sandbox downloads, and Groundcrew checks it"
 wait_ready
+if [ "$way" = container ]; then programs_there groundcrew; else programs_there; fi
 [ "$(jq -r .next "$tmp/info.json")" = sign_in ] || bad "the next step is not the sign-in"
 
 step "the one-time link opens the portal"
