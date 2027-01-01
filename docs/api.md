@@ -499,6 +499,12 @@ Multica kills `claude-shim` 5 seconds after it cancels a task. When the broker i
 away at that time, `claude-shim` leaves a small process that sends the `DELETE`
 as soon as the broker is back (10 minutes at most).
 
+Multica ends Grok in a different way: it closes the input after the answer and kills
+`grok-shim` at once. So each Grok run has a guard, a small process next to the shim. When
+the shim is killed, the guard connects to the stream as the client of the run and sends
+`stdin_close`. Grok then ends by itself. When it did not end after 5 seconds, the guard
+sends the `DELETE`.
+
 ### Wait and run again
 
 Code: `sandbox/internal/broker/limits.go` (`LimitService`).

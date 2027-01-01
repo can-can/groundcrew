@@ -355,6 +355,12 @@ func RunProgram(prog string, stdin io.Reader, stdout, stderr io.Writer, env map[
 		SkillsDir:     wire.SkillsFolder(prog, cwd, env["CODEX_HOME"]),
 	}
 	body, _ := json.Marshal(req)
+	var g *guard
+	if prog == wire.ProgramGrok {
+		g = startGuard(k.ID(), env)
+		defer g.end()
+		stdout = g.output(stdout)
+	}
 	taskTool, has, err := giveToken(env, k, stderr, sigs)
 	if has {
 		defer forgetToken(env)
@@ -363,7 +369,7 @@ func RunProgram(prog string, stdin io.Reader, stdout, stderr io.Writer, env map[
 		return fail(stderr, err)
 	}
 	if !taskTool {
-		return brokerRun(stdin, stdout, stderr, env, "/v1/runs", body, nil, sigs)
+		return brokerRun(stdin, stdout, stderr, env, "/v1/runs", body, nil, g.started, sigs)
 	}
 	t := &taskToolRun{cwd: cwd, program: prog, before: body, stdin: stdin, stderr: stderr, known: make(chan struct{})}
 	if codex {
@@ -374,19 +380,19 @@ func RunProgram(prog string, stdin io.Reader, stdout, stderr io.Writer, env map[
 		req.Argv[i] = brief.Message(a)
 	}
 	body, _ = json.Marshal(req)
-	return brokerRun(t, stdout, stderr, env, "/v1/runs", body, t.answer, sigs)
+	return brokerRun(t, stdout, stderr, env, "/v1/runs", body, t.answer, g.started, sigs)
 }
 
 // brokerRun POSTs body to the broker endpoint ("/v1/runs" or "/v1/probes"),
 // streams the run it starts, and returns the process exit code. A limit
 // frame of the broker is ignored: the daemon gets only the exit code. answer
-// is runclient.Client.Answer.
-func brokerRun(stdin io.Reader, stdout, stderr io.Writer, env map[string]string, endpoint string, body []byte, answer func([]byte) ([]byte, error), sigs <-chan os.Signal) int {
+// is runclient.Client.Answer, and onStart is its OnStart.
+func brokerRun(stdin io.Reader, stdout, stderr io.Writer, env map[string]string, endpoint string, body []byte, answer func([]byte) ([]byte, error), onStart func(string), sigs <-chan os.Signal) int {
 	tok, err := os.ReadFile(env["GC_TOKEN_FILE"])
 	if err != nil {
 		return fail(stderr, fmt.Errorf("read token: %w", err))
 	}
-	c := runclient.Client{URL: env["BROKER_URL"], Token: strings.TrimSpace(string(tok)), Away: leaveStop, Answer: answer}
+	c := runclient.Client{URL: env["BROKER_URL"], Token: strings.TrimSpace(string(tok)), Away: leaveStop, Answer: answer, OnStart: onStart}
 	res, err := c.Run(stdin, stdout, stderr, endpoint, body, sigs)
 	if err != nil {
 		return fail(stderr, err)

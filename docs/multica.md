@@ -495,3 +495,8 @@ adapter ([write an adapter](api.md#write-an-adapter)).
   the adapter gives no answer in 60 seconds, the run is as with the box off.
 - It ignores the `limit` frame: the daemon gets only the exit code. The
   adapter wakes the issue when the block ends.
+- For Grok, it starts a guard (`cmd/claude-shim/guard.go`), because Multica kills this shim
+  with `SIGKILL` when it has the answer. The guard then ends the run
+  ([when a program stops](api.md#a-stream-that-can-break-gc-runv2)) and removes the token of the run from the
+  adapter. The next Grok run of the same task waits for the guard (10 seconds at most), so
+  that two programs do not write one session.

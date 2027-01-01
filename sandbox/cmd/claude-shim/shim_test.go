@@ -38,7 +38,9 @@ func TestMain(m *testing.M) {
 		madeDirs = append(madeDirs, p)
 		return nil
 	}
-	leaveStop = func(string) {} // its program is the test itself here
+	// Their program is the test itself here.
+	leaveStop = func(string) {}
+	startGuard = func(string, map[string]string) *guard { return nil }
 	os.Exit(m.Run())
 }
 
