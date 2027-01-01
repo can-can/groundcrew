@@ -17,7 +17,7 @@ func runProbe(prog string, stdin io.Reader, stdout, stderr io.Writer, env map[st
 	if prog == wire.ProgramGrok {
 		stdin = grokProbeStdin(stdin)
 	}
-	return brokerRun(stdin, stdout, stderr, env, "/v1/probes", body, nil, sigs)
+	return brokerRun(stdin, stdout, stderr, env, "/v1/probes", body, nil, nil, sigs)
 }
 
 // grokProbeCwd is the cwd the probe sandbox has (no mounts).

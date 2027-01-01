@@ -95,6 +95,10 @@ that a test can catch belongs in a test, not here.
   old installation, not from one that has the folder.
 - Two Multica daemons with one ID do not work: the second one tells the server
   that the live tasks failed.
+- Multica ends Grok with `SIGKILL` to the process group of the shim, directly after the
+  answer. A `defer` or a signal handler of the shim does not run then: work for the end
+  of a Grok run belongs in its guard (`cmd/claude-shim/guard.go`). Multica 0.19 and later
+  also kills each process that has the `MULTICA_RUN_SCOPE` of the run.
 - In one-container mode (`install/start.sh`), `GC_BIND_ADDR` is always `0.0.0.0`
   inside the container even when `docker run` only publishes `127.0.0.1`. Do not
   infer home-network exposure from `GC_BIND_ADDR` alone; check `GC_ONE_CONTAINER`

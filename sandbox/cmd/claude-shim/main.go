@@ -29,6 +29,12 @@ func main() {
 			env[k] = v
 		}
 	}
+	if len(os.Args) == 2 && os.Args[1] == guardArg {
+		if err := runGuard(os.Stdin, env, grokEndTime); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	cwd, _ := os.Getwd()
 	sigs := make(chan os.Signal, 4)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
