@@ -22,14 +22,14 @@ function signIn(w, p, json, fail) {
   return { status: 202 };
 }
 
-async function checks({ world, check, expect, reload, focusId, flat, posts, onb, firstRun, mac, multica, OUT }) {
+async function checks({ world, check, expect, reload, focusId, focusSet, flat, posts, onb, firstRun, mac, multica, OUT }) {
   const w = () => world();
   const title = p => p.locator("#onboarding h1");
   const heading = async p => (await title(p).innerText()).replace(/\s+/g, " ").trim();
   const sheet = p => flat(p.locator(".sheet .stage"));
   const place = p => p.evaluate(() => location.hash);
   const comes = (p, text) => p.waitForFunction(t => (document.querySelector("#onboarding h1") || {}).textContent === t, text);
-  const settle = async p => { await p.waitForFunction(() => portal.settled()); await p.waitForTimeout(100); };
+  const settle = async p => { await p.waitForFunction(() => portal.settled()); await focusSet(p); await p.waitForTimeout(100); };
   // now changes what the broker knows, and the page reads it.
   const now = async (p, change) => { change(w()); await reload(p); await settle(p); };
 
