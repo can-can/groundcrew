@@ -12,7 +12,7 @@ const agentsData = w => {
   const group = (platform, title, scope, name, list) => ({ platform, title, scope, name, whole: true, agents: list.map(([agent, n, skills]) => ({ agent, name: n, ref: agent, old: platform === "local" ? undefined : n.toLowerCase(), skills })) });
   const few = ["usage", "web-fetch", "connector"];
   const spaces = [group("multica", "Multica", "ws-app", "App", [["app-ivy", "Ivy", few], ["app-leo", "Leo", [...few, "macos-run"]], ["app-otto", "Otto", few]]), group("multica", "Multica", "ws-website", "Website", [["web-leo", "Leo", few], ["web-zoe", "Zoe", [...few, "artifacts"]]])];
-  return { groups: [...(w.platformAway ? [] : spaces), group("local", "This computer", "local", "This computer", [["claude", "Claude Code", few], ["codex", "Codex", few]])], away: w.platformAway ? ["Multica"] : [] };
+  return { groups: [...(w.platformAway ? [] : spaces), group("local", "This computer", "local", "This computer", [["claude", "Claude Code", few], ["codex", "Codex", few]]), ...(w.own?.agents.length ? [require("./own.js").group(w)] : [])], away: w.platformAway ? ["Multica"] : [] };
 };
 
 const callback = "http://localhost:3210/oauth/callback";

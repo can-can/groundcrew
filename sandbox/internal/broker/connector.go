@@ -47,7 +47,10 @@ func (s *ConnectorService) On() bool {
 }
 
 // OnFor tells if this agent can use the connector.
-func (s *ConnectorService) OnFor(k key.Key) bool { return s.On() && listed(s.Agents, k) }
+func (s *ConnectorService) OnFor(k key.Key) bool {
+	// An own agent needs its name in the list of each service, so the broker must have the lists.
+	return s.On() && (listed(s.Agents, k) || k.Platform == key.PlatformOwn && s.Admin.On())
+}
 
 func (s *ConnectorService) routes(mux *http.ServeMux) {
 	mux.Handle(connectorPrefix+"/", s)
@@ -128,7 +131,7 @@ func (s *ConnectorService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		service := serviceOfAction(one)
 		access, listed := s.Admin.accessOf(r.Context(), service)
 		run := r.Method == http.MethodPost
-		if !access.Has(g.Key) && (listed || run) {
+		if !access.serves(g.Key) && (listed || run) {
 			why := notForAgent(service)
 			if run {
 				s.Admin.Record(ConnectorCall{At: time.Now().UTC(), KeyID: g.Key.ID(), Agent: g.Key.Agent, Action: one, Op: s.Admin.opOf(r.Context(), one), Status: 403, Refused: true, ErrorMsg: "the agent is not in the list of this service"})

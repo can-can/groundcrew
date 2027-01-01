@@ -434,6 +434,9 @@ func NewAdminAPI(a *Admin, open bool) *AdminAPI {
 	a.taskViewRoutes(mux, s.auth)
 	a.platformPageRoutes(mux, s.auth)
 	a.agentRoutes(mux, s.auth)
+	if a.Own != nil {
+		a.Own.routes(mux, s.auth)
+	}
 	if a.Settings != nil {
 		a.Settings.routes(mux, s.auth)
 	}
@@ -598,6 +601,9 @@ func NewAdminAPI(a *Admin, open bool) *AdminAPI {
 	var tcp http.Handler = page
 	if a.Artifacts.On() {
 		tcp = s.artifactGate(page)
+	}
+	if a.Own != nil {
+		tcp = a.Own.gate(tcp)
 	}
 	local := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		page.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), localAdminCtxKey{}, true)))

@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { textOf } from "../../api/client.ts";
 import { type IssueRef, runEnded, useBroker, useIssue, useTranscript } from "../../api/queries.ts";
 import type { BrokerState, PlatformTask as Data, Label, Run, TaskRun, TranscriptStep } from "../../api/types.ts";
+import { isOwn } from "../../lib/access.ts";
 import { ago, clock, clockSeconds, count, day, moment, programLabel, seconds, took } from "../../lib/format.ts";
 import { runStates as brokerRuns, inPlatform } from "../../rows/labels.tsx";
 import { StopQuestion, StopRun } from "../../rows/sandboxes.tsx";
@@ -69,10 +70,13 @@ export function PlatformTask({ of }: { of: IssueRef }) {
   const works = boxes.flatMap((x) => x.runs);
   const one = works.length === 1 ? works[0] : undefined;
   const wait = s.limits?.waits.find((w) => w.key.platform === of.platform && w.key.parent_id === of.id);
-  const agents = new Set([...runs.map((r) => r.agent), ...boxes.map((x) => x.label.agent)].filter(Boolean));
+  const own = isOwn(of);
+  const agents = new Set(
+    [...runs.map((r) => r.agent), ...boxes.map((x) => x.label.agent), own && l.agent].filter(Boolean),
+  );
   const about = [
     [[...agents].join(", "), one && programLabel(one.program)].filter(Boolean).join(", "),
-    l.issue,
+    l.title && l.issue,
     runs.length && `${count(runs.length, "run", "runs")}, ${seconds(Math.round(worked / 1000))} in total`,
     l.status && `Issue: ${l.status}`,
   ];
@@ -97,7 +101,13 @@ export function PlatformTask({ of }: { of: IssueRef }) {
         question={one && <StopQuestion run={one} />}
       />
       <div className="cols">
-        <Transcript of={of} data={data} error={error} program={one?.program} />
+        {own ? (
+          <Section title="Conversation">
+            <Empty>{error ? textOf(error) : "The conversation stays in the program on your computer."}</Empty>
+          </Section>
+        ) : (
+          <Transcript of={of} data={data} error={error} program={one?.program} />
+        )}
         <Boxes of={task} jobs={data ? data.jobs : error ? null : undefined} noStop={!!one} />
       </div>
     </>

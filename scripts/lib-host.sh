@@ -389,6 +389,24 @@ copy_command() (
   for file in $files; do mv "$tmp/${file##*/}" "$file" || exit 1; done
 )
 
+# get_skill_scripts gets the scripts of the skill from the one container. They are not in
+# the files of copy_command: a command of an older version refuses a file that it does not
+# know, and then it stays old.
+get_skill_scripts() {
+  [ -n "$container" ] || return 0
+  (
+    tmp="$(mktemp -d .command.XXXXXX)" || exit 1
+    trap 'rm -rf "$tmp"' EXIT
+    docker exec "$container" gc-setup skill-files > "$tmp/files" </dev/null || exit 1
+    [ ! -L skills ] && [ ! -L skills/groundcrew ] && mkdir -p skills/groundcrew || exit 1
+    # shellcheck disable=SC2086,SC2154 # scripts/lib.sh has the names. They have no space.
+    for name in $skill_scripts; do
+      tar -xOf "$tmp/files" "skills/groundcrew/$name" > "$tmp/$name" && [ -s "$tmp/$name" ] || exit 1
+    done
+    for name in $skill_scripts; do mv "$tmp/$name" "skills/groundcrew/$name" || exit 1; done
+  ) || die "The container did not give the scripts of the skill. The line above tells the cause. Nothing was changed."
+}
+
 sync_command() {
   [ -n "$container" ] && [ -z "${GC_SYNCED:-}" ] || return 0
   remote="$(docker exec "$container" cat /data/groundcrew/images.env 2>/dev/null | sed -n 's/^GC_VERSION=//p')"

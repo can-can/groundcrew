@@ -12,6 +12,8 @@ export interface Shared {
   id: string;
   name: string;
   access: Access;
+  /** "All agents" has the own agents too. Without it, the person selects each own agent. */
+  ownToo?: boolean;
   /** The address of the broker that changes the list. */
   path: string;
   /** Puts the new list in all data of the page before the broker has it. */
@@ -51,6 +53,7 @@ export function ofAccount({ id, owner, access }: CodeAccount): Shared {
     id: `code:${id}`,
     name: owner || "this account",
     access,
+    ownToo: true,
     path: `api/code-accounts/${enc(id)}/access`,
     show: (a) => {
       void client.cancelQueries({ queryKey: key });

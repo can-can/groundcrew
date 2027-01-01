@@ -115,6 +115,9 @@ type TestSpec struct {
 	// FullBecause is the reason of the agent for the full plan while a test of
 	// it is known to fail (checkFull).
 	FullBecause string `json:"full_because,omitempty"`
+	// FailedOf is a job of the same task: run only what failed or did not run in it.
+	// Submit changes it into Select.
+	FailedOf string `json:"failed_of,omitempty"`
 }
 
 // title is the text of the job for a person.
@@ -454,6 +457,9 @@ func checkTest(sp *JobSpec) error {
 
 // Submit queues a job for the run of tok.
 func (s *JobService) Submit(tok string, sp JobSpec, patch []byte) (Job, error) {
+	if err := s.selectFailed(tok, &sp); err != nil {
+		return Job{}, err
+	}
 	if err := checkSpec(&sp); err != nil {
 		return Job{}, jobErr(400, "%v", err)
 	}
@@ -492,7 +498,7 @@ func (s *JobService) Submit(tok string, sp JobSpec, patch []byte) (Job, error) {
 		perKey = DefaultJobPerKey
 	}
 	owner := g.Key.ID()
-	if err := s.checkFull(owner, sp); err != nil {
+	if err := s.checkFull(g.Key, sp); err != nil {
 		return Job{}, err
 	}
 	// A job of this run key with the same repository and command that still
@@ -515,7 +521,11 @@ func (s *JobService) Submit(tok string, sp JobSpec, patch []byte) (Job, error) {
 			return Job{}, jobErr(429, "the job queue is full (%d jobs); try again later", n)
 		}
 		if n := s.activeCount(owner); n >= perKey {
-			return Job{}, jobErr(429, "this issue has %d jobs queued or running (limit %d); end your turn and wait for the broker wakeup", n, perKey)
+			next := "end your turn and wait for the broker wakeup"
+			if !s.wakesUp(g.Key) {
+				next = "wait for the end of one of them, or cancel one"
+			}
+			return Job{}, jobErr(429, "this issue has %d jobs queued or running (limit %d); %s", n, perKey, next)
 		}
 	}
 	jr, err := s.newRun(g, sp, patch)

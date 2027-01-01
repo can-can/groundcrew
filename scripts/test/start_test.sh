@@ -502,6 +502,18 @@ has "== 2/4 Images =="
 stop_one
 unset GC_PROC GC_DATA GC_RUN
 
+new_case "the files of the command and of the skill"
+for name in lib.sh lib-host.sh; do echo "$name" > "$tmp/tree/scripts/$name"; done
+for name in api.sh send.sh; do echo "$name" > "$tmp/tree/skills/groundcrew/$name"; done
+start command-files
+eq "$code" 0 "exit code"
+# A command that is installed on a computer takes these files and no others. With one more
+# file, it refuses the new version and stays old.
+eq "$(tar -t -f "$tmp/out" | sort | tr '\n' ' ')" "images.env scripts/groundcrew scripts/lib-host.sh scripts/lib.sh skills/groundcrew/SKILL.md " "the files of the command"
+start skill-files
+eq "$code" 0 "exit code"
+eq "$(tar -t -f "$tmp/out" | sort | tr '\n' ' ')" "skills/groundcrew/api.sh skills/groundcrew/send.sh " "the files of the skill"
+
 new_case "a wrong use"
 start nothing
 eq "$code" 2 "exit code"

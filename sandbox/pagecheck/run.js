@@ -45,6 +45,7 @@ if (local && !process.env.PART) {
 const multica = process.env.PORTAL_URL ? null : require(CHECK + "/multica.js");
 const mac = process.env.PORTAL_URL ? null : require(CHECK + "/mac.js");
 const tools = process.env.PORTAL_URL ? null : require(CHECK + "/tools.js");
+const own = process.env.PORTAL_URL ? null : require(CHECK + "/own.js");
 const code = process.env.PORTAL_URL ? null : require(CHECK + "/code.js");
 const taskPages = process.env.PORTAL_URL ? null : require(CHECK + "/tasks.js");
 const cards = process.env.PORTAL_URL ? null : require(CHECK + "/cards.js");
@@ -449,6 +450,7 @@ function api(u, body, origin, method) {
   if (p === "/api/platforms" && method === "GET") return w.platforms ? cards.api(w, p, method, json, fail) : w.multicaDown ? fail(w.multicaDown, "the settings are not readable") : { body: [multica.platform(w)] };
   if (p === "/api/platforms/multica/act" && method === "POST") return multica.act(w, json, fail);
   if (/^\/api\/platforms\/[^/]+\/(act|adapter)$/.test(p)) return cards.api(w, p, method, json, fail);
+  if (p.startsWith("/api/platforms/own/")) return own.task();
   if (p.startsWith("/api/platforms/")) return taskPages.api(w, p, u, fail);
   if (p === "/api/artifacts") return w.artifactsDown ? fail(502, "The artifact service does not answer.") : { body: { on: w.artifactsOn !== false, artifacts: w.artifacts || [] } };
   if (p.startsWith("/api/tasks")) return tasksAPI(p, u, method, json, fail);
@@ -482,6 +484,7 @@ function api(u, body, origin, method) {
     w.hosts = json().hosts.slice().sort();
     return {};
   }
+  if (p.startsWith("/api/own-agents")) return own.api(w, p, json, fail);
   if (p.startsWith("/api/code-accounts")) return code.api(w, p, method, json, fail);
   if (p === "/api/agents" || /^\/api\/connectors(\/|$)/.test(p)) return tools.api(w, p, u, method, json, fail, origin);
   if (w.signIns && p.startsWith("/api/logins/")) return onboardingScreens.signIn(w, p, json, fail);
@@ -2338,6 +2341,7 @@ async function sample() {
   await mac.checks({ world: () => w, b, check, expect, reload, holdRead, full, focusId, setupTab, onb, cutBoxes, need, flat, job, PORT, OUT });
   await taskPages.checks({ world: () => w, check, expect, reload, full, focusId, flat, currentPlace, job, issue, task, running, OUT });
   await tools.checks({ world: () => w, check, expect, reload, full, focusId, flat, sizes, sec, goTo, posts, BASE, OUT });
+  await own.checks({ world: () => w, check, expect, reload, full, flat, sizes, sec, goTo, OUT });
   await code.checks({ world: () => w, check, expect, reload, full, focusId, flat, sizes, posts, OUT });
   await cards.checks({ world: () => w, check, expect, reload, full, focusId, flat, setupTab, onb, cutBoxes, OUT });
   await onboardingScreens.checks({ world: () => w, check, expect, reload, focusId, flat, posts, onb, firstRun, mac, multica, OUT });

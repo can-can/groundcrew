@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -47,6 +48,10 @@ type ArtifactService struct {
 	InfoFile string      // daemon.json of the daemon: it has the port and the token
 	WorkRoot string      // "": /work
 	PageURL  string      // where the browser of the owner finds the artifacts, for example http://localhost:3200
+
+	// Own is set for the connection of the own agents. They have no sandbox, so no
+	// comment of a page can wake them: the page must not say that it does.
+	Own *OwnAgents
 
 	// Active tells if the broker has a run of the key.
 	Active func(k key.Key) bool
@@ -94,11 +99,17 @@ var artifactTools = map[string]map[string]string{
 
 // On tells if at least one agent can use artifacts.
 func (s *ArtifactService) On() bool {
-	return s != nil && len(s.Agents) > 0 && s.URL != "" && s.InfoFile != "" && s.PageURL != ""
+	return s != nil && (len(s.Agents) > 0 || s.Own != nil) && s.URL != "" && s.InfoFile != "" && s.PageURL != ""
 }
 
 // OnFor tells if this agent can use artifacts.
-func (s *ArtifactService) OnFor(k key.Key) bool { return s.On() && listed(s.Agents, k) }
+func (s *ArtifactService) OnFor(k key.Key) bool {
+	if s != nil && s.Own != nil {
+		a, ok := s.Own.Get(k.Agent)
+		return s.On() && k.Platform == key.PlatformOwn && ok && a.Artifacts
+	}
+	return s.On() && listed(s.Agents, k)
+}
 
 func (s *ArtifactService) routes(mux *http.ServeMux) {
 	mux.Handle("POST "+artifactsPrefix+"{tool}", s)
@@ -229,6 +240,9 @@ func (s *ArtifactService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		args["open"] = "never" // there is no browser near the daemon
 	}
 	if why := refused[action]; why != "" {
+		if s.Own != nil && action == "wait" {
+			why = ownNoWait
+		}
 		jobReply(w, nil, jobErr(403, "%s", why))
 		return
 	}
@@ -238,15 +252,18 @@ func (s *ArtifactService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), artifactTimeout)
 	defer cancel()
-	// A call comes only from a run.
-	if err := s.status(ctx, g.Key, "running"); err != nil {
-		jobReply(w, nil, s.callErr(err))
-		return
+	if s.Own == nil {
+		// A call comes only from a run.
+		if err := s.status(ctx, g.Key, "running"); err != nil {
+			jobReply(w, nil, s.callErr(err))
+			return
+		}
+		// The daemon adds the messages that wait to the answer of a tool and counts
+		// them as handled. An agent that cuts the answer would lose the words of the
+		// owner. So they wait in the daemon until the run ends (deliverWaiting). An own
+		// agent has no such end: it gets them in the answer.
+		defer s.keepWaiting(ctx, g.Key)()
 	}
-	// The daemon adds the messages that wait to the answer of a tool and counts
-	// them as handled. An agent that cuts the answer would lose the words of the
-	// owner. So they wait in the daemon until the run ends (deliverWaiting).
-	defer s.keepWaiting(ctx, g.Key)()
 	var out json.RawMessage
 	err = s.call(ctx, "tools.call", map[string]any{"name": tool, "arguments": args, "caller": s.ref(g.Key)}, &out)
 	if err != nil {
@@ -373,7 +390,7 @@ func (m artifactMessage) fromOwner() bool {
 // wake gets a message of a page. "held" and "failed" keep it with the daemon.
 func (s *ArtifactService) wake(m artifactMessage) string {
 	k, ok := keyOfSession(m.Session)
-	if !ok || !s.OnFor(k) || !m.fromOwner() {
+	if !ok || s.Own != nil || !s.OnFor(k) || !m.fromOwner() {
 		return "held"
 	}
 	// RunEnded starts one more run with it.
@@ -630,11 +647,15 @@ func (s *ArtifactService) connect(ctx context.Context) error {
 	var hello struct {
 		Daemon string `json:"daemon"`
 	}
-	err = c.call(dctx, "hello", map[string]any{
+	me := map[string]any{
 		"harness": artifactsHarness, "token": d.Token, "protocols": map[string]int{"min": 1, "max": 1},
 		// resume: the broker can continue a task that has no run.
 		"caps": map[string]any{"agentName": "Groundcrew", "tools": "native", "wake": map[string]bool{"resume": true}},
-	}, &hello)
+	}
+	if s.Own != nil {
+		maps.Copy(me, ownHarness)
+	}
+	err = c.call(dctx, "hello", me, &hello)
 	if err != nil {
 		return fmt.Errorf("hello: %w", err)
 	}

@@ -336,7 +336,7 @@ func (c *ConnectorAdmin) visible(ctx context.Context, k key.Key, accounts bool, 
 		show, seen := known[service]
 		if !seen {
 			a, listed := c.accessOf(ctx, service)
-			show = a.Has(k) || !accounts && !listed
+			show = a.serves(k) || !accounts && !listed
 			known[service] = show
 		}
 		if show {

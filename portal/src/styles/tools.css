@@ -406,3 +406,86 @@ svg.ring {
     flex-wrap: wrap;
   }
 }
+
+/* ---- The own agents, and the page that permits a new one ---- */
+.row.own {
+  .act {
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    align-items: center;
+  }
+  a.name {
+    display: inline-block;
+  }
+  @media (max-width: 620px) {
+    grid-template-columns: minmax(0, 1fr);
+
+    .act {
+      justify-content: flex-start;
+    }
+  }
+}
+.swbox {
+  display: inline-flex;
+  gap: 9px;
+  align-items: center;
+}
+.connect {
+  max-width: 640px;
+
+  section .block h2 {
+    margin: 0 0 4px;
+  }
+}
+.owncode {
+  margin: 8px 0 0;
+  font: 700 34px / 1.2 var(--mono);
+  letter-spacing: 0.1em;
+}
+.grants {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.grant {
+  display: flex;
+  gap: 13px;
+  align-items: center;
+  min-height: 58px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--soft);
+  }
+  &:has(:checked) {
+    background: var(--run-bg);
+  }
+  &:has(:disabled) {
+    cursor: default;
+  }
+  input {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    accent-color: var(--run);
+  }
+  .name,
+  .sub {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+  .note {
+    flex: none;
+    max-width: 40%;
+    text-align: right;
+  }
+  &:has(:checked) .sub {
+    color: inherit;
+  }
+}
+.grants + .block {
+  border-top: 1px solid var(--line);
+}

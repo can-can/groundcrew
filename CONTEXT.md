@@ -11,6 +11,7 @@ your answers. One thing has one name.
 | **onboarding** | The first screens of the portal on a new installation: one step on each screen. The page Setup has the same steps as a list | wizard, tour |
 | **owner** | The person who installed Groundcrew and gives the approvals | user, admin |
 | **agent** | A coding agent with a name and a role | bot, worker |
+| **own agent** | A coding agent that the owner runs on their own computer, for example Claude Code, and that uses the services, the machines and the artifacts of Groundcrew with the HTTP API. It has no sandbox and no run. At the start it can use nothing: the owner selects each thing | local agent, external agent, client |
 | **agent program** | The official program that an agent runs: Claude, Codex, Grok, Antigravity | model, CLI |
 | **sign-in** | The login of an agent program, made with the subscription of the owner | account, API key |
 | **secret store** | The part of the broker that keeps what the owner gave: the sign-ins, the tokens and the keys of the code accounts. An installation has one. The built-in store keeps them in encrypted files | vault, keychain, login store |
@@ -45,5 +46,8 @@ your answers. One thing has one name.
 - A **run** can send **macOS jobs** and **Linux jobs**. When all jobs of a task are done, the agent
   starts again.
 - A comment of the owner on an **artifact** starts the next run of its task.
+- An **own agent** names its **task**, by default with the repository and the branch. Such a task has
+  jobs and artifacts, but no sandbox and no run, so no comment starts it. "All agents" in the list of
+  a service has no own agents.
 - Each **Mac** has one **build VM**. All agents share it. A **Linux machine** has
   none: its jobs run on the machine itself.

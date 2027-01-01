@@ -36,6 +36,8 @@ type Admin struct {
 	Connectors *ConnectorAdmin
 	// Artifacts is the page Artifacts; nil or not On: an empty page.
 	Artifacts *ArtifactService
+	// Own is the API of the own agents, at /v1/ of the portal; nil: no such API.
+	Own *OwnAPI
 	// PageRuns are the runs that the broker starts for the page.
 	PageRuns *PageRuns
 	// Settings is the Settings page; nil: no such page.

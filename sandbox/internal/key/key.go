@@ -15,6 +15,7 @@ const (
 	PlatformLocal   = "local" // the portal and the command groundcrew
 	PlatformMultica = "multica"
 	PlatformCore    = "groundcrew" // the keys that the broker makes for itself
+	PlatformOwn     = "own"        // the own agents: no sandbox and no run
 )
 
 type Kind string

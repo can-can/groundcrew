@@ -362,7 +362,11 @@ case "$command" in
   command-files)
     # The files of the command groundcrew, for the computer that has the container.
     if [ -f "$state/files" ]; then from="$folder"; else from="$tree"; fi
-    tar -c -f - -C "$from" images.env scripts/groundcrew scripts/lib.sh scripts/lib-host.sh skills/groundcrew ;;
+    # Do not add a file here: a command of an older version refuses it, and stays old.
+    tar -c -f - -C "$from" images.env scripts/groundcrew scripts/lib.sh scripts/lib-host.sh skills/groundcrew/SKILL.md ;;
+  skill-files)
+    if [ -f "$state/files" ]; then from="$folder"; else from="$tree"; fi
+    tar -c -f - -C "$from" skills/groundcrew/api.sh skills/groundcrew/send.sh ;;
   check) check ;;
   files)
     write_files

@@ -15,6 +15,7 @@ import type {
   Keys,
   Machines,
   Onboarding,
+  OwnAgents,
   PageTask,
   PageTaskOutput,
   Platform,
@@ -266,6 +267,20 @@ export const useConnectorCalls = (poll = false) =>
 /** The agents that Groundcrew knows, by workspace. */
 export const useAgents = () =>
   useRead({ queryKey: ["agents"], queryFn: () => call<Agents>("api/agents"), refetchInterval: 30000 });
+/** The own agents. The data is null when this broker has no API for them. */
+export const useOwnAgents = (poll = false) =>
+  useRead({
+    queryKey: ["own-agents"],
+    queryFn: async (): Promise<OwnAgents | null> => {
+      try {
+        return await call<OwnAgents>("api/own-agents");
+      } catch (e) {
+        if (isGone(e)) return null;
+        throw e;
+      }
+    },
+    refetchInterval: poll ? 2000 : pollTime,
+  });
 export const useConnector = (service: string) =>
   useRead({
     queryKey: ["connector", service],

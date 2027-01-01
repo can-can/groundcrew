@@ -7,6 +7,7 @@ import { Fault, Section } from "../../ui/basics.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { PageHead } from "../../ui/Page.tsx";
 import { showThenFocus } from "../../ui/show.ts";
+import { OwnAgentJobs } from "../tools/OwnAgents.tsx";
 import { AddMachine } from "./AddMachine.tsx";
 import { Hangar } from "./Hangar.tsx";
 import { MachineNow } from "./MachineNow.tsx";
@@ -67,6 +68,7 @@ function Jobs() {
   const s = useBroker();
   return (
     <>
+      <OwnAgentJobs />
       {s.queue.length > 0 && (
         <Section title="Next jobs" sub="They wait for a free place">
           {s.queue.map((j) => (

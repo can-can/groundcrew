@@ -10,6 +10,7 @@ import { coreOpen } from "../lib/steps.ts";
 import { Onboarding } from "../onboarding/Onboarding.tsx";
 import { AccessPage } from "../pages/access/AccessPage.tsx";
 import { ArtifactsPage } from "../pages/artifacts/ArtifactsPage.tsx";
+import { ConnectPage } from "../pages/connect/ConnectPage.tsx";
 import { MachinesPage } from "../pages/machines/MachinesPage.tsx";
 import { NewTask } from "../pages/new/NewTask.tsx";
 import { NowPage } from "../pages/now/NowPage.tsx";
@@ -91,6 +92,7 @@ function Pages({ d, stepsError, lost }: PagesProps) {
     services: () => <ToolsPage part="services" parts={parts} />,
     agents: () => <ToolsPage part="agents" parts={parts} />,
     calls: () => <ToolsPage part="calls" parts={parts} />,
+    connect: () => <ConnectPage />,
     machines: () => <MachinesPage />,
     access: () => <AccessPage parts={parts} />,
     settings: () => (

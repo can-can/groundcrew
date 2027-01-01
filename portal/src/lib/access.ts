@@ -11,7 +11,11 @@ const place = (g: Group) => ({ platform: g.platform, scope: g.scope });
 export const wholeGroup = (a: Access, g: Group) => a.scopes.some((s) => isOf(s, g));
 export const singleAgent = (a: Access, g: Group, agent: string) =>
   a.agents.some((x) => isOf(x, g) && x.agent === agent);
-export const canUse = (a: Access, g: Group, agent: string) => a.all || wholeGroup(a, g) || singleAgent(a, g, agent);
+/** The coding agents that the owner runs on their own computer. */
+export const isOwn = (g: { platform: string }) => g.platform === "own";
+/** canUse tells if an agent can use a service. "All agents" has no own agents: the owner selects each one. */
+export const canUse = (a: Access, g: Group, agent: string) =>
+  (a.all && !isOwn(g)) || wholeGroup(a, g) || singleAgent(a, g, agent);
 export const forNobody = (a: Access) => !a.all && !a.scopes.length && !a.agents.length;
 
 /**
@@ -35,26 +39,32 @@ export const withAgent = (a: Access, g: Group, agent: string, on: boolean): Acce
 
 /**
  * notAll is the list after "All agents". With no list of before, all agents that are there
- * keep the service: the person takes it away from those that must not have it.
+ * keep the service: the person takes it away from those that must not have it. ownToo: "All
+ * agents" had the own agents too (a code account).
  */
-export function notAll(a: Access, groups: AgentGroup[]): Access {
+export function notAll(a: Access, groups: AgentGroup[], ownToo = false): Access {
   const list = { ...a, all: false };
-  if (!forNobody(list)) return list;
-  return groups.reduce(
-    (l, g) => (g.whole ? withGroup(l, g, true) : g.agents.reduce((m, x) => withAgent(m, g, x.agent, true), l)),
-    list,
-  );
+  if (!forNobody({ ...list, agents: list.agents.filter((x) => !isOwn(x)) })) return list;
+  return groups
+    .filter((g) => ownToo || !isOwn(g))
+    .reduce(
+      (l, g) => (g.whole ? withGroup(l, g, true) : g.agents.reduce((m, x) => withAgent(m, g, x.agent, true), l)),
+      list,
+    );
 }
 
 export const isHere = (g: Group) => g.platform === "local";
 
 /** whoTexts tells in short words who can use a service. */
 export function whoTexts(a: Access, { groups }: Pick<Agents, "groups">): string[] {
-  if (a.all) return ["All agents"];
+  const own = groups.filter(isOwn).flatMap((g) => g.agents.filter((x) => singleAgent(a, g, x.agent)));
+  const ownTexts = own.length > 2 ? [`${own.length} own agents`] : own.map((x) => `${x.name}, own agent`);
+  if (a.all) return ["All agents", ...ownTexts];
   if (forNobody(a)) return ["Nobody yet"];
   const out: string[] = [];
   const at = (g: AgentGroup) => (isHere(g) ? "on this computer" : `in ${g.name}`);
   for (const g of groups) {
+    if (isOwn(g)) continue;
     if (wholeGroup(a, g)) {
       out.push(isHere(g) ? "All of this computer" : `All of ${g.name}`);
       continue;
@@ -63,6 +73,7 @@ export function whoTexts(a: Access, { groups }: Pick<Agents, "groups">): string[
     if (some.length > 2) out.push(`${some.length} ${at(g)}`);
     else out.push(...some.map((x) => `${x.name} ${at(g)}`));
   }
+  out.push(...ownTexts);
   // An agent that the platform does not have now, or a platform that does not answer.
   const others =
     a.scopes.filter((s) => !groups.some((g) => isOf(s, g))).length +

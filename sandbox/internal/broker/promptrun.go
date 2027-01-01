@@ -73,6 +73,9 @@ func (m *Manager) sweepWork(now time.Time) error {
 	folders, _ := filepath.Glob(filepath.Join(m.cfg.WorkRoot, "ws", "p-*", "*"))
 	var errs []error
 	for _, work := range folders {
+		if filepath.Base(filepath.Dir(work)) == "p-"+key.PlatformOwn {
+			continue // no sandbox uses these: OwnAPI.CleanUp removes the old results
+		}
 		if id := filepath.Base(work); keyIDRe.MatchString(id) {
 			errs = append(errs, m.sweepOne(work, m.keyState(id), now))
 		}

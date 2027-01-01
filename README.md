@@ -118,7 +118,8 @@ One task runs in one sandbox. You can start a task in three ways:
    ```
 
 3. **From your own coding agent:** install the skill once with
-   `groundcrew skill install`, then ask your agent to delegate a task to
+   `groundcrew skill install`. Then ask your agent to use the services, Macs and
+   artifacts of Groundcrew directly, or to delegate a task to
    Groundcrew.
 
 **Pushed code only:** sandboxes clone from GitHub rather than mounting files
@@ -175,7 +176,7 @@ vulnerabilities.
 | `install/` | Standalone install script, setup image entrypoint, and agent install guide |
 | `macos/`, `linux/` | Join scripts, host agent setup, and sample iOS test app (`docs/macos.md`, `docs/linux.md`) |
 | `opensandbox/` | OpenSandbox configuration and upstream `execd` patches |
-| `skills/groundcrew/` | Skill for delegating tasks from your own coding agent |
+| `skills/groundcrew/` | Skill for your own coding agent: call Groundcrew directly, or delegate a task |
 | `docs/` | Documentation (`install.md`, `api.md`, `adapters.md`, `threat-model.md`, `cli.md`, `artifacts.md`, `portal/`) |
 | `CONTEXT.md` | Ubiquitous product terminology used across code, UI, and docs |
 | `AGENTS.md` | Rules and test workflow for coding agents working on this repository |

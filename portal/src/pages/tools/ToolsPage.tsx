@@ -18,6 +18,7 @@ import { AddMcp, addedNow } from "./AddMcp.tsx";
 import { AgentPage, AgentsList } from "./AgentsPage.tsx";
 import { levels, wayOf, ways } from "./names.ts";
 import { OtherTools } from "./OtherTools.tsx";
+import { OwnAgents } from "./OwnAgents.tsx";
 import { ServiceLogo } from "./ServiceLogo.tsx";
 import { ServicePage } from "./ServicePage.tsx";
 
@@ -85,6 +86,7 @@ const NoConnector = ({ part }: { part: ToolsPart }) => (
             page of your connector.
           </Empty>
         </Section>
+        <OwnAgents />
         <OtherTools />
       </>
     )}
@@ -142,6 +144,7 @@ function Connected({ services, error, onAdd }: ConnectedProps) {
           )}
         </section>
       )}
+      <OwnAgents />
       <OtherTools />
     </>
   );
