@@ -46,8 +46,9 @@ type localProc struct {
 	out, errer io.Reader
 }
 
-func (c localConn) Start(s string) (VMProc, error) {
-	x := c.cmd(s)
+func (c localConn) Start(s string) (VMProc, error) { return startLocal(c.cmd(s)) }
+
+func startLocal(x *exec.Cmd) (VMProc, error) {
 	in, _ := x.StdinPipe()
 	out, _ := x.StdoutPipe()
 	er, _ := x.StderrPipe()

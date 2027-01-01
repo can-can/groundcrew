@@ -191,7 +191,7 @@ func (c tarConn) Run(context.Context, string, io.Reader) ([]byte, error) { retur
 func (c tarConn) Start(string) (VMProc, error)                           { return c, nil }
 func (c tarConn) Stdin() io.WriteCloser                                  { return nopWriteCloser{io.Discard} }
 func (c tarConn) Stdout() io.Reader                                      { return c.out }
-func (c tarConn) Stderr() io.Reader                                      { return strings.NewReader("") }
+func (c tarConn) Stderr() io.Reader                                      { return strings.NewReader("GC-OUT rc=0\n") }
 func (c tarConn) Wait() (int, error)                                     { return 0, nil }
 func (c tarConn) Close() error                                           { return nil }
 
@@ -222,7 +222,10 @@ func TestArtifactsStayInTheFolderOfTheJob(t *testing.T) {
 			jr.job.ID = id
 			r, w := io.Pipe()
 			end := make(chan error, 1)
-			go func() { end <- pullArtifacts(tarConn{r}, jr) }()
+			go func() {
+				_, err := pullArtifacts(tarConn{r}, jr)
+				end <- err
+			}()
 			tw := tar.NewWriter(w)
 			put := func(name, text string) {
 				if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(text))}); err != nil {

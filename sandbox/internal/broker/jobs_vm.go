@@ -2,6 +2,7 @@ package broker
 
 import (
 	"archive/tar"
+	"bufio"
 	"cmp"
 	"context"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // jobRemoteBase is where the VM clones repos from (tests use a local folder).
@@ -137,7 +139,8 @@ echo "== macos job: $(ps -x 2>/dev/null | wc -l | tr -d ' ') of $(ulimit -u) pro
 // below the watermark. The active job folder $W and output folder $OUT are
 // never deleted, and the folders of the other jobs that run now (vmJobMark)
 // are not deleted. A mark of a job that does not run (the VM stopped during
-// the job) is deleted. Before it deletes a work folder, the guard erases the
+// the job) is deleted. The results of a job with a run folder stay: the broker did
+// not copy them yet (copyResults). Before it deletes a work folder, the guard erases the
 // content of the Simulators (vmSimErase): that data is bigger than the work
 // folders, and a work folder has the build data that makes the next job fast.
 const vmDiskGuard = vmActive + "\n" + vmLimit + "\n" + vmSimErase + `
@@ -151,6 +154,7 @@ if [ -n "$_free" ] && [ "$_free" -lt "$MIN_FREE_KB" ] 2>/dev/null; then
   for _o in "$J/out"/*; do
     [ -e "$_o" ] || continue
     [ "$_o" = "$OUT" ] && continue
+    [ -e "$J/run/${_o##*/}" ] && continue
     printf '%s\n' "$_keep" | grep -Fxq -- "$_o" && continue
     rm -rf "$_o"
   done
@@ -280,27 +284,148 @@ func vmExec(ctx context.Context, m *TartManager, jr *jobRun, logw *os.File) (int
 	return code, err
 }
 
-// pullArtifacts copies gc-jobs/out/<id> from the VM to <dir>/artifacts.
-func pullArtifacts(conn VMConn, jr *jobRun) error {
+// errCopyBroke: the end of the copy did not come. The results are still in the VM,
+// so the broker can copy them again.
+var errCopyBroke = errors.New("the copy of the results broke off")
+
+// pullArtifacts copies gc-jobs/out/<id> from the VM to <dir>/artifacts. It deletes
+// nothing. After tar, the VM writes the line "GC-OUT rc=<exit code of tar>" to stderr:
+// the end of the output alone does not show that all of it came. With no such line
+// the error is errCopyBroke. unread is what tar said about files that it could not read
+// ("": all results came). No folder in the VM means no results.
+func pullArtifacts(conn VMConn, jr *jobRun) (unread string, err error) {
 	out := "gc-jobs/out/" + jr.job.ID
-	p, err := conn.Start("cd " + out + " 2>/dev/null && tar -cf - . ; rm -rf " + out)
+	p, err := conn.Start("if [ -e " + out + " ]; then (cd " + out + " && tar -cf - .); fi; echo \"GC-OUT rc=$?\" >&2")
 	if err != nil {
-		return fmt.Errorf("copy artifacts: %w", err)
+		return "", fmt.Errorf("%w: %w", errCopyBroke, err)
 	}
 	defer p.Close()
-	go io.Copy(io.Discard, p.Stderr())
-	p.Stdin().Close()
+	rc, off, said := -1, false, ""
+	errDone := make(chan struct{})
+	go func() {
+		defer close(errDone)
+		sc := bufio.NewScanner(p.Stderr())
+		for sc.Scan() {
+			line := sc.Text()
+			if v, ok := strings.CutPrefix(line, "GC-OUT rc="); ok {
+				if n, e := strconv.Atoi(v); e == nil {
+					rc = n
+				}
+				continue
+			}
+			off = off || vmOffRe.MatchString(line)
+			if said == "" {
+				said = line
+			}
+		}
+		_, _ = io.Copy(io.Discard, p.Stderr()) // after a line that is too long
+	}()
+	_ = p.Stdin().Close()
 	files, xerr := jr.files()
 	if xerr == nil {
 		xerr = extractTree(p.Stdout(), files, "artifacts", jr.grant.UID, jr.grant.GID, MaxJobArtifacts)
 		files.Close()
 	}
 	_, _ = io.Copy(io.Discard, p.Stdout())
-	_, _ = p.Wait()
-	if xerr != nil {
-		return fmt.Errorf("copy artifacts: %w", xerr)
+	<-errDone
+	code, werr := p.Wait()
+	switch {
+	case off && rc < 0:
+		return "", errJobLost
+	case rc < 0 || rc > 128 || code != 0 || werr != nil: // more than 128: a signal stopped tar
+		why := cmp.Or(said, "no end of the copy")
+		if werr != nil {
+			why = werr.Error()
+		}
+		return "", fmt.Errorf("%w: %s", errCopyBroke, why)
+	case xerr != nil:
+		return "", fmt.Errorf("copy artifacts: %w", xerr)
+	case rc != 0:
+		return cmp.Or(said, "tar: exit "+strconv.Itoa(rc)), nil
 	}
-	return nil
+	return "", nil
+}
+
+// copyResults copies the results of a job that ended to its work folder, and only then
+// deletes them in the VM. When the connection breaks, it copies them again from the
+// start, for jobReattachWait at most.
+//
+// The run folder of the job shows that its results are still needed: it stays until the
+// broker has them or cannot get them. Results with no run folder go away with the next
+// job (vmOldResults).
+func copyResults(ctx context.Context, conn VMConn, jr *jobRun, note func(format string, a ...any)) error {
+	id := jr.job.ID
+	var broke time.Time
+	for {
+		if jr.left(ctx) {
+			return errJobLeft
+		}
+		unread, err := pullArtifacts(conn, jr)
+		switch {
+		case errors.Is(err, errJobLost):
+			return err // the results are on the disk of the VM, for the second run
+		case errors.Is(err, errCopyBroke):
+		case err != nil:
+			cleanRun(conn, id)
+			return err
+		case jr.left(ctx):
+			return errJobLeft // the next broker asks for the results again
+		case unread != "":
+			note("some results did not come, because they could not be read (%s)", unread)
+			cleanRun(conn, id)
+			return nil
+		default:
+			if !broke.IsZero() {
+				note("the broker connected to the Mac again and copied all the results")
+			}
+			removeJob(conn, jr.spec.OS, id)
+			return nil
+		}
+		if broke.IsZero() {
+			broke = time.Now()
+			note("the connection to the Mac broke (%v); the results are still in the VM and the broker copies them again", err)
+		} else if time.Since(broke) > jobReattachWait {
+			return fmt.Errorf("%w in %s", errMacGone, jobReattachWait)
+		}
+		stop := ctx.Done()
+		if ctx.Err() != nil {
+			stop = nil // a job that was cancelled, or at its time limit, gives its results too
+		}
+		select {
+		case <-stop:
+		case <-time.After(jobReattachStep):
+		}
+	}
+}
+
+// vmRemoveOut is a shell function that deletes the results folder $1. A container can
+// write files as root into it, and a job can make folders that are read-only.
+func vmRemoveOut(system string) string {
+	fn, own := "", ""
+	if system == osLinux {
+		fn, own = linuxOwn+"\n", `_own "$1"; `
+	}
+	return fn + `_rm_out() {
+  rm -rf "$1" 2>/dev/null && return 0
+  ` + own + `chmod -R u+rwX "$1" 2>/dev/null
+  rm -rf "$1" 2>/dev/null
+}`
+}
+
+// vmOldResults deletes the results in the VM that nobody needs: those of a job that has
+// no run folder (see copyResults) and does not run. It is a part of the preparation of
+// each job, also when other jobs run in the VM. The folder of a job is there before its
+// results are.
+func vmOldResults(system, id string) string {
+	return `J="$HOME/gc-jobs"; ID=` + shellQuote(id) + `; ` + vmBoot + "\n" + vmActive + "\n" + vmRemoveOut(system) + `
+_keep=$(_vm_active); _n=0
+for _o in "$J/out"/*; do
+  [ -e "$_o" ] || continue
+  [ -e "$J/run/${_o##*/}" ] && continue
+  printf '%s\n' "$_keep" | grep -Fxq -- "$_o" && continue
+  _rm_out "$_o" && _n=$((_n+1))
+done
+[ "$_n" -eq 0 ] || echo "== macos job: removed the old results of $_n job(s)"`
 }
 
 // extractTree writes the folders and regular files of a tar to the folder dst

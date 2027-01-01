@@ -95,7 +95,9 @@ run the new command on the machine. The jobs continue.
    that job. Images and volumes with a name stay.
 4. Files that a container wrote as root into the work folder get the user of the
    job as their owner.
-5. The log and the artifacts go back to the work folder of the agent.
+5. The log and the artifacts go back to the work folder of the agent. When all of
+   them came, the broker deletes them on the machine, also the files that a container
+   wrote as root (`docs/macos.md`, "The results do not stay on the Mac").
 
 With less than 15 GiB of free disk space, and when no other job runs, the next job
 first removes the images that no container uses and the build cache.
