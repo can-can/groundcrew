@@ -379,10 +379,21 @@ func (m *Manager) startRun(ctx context.Context, req wire.RunRequest, need []Moun
 			ghCA = m.GitHub.CAPEM()
 		}
 	}
+	var gitFiles []gitConfigFile
+	if jobs {
+		gitFiles = gitConfigFiles(m.gitRules(ctx, req))
+		envFile = append(envFile, []byte("GIT_CONFIG_SYSTEM="+shellQuote(gitConfigPath)+"\n")...)
+	}
 	m.mu.Lock()
 	m.runs[runID] = rs
 	m.mu.Unlock()
 
+	for _, f := range gitFiles {
+		if err := m.upload(ctx, sb.id, f.path, []byte(f.text)); err != nil {
+			m.EndRun(runID)
+			return Run{}, fmt.Errorf("upload the git config: %w", err)
+		}
+	}
 	if ghCA != nil {
 		if err := m.upload(ctx, sb.id, githubCAPath, ghCA); err != nil {
 			m.EndRun(runID)

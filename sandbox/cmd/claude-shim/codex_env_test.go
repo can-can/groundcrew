@@ -26,10 +26,10 @@ func TestAddBrokerShellEnv(t *testing.T) {
 	if !ok {
 		t.Fatal("not patched")
 	}
-	if !strings.Contains(out, "include_only = ['HOME', 'MULTICA_TOKEN', 'PATH', 'GH_TOKEN', 'GC_JOBS_URL', 'GC_JOBS_TOKEN', 'GC_GH_PROXY', 'GC_GH_CA', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1']\n") {
+	if !strings.Contains(out, "include_only = ['HOME', 'MULTICA_TOKEN', 'PATH', 'GH_TOKEN', 'GC_JOBS_URL', 'GC_JOBS_TOKEN', 'GC_GH_PROXY', 'GC_GH_CA', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1', 'GIT_CONFIG_SYSTEM']\n") {
 		t.Fatalf("out:\n%s", out)
 	}
-	if strings.Replace(out, ", 'GH_TOKEN', 'GC_JOBS_URL', 'GC_JOBS_TOKEN', 'GC_GH_PROXY', 'GC_GH_CA', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1'", "", 1) != daemonBlock {
+	if strings.Replace(out, ", 'GH_TOKEN', 'GC_JOBS_URL', 'GC_JOBS_TOKEN', 'GC_GH_PROXY', 'GC_GH_CA', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1', 'GIT_CONFIG_SYSTEM'", "", 1) != daemonBlock {
 		t.Fatal("other text changed")
 	}
 	again, ok := addBrokerShellEnv(out)
@@ -41,7 +41,7 @@ func TestAddBrokerShellEnv(t *testing.T) {
 func TestAddBrokerShellEnvEmptyList(t *testing.T) {
 	src := strings.Replace(daemonBlock, "['HOME', 'MULTICA_TOKEN', 'PATH']", "[]", 1)
 	out, ok := addBrokerShellEnv(src)
-	if !ok || !strings.Contains(out, "include_only = ['GH_TOKEN', 'GC_JOBS_URL', 'GC_JOBS_TOKEN', 'GC_GH_PROXY', 'GC_GH_CA', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1']\n") {
+	if !ok || !strings.Contains(out, "include_only = ['GH_TOKEN', 'GC_JOBS_URL', 'GC_JOBS_TOKEN', 'GC_GH_PROXY', 'GC_GH_CA', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1', 'GIT_CONFIG_SYSTEM']\n") {
 		t.Fatalf("ok=%v out:\n%s", ok, out)
 	}
 }

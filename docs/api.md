@@ -170,7 +170,8 @@ Before the program starts, the sandbox does these steps in `cwd`:
   of the program do not go into a commit or into the patch of the next job.
 - When the repository has no `user.name`, it sets `user.name` and
   `user.email`: the GitHub user of the token when the broker knows it, if not
-  `Groundcrew`.
+  `Groundcrew`. The [git config of the run](#the-author-of-the-commits) does not
+  count as a name here.
 - When the run has `GH_TOKEN` and no GitHub proxy, `git` gets the token from
   `gh`: for the clone and the fetch, and through the credential helper
   `gh auth git-credential` in the configuration of the repository, so that the
@@ -304,6 +305,7 @@ The broker adds these values:
 | `GH_TOKEN` | A GitHub token file is there | The token, or the placeholder `gc-github-proxy` when the GitHub proxy is on for this run |
 | `GC_JOBS_URL`, `GC_JOBS_TOKEN` | `--jobs-url` is set (it is, in `compose.yml`) | The address and the token of the [sandbox API](#sandbox-api). Each run gets them, also a run of an agent that cannot send macOS jobs. |
 | `GC_GH_PROXY`, `GC_GH_CA`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0`, `GIT_CONFIG_KEY_1`, `GIT_CONFIG_VALUE_1` | The GitHub proxy is on for this run and a GitHub token file is there | See [GitHub proxy](#github-proxy) |
+| `GIT_CONFIG_SYSTEM` | Always | `/home/sandbox/.gc/gitconfig`, see [The author of the commits](#the-author-of-the-commits) |
 
 The broker reads no request value of the environment, but the two of an
 [old client](#the-key). It selects the GitHub token file with the `agent_name` of
@@ -323,6 +325,31 @@ two files are `secrets/gh_pat_<platform>.<name>`: see
 The Codex, Grok and Antigravity sign-ins are not environment values. The
 broker writes a sign-in file into the home folder of the sandbox
 (`login.go`, `Manager.installLogin`).
+
+#### The author of the commits
+
+Code: `sandbox/internal/broker/gitidentity.go`.
+
+An agent can clone a repository itself. `git commit` and `git rebase` work there with no
+setup: the broker writes a git config for each run, and `GIT_CONFIG_SYSTEM` names it. It has
+the identity of the code account of the repository: the author of the GitHub App, or the
+GitHub user of the token, with the noreply address of GitHub.
+
+- With more than one account, `git` selects the identity by the addresses of the remotes
+  (`includeIf "hasconfig:remote.*.url:..."`, git 2.36 or newer). The strongest first: the
+  account that the owner selected for the repository; the account of the owner of the
+  repository; an account with a token whose list at GitHub has the repository (the broker
+  knows the first 20 names). For each other repository, and with no remote, it is the
+  first account.
+- The broker does not ask GitHub for this at the start of a run. So with two accounts for
+  one repository, the author can be a different one than the account that pushes.
+- With no GitHub proxy, the run has the token of one account, and only its identity.
+- With no account, or when the broker does not know the user yet, the author is
+  `Groundcrew <groundcrew@localhost>`.
+- It is the weakest config of `git`. A name in the repository, in `~/.gitconfig`, in
+  `/etc/gitconfig` or in `GIT_AUTHOR_NAME` wins, and the broker changes none of them.
+
+The files have only names and addresses: no token, and no right to push.
 
 #### The names of agents
 

@@ -108,6 +108,7 @@ read all of this.
 | The config folder of the program | A task of the broker (page, `groundcrew run`) has its own: `/work/ws/local/<task>/.claude-home` or `.codex-home`. Claude with `groundcrew run --direct`: `/work/claude/<agent>`. **All `--direct` tasks of the same agent name share it.** |
 | The token for the sandbox API | `GC_JOBS_TOKEN`. Each run gets one. Good until the run ends. The token of an agent that is not in the list of macOS job agents cannot send a macOS job (`jobs.go`, `JobGrant.NoMacOS`). |
 | The GitHub proxy token | In `GC_GH_PROXY` and `GIT_CONFIG_VALUE_0`. Good until the run ends. |
+| The names of the code accounts | In `/home/sandbox/.gc/gitconfig`: the GitHub names and noreply addresses of the accounts that the agent can use, and names of their repositories, for the author of the commits (`gitidentity.go`). No token. An agent can write a different author into a commit: the author proves nothing. |
 | `GH_TOKEN` | The placeholder `gc-github-proxy` when the proxy is on. The real token when the proxy is off. |
 | Network | Deny by default. The permitted hosts are in boundary B3. |
 

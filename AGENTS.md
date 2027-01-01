@@ -100,6 +100,11 @@ that a test can catch belongs in a test, not here.
   infer home-network exposure from `GC_BIND_ADDR` alone; check `GC_ONE_CONTAINER`
   or the `docker exec` command prefix.
 
+**Runs**
+
+- A new environment name of the broker must also be in `brokerShellEnv`
+  (`claude-shim`). Without it, Codex removes the name from its commands with no error.
+
 **macOS jobs**
 
 - An agent sends a test plan. `macos-run` makes and controls the Simulators. Do

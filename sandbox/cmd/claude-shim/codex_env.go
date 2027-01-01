@@ -17,7 +17,9 @@ import (
 var brokerShellEnv = []string{"GH_TOKEN", "GC_JOBS_URL", "GC_JOBS_TOKEN",
 	// The GitHub proxy (githubProxyEnv in the broker).
 	"GC_GH_PROXY", "GC_GH_CA", "GIT_CONFIG_COUNT",
-	"GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"}
+	"GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1",
+	// The author of the commits (gitidentity.go in the broker).
+	"GIT_CONFIG_SYSTEM"}
 
 const (
 	shellEnvBegin = "# BEGIN multica-managed shell-environment"

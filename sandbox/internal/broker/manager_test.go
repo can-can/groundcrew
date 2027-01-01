@@ -283,11 +283,12 @@ func TestEnvFileHasTokensAndRelayURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fs.uploads) != 1 {
+	env := uploadsTo(fs, "/home/sandbox/.gc/"+run.ID+".env")
+	if len(fs.uploads) != 2 || len(env) != 1 {
 		t.Fatalf("uploads %v", fs.uploads)
 	}
-	u := fs.uploads[0]
-	if u.id != run.SandboxID || u.path != "/home/sandbox/.gc/"+run.ID+".env" || u.mode != 0o600 {
+	u := env[0]
+	if u.id != run.SandboxID || u.mode != 0o600 {
 		t.Fatalf("upload %+v", u)
 	}
 	for _, line := range []string{
@@ -327,8 +328,8 @@ func TestMissingGHPatIsNotError(t *testing.T) {
 	if _, err := m.StartRun(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(fs.uploads[0].data, "GH_TOKEN") {
-		t.Fatalf("unexpected GH_TOKEN:\n%s", fs.uploads[0].data)
+	if env := envUpload(t, fs); strings.Contains(env, "GH_TOKEN") {
+		t.Fatalf("unexpected GH_TOKEN:\n%s", env)
 	}
 }
 

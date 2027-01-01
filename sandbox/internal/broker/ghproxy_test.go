@@ -284,8 +284,8 @@ func TestRunWithoutGitHubProxyKeepsTheToken(t *testing.T) {
 	if _, err := m.StartRun(context.Background(), req("/work/ws/a/b/workdir")); err != nil {
 		t.Fatal(err)
 	}
-	if len(fs.uploads) != 1 || !strings.Contains(fs.uploads[0].data, "GH_TOKEN='gh-tok'\n") || strings.Contains(fs.uploads[0].data, "GC_GH_PROXY") {
-		t.Fatalf("uploads: %d, env:\n%s", len(fs.uploads), fs.uploads[0].data)
+	if env := envUpload(t, fs); len(uploadsTo(fs, githubCAPath)) != 0 || !strings.Contains(env, "GH_TOKEN='gh-tok'\n") || strings.Contains(env, "GC_GH_PROXY") {
+		t.Fatalf("env:\n%s", env)
 	}
 }
 
