@@ -567,7 +567,7 @@ func TestMakeJobDirRefusesSymlink(t *testing.T) {
 func TestJobScriptHasNoModelToken(t *testing.T) {
 	s := jobScript(testSpec, "0123456789abcdef", "i1", 1)
 	if !strings.Contains(s, "unset CLAUDE_CODE_OAUTH_TOKEN") || !strings.Contains(s, "git apply --binary") ||
-		!strings.Contains(s, `{ wait "$pid"; rc=$?; } 2>/dev/null`) || !strings.Contains(s, "</dev/null 2>&1 &") {
+		!strings.Contains(s, `{ wait "$pid"; rc=$?; } 2>/dev/null`) || !strings.Contains(s, "</dev/null 2>&1 8<&- 9<&- &") {
 		t.Fatalf("script:\n%s", s)
 	}
 }

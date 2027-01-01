@@ -1,7 +1,6 @@
 package broker
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -197,6 +196,7 @@ type jobRun struct {
 	others    func() []string  // the other jobs that run on the Mac now
 	prevStart time.Time        // the turn of its run key before this start
 	health    func(h VMHealth) // what the build VM said about itself
+	use       *jobUse          // what the script measured, for a job that failed
 	// only is the name of the one Mac that can take the job ("": each Mac). It
 	// is not in JobSpec: an agent cannot set it (SubmitCheck).
 	only string
@@ -1294,6 +1294,7 @@ func (s *JobService) execute(ctx context.Context, cancel context.CancelFunc, m *
 		s.mu.Unlock()
 	}
 	code, err := -1, error(nil)
+	jr.use = nil // from the first run
 	logw, lerr := jr.createFile(jobLogFile)
 	if lerr != nil {
 		err = fmt.Errorf("open log: %w", lerr)
@@ -1306,13 +1307,13 @@ func (s *JobService) execute(ctx context.Context, cancel context.CancelFunc, m *
 		logw.Close()
 	}
 	var results *testplan.Results
-	fault := ""
+	var why cause
 	if files, ferr := jr.files(); ferr == nil {
 		if jr.isPlan() {
 			results = readTestResults(files)
 		}
 		if err == nil && code != 0 && (!jr.isPlan() || planFault(code)) {
-			fault = logFault(files)
+			why = jr.use.judge(logHas(files))
 		}
 		files.Close()
 	}
@@ -1340,6 +1341,10 @@ func (s *JobService) execute(ctx context.Context, cancel context.CancelFunc, m *
 		s.finish(jr, JobFailed, nil, jobStopRunning)
 		return
 	}
+	fault := ""
+	if !why.own {
+		fault = why.fault
+	}
 	if err != nil {
 		fault = errFault(err)
 	}
@@ -1357,13 +1362,23 @@ func (s *JobService) execute(ctx context.Context, cancel context.CancelFunc, m *
 	}
 	s.noteTests(jr, results)
 	msg := ""
-	if fault != "" {
+	switch {
+	case fault == faultDiskFull || fault == faultProcLimit:
+		// The command can have a failure of its own too: the broker does not know.
+		msg = "fault of the Mac: " + faultText[fault]
+		if why.detail != "" {
+			msg += " (" + why.detail + ")"
+		}
+		msg += fmt.Sprintf(". The broker ran the job %d times. Send the job again later, or tell the owner. %s", jr.attempt, logToo)
+	case fault != "":
 		msg = fmt.Sprintf("fault of the Mac: %s. The broker ran the job %d times. This is not a fault of the code: send the job again later, or tell the owner", faultText[fault], jr.attempt)
 		if err != nil {
 			msg += " (" + err.Error() + ")"
 		}
-	} else if err != nil {
+	case err != nil:
 		msg = err.Error()
+	case why.own:
+		msg = why.ownText()
 	}
 	msg = says(jr.spec.OS, msg)
 	switch {
@@ -1427,14 +1442,6 @@ func faultSays(system, fault string) string { return says(system, faultText[faul
 // hostCoolDown is the time with no new job for a Mac that did not answer.
 var hostCoolDown = 2 * time.Minute
 
-// faultMarks are the texts in a job log that show a fault of the Mac.
-var faultMarks = []struct{ text, fault string }{
-	{"No space left on device", faultDiskFull},
-	{"posix_spawn failed: Resource temporarily unavailable", faultProcLimit},
-	{"fork: Resource temporarily unavailable", faultProcLimit},
-	{"fork: retry: Resource temporarily unavailable", faultProcLimit},
-}
-
 // errFault names the fault of the Mac that gave a job the error err ("": none).
 func errFault(err error) string {
 	var ns *errNotStarted
@@ -1443,16 +1450,17 @@ func errFault(err error) string {
 		return faultNoAnswer
 	case errors.Is(err, errJobLost):
 		return faultVMStopped
+	case errors.Is(err, errNoRoom):
+		return faultDiskFull
 	}
 	return ""
 }
 
-// logFault names the fault of the Mac that the log in the results folder dir shows ("":
-// none, the result is the result of the command).
-func logFault(dir *os.Root) string {
+// logEnd gives the last 32 MiB of the job log in the results folder dir.
+func logEnd(dir *os.Root) []byte {
 	f, err := openRegular(dir, jobLogFile)
 	if err != nil {
-		return ""
+		return []byte{}
 	}
 	defer f.Close()
 	const max = 32 << 20
@@ -1460,12 +1468,7 @@ func logFault(dir *os.Root) string {
 		_, _ = f.Seek(st.Size()-max, io.SeekStart)
 	}
 	b, _ := io.ReadAll(io.LimitReader(f, max))
-	for _, m := range faultMarks {
-		if bytes.Contains(b, []byte(m.text)) {
-			return m.fault
-		}
-	}
-	return ""
+	return b
 }
 
 // writeResult writes result.json. Holds s.mu. Errors are only logged: the

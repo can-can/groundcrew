@@ -67,7 +67,7 @@ func systemParts(system string) (prepare, before, after string) {
 	if system != osLinux {
 		return vmSimClean, "", ""
 	}
-	return strings.Join([]string{vmActive, linuxGit, linuxOwn, `_own "$W"`, linuxPrune}, "\n"), linuxBefore, linuxAfter
+	return strings.Join([]string{vmActive, linuxGit, linuxOwn, `_own "$W"`, linuxPrune}, "\n"), linuxBefore + "\n" + linuxUse, linuxAfter
 }
 
 // logWords gives a script, or a line of a job log, the mark of a job for this

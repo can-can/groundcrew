@@ -50,7 +50,7 @@ The results are in `.macos-jobs/<job ID>/` in the work folder of your run (Linux
 
 Read the log and the artifacts before you report. If `git status` in the repo shows `.macos-jobs/`, add the line `.macos-jobs/` to `.git/info/exclude` before the next job. Never commit this folder.
 
-The exit code of a job is the exit code of your command. Two codes come from the runner: 90 the machine could not get the repo or the base commit from GitHub; 91 the patch does not apply. If the error says "fault of the Linux machine", your code is not the cause, and the broker tried the job two times. Send it again later, or write it in your report.
+The exit code of a job is the exit code of your command. Two codes come from the runner: 90 the machine could not get the repo or the base commit from GitHub; 91 the patch does not apply. If the error says "fault of the Linux machine", the broker tried the job two times. Send it again later, or write it in your report. If it says "this job filled the disk" or "this job used all processes", the broker measured that and did not try again: make the job smaller, then send it again. In each case, read the log too: it can show a failure of your code.
 
 ## Rules
 1. **Do not use `linux-run` from a subagent.** {{if .Wakes}}The wake-up comes to you, not to the subagent.{{else}}Send the jobs yourself and wait for them yourself.{{end}}

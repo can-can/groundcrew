@@ -212,7 +212,8 @@ function state(origin, w) {
   const audio = [{ label: { kind: "issue", issue: "DEMO-2", title: "New game: Puffer Breath" }, used: { voice_chars: 941, sounds: 10, music: 2 } }];
   return { upgrades: w.upgrades, now: w.now || now, started: w.started || ago(2), version: w.version || "abc1234", image: "img", platforms: { multica: "Multica", ...w.titles }, backup, doctor, faults, code_needs: w.codeNeeds, sandboxes: [...sandboxes, ...(w.moreSandboxes || [])], macs,
     queue: w.queued ? w.queued : variant === "jobs" ? [job("job-2", "queued", { position: 1 })] : [],
-    last_jobs: variant === "jobs" ? [job("job-0", "passed", { started: ago(3), ended: ago(2.5), exit_code: 0 }), job("job-00", "failed", { started: ago(5), ended: ago(4.5), exit_code: 65 })] : [],
+    last_jobs: variant === "jobs" ? [job("job-0", "passed", { started: ago(3), ended: ago(2.5), exit_code: 0 }), job("job-00", "failed", { started: ago(5), ended: ago(4.5), exit_code: 65 }),
+      job("job-000", "failed", { started: ago(7), ended: ago(6.5), exit_code: 1, error: "this job filled the disk of the build VM: 38.2 GiB free at the start, 0.0 GiB at the lowest. The broker does not run it again. Use less disk space, then send the job again. The log can also show failures of the code" })] : [],
     logins, limits, page_url: variant === "lan" ? "http://localhost:3200" : origin, audio_on: true, connectors_on: !w.noConnectors, audio_limit: { voice_chars: 10000, sounds: 20, music: 3 }, audio,
     test_accounts: [], mobbin: { state: "ok", connected: ago(6), page_url: origin }, clean_up: !!w.cleaning, update: w.update,
     log: [{ at: ago(0.1), text: "run run-1 started for DEMO-12" }, { at: ago(0.3), text: "sandbox key-2 paused" }] };
@@ -1853,7 +1854,7 @@ async function sample() {
 
   // -- Macs --
   const machines = [["jobs", { variant: "jobs" }, ["mac-1 Connected macOS. The build VM is on. DEMO-12 Add the export button demo, Builder xcodebuild test -scheme App 12 min of 30 min Second run, after a fault of the Mac: the disk of the build VM was full Cancel job",
-      "DEMO-14 Show the list of exports demo, Builder maestro test flows 6 min of 30 min Cancel job", "Next jobs They wait for a free place DEMO-12 Add the export button demo, Builder. xcodebuild test -scheme App Waits Number 1 in the queue", "Last jobs Since the broker started", "Passed 2 h 30 min ago", "Failed 4 h 30 min ago Exit code 65",
+      "DEMO-14 Show the list of exports demo, Builder maestro test flows 6 min of 30 min Cancel job", "Next jobs They wait for a free place DEMO-12 Add the export button demo, Builder. xcodebuild test -scheme App Waits Number 1 in the queue", "Last jobs Since the broker started", "Passed 2 h 30 min ago", "Failed 4 h 30 min ago Exit code 65", "Failed 6 h 30 min ago this job filled the disk of the build VM: 38.2 GiB free at the start, 0.0 GiB at the lowest. The broker does not run it again. Use less disk space, then send the job again. The log can also show failures of the code",
       "Disk of the build VM 9 GB free (low)", "Processes 2301 of 2666 (high)", "Last fault: the disk of the build VM was full, 18 min ago"]],
     ["free", {}, ["mac-1 Connected macOS. The build VM is on. Free place", "Disk of the build VM 135 GB free", "Processes 214 of 2666", "No job ended yet."]],
     ["off", { variant: "mac-off" }, ["mac-1 Not connected macOS The broker has no connection to this Mac. Is the Mac on? A job that runs there continues", "The first job tells how the machine is."]],

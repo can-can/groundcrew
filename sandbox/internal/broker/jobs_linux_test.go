@@ -26,6 +26,8 @@ echo "docker $*" >> "$D/log"
 [ ! -f "$D/off" ] || exit 1
 drop() { f="$D/$1"; shift; for i in "$@"; do grep -vx "$i" "$f" > "$f.new"; mv "$f.new" "$f"; done; }
 case "$1 $2" in
+  "info --format") cat "$D/root" 2>/dev/null ;;
+  "system df") cat "$D/size" 2>/dev/null ;;
   "ps -aq") cat "$D/containers" ;;
   "network ls") cat "$D/networks" ;;
   "network rm") shift 2; drop networks "$@" ;;
@@ -362,7 +364,7 @@ func TestTheWordsForALinuxMachine(t *testing.T) {
 				return
 			}
 		}
-	}), errMacGone.Error(), "fault of the Mac: x. The broker ran the job 2 times") {
+	}), errMacGone.Error(), errNoRoom.Error(), cause{fault: faultDiskFull}.ownText(), cause{fault: faultProcLimit}.ownText(), "fault of the Mac: x. The broker ran the job 2 times") {
 		if got := says(osLinux, text); strings.Contains(got, "Mac") || strings.Contains(got, "macOS") || strings.Contains(got, " VM") {
 			if text != faultText[faultSimulator] {
 				t.Errorf("%q", got)
