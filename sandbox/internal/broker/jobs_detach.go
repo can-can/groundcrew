@@ -301,7 +301,7 @@ func runJobOnConn(ctx context.Context, conn VMConn, jr *jobRun, logw io.Writer) 
 	if strings.Contains(string(out), "launched") {
 		note("the broker follows the job again; the job continued in the VM")
 	} else {
-		setup := vmDiskRescue(id)
+		setup := vmOldResults(jr.spec.OS, id) + "\n" + vmDiskRescue(id)
 		if jr.alone {
 			var others []string
 			if jr.others != nil {
@@ -356,7 +356,7 @@ follow:
 			return -1, notStarted("the job did not start in the build VM")
 		}
 		if ctx.Err() != nil {
-			if jr.keep && !jr.cancelled.Load() && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if jr.left(ctx) {
 				return -1, errJobLeft
 			}
 			// Cancelled, or the time limit: stop the command, then read the
@@ -388,14 +388,30 @@ follow:
 		case <-time.After(jobReattachStep):
 		}
 	}
-	err = pullArtifacts(conn, jr)
-	cleanRun(conn, id)
-	return code, err
+	return code, copyResults(ctx, conn, jr, note)
 }
 
-// cleanRun deletes the folder of a job that ended, and its patch.
+// left reports if the broker stops and the job stays in the VM for the next broker.
+func (jr *jobRun) left(ctx context.Context) bool {
+	return jr.keep && !jr.cancelled.Load() && errors.Is(ctx.Err(), context.Canceled)
+}
+
+func cleanRunCmd(id string) string {
+	return "rm -rf " + runDir(id) + " gc-jobs/tmp/" + id + ".patch gc-jobs/tmp/" + id + ".pid"
+}
+
+// cleanRun deletes the folder of a job that ended, and its patch. Its results go away
+// with the next job (vmOldResults).
 func cleanRun(conn VMConn, id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_, _ = conn.Run(ctx, "rm -rf "+runDir(id)+" gc-jobs/tmp/"+id+".patch gc-jobs/tmp/"+id+".pid", nil)
+	_, _ = conn.Run(ctx, cleanRunCmd(id), nil)
+}
+
+// removeJob deletes the results of a job that are in its work folder now, and then does
+// cleanRun. What it cannot delete goes away with the next job.
+func removeJob(conn VMConn, system, id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_, _ = conn.Run(ctx, "/bin/bash -c "+shellQuote(vmRemoveOut(system)+"\n_rm_out \"$HOME/gc-jobs/out/"+id+"\"; "+cleanRunCmd(id)), nil)
 }

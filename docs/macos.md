@@ -275,6 +275,25 @@ example) is stopped and removed when the next job starts alone in that VM.
 A start of the broker does not change these times. Code: `wakeIfDone` and
 `wakeFailed` in `jobs.go`.
 
+### The results do not stay on the Mac
+
+A job writes its results to `~/gc-jobs/out/<ID>` in the VM. When the job ends, also
+after a failure, a cancel or its time limit, the broker copies them to the work folder
+of the agent. Only when the VM said that the copy is complete, the broker deletes them in the VM,
+and then the folder `~/gc-jobs/run/<ID>`.
+
+- **The connection breaks during the copy.** The results stay in the VM. The broker
+  copies them again from the start, each 5 seconds, for 10 minutes at most. After that,
+  the job has the fault `mac-no-answer`, and its second run on this Mac only copies them.
+- **The broker stops during the copy.** The next broker copies them again.
+- **The broker cannot use them** (they are bigger than 512 MiB, or a file cannot be
+  read). The job ends, its log or its result tells the cause, and the next job on this
+  Mac deletes them.
+
+Each job first deletes the old results in the VM: those of a job that does not run and
+has no folder `~/gc-jobs/run/<ID>` any more. So the results that older versions of
+Groundcrew left go away with the first job after the update.
+
 ### A fault of the Mac is not a result of the job
 
 The broker knows these faults of a Mac:
