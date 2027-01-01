@@ -198,8 +198,7 @@ in_container() {
   terminal=""
   ! on_terminal || terminal=-t
   code=0
-  # shellcheck disable=SC2086 # No word, or one.
-  docker exec $terminal "$container" groundcrew "$@" </dev/null || code=$?
+  container_command "$terminal" "$@" </dev/null || code=$?
 }
 
 host_open() {
@@ -436,6 +435,46 @@ sync_command() {
 # /usr/bin/security) or Linux TPM2 (via systemd-creds --with-key=tpm2), and
 # unlocks the broker over its local Unix socket via stdin (never CLI args).
 
+# find_container sets $container and $container_folder when this repository is in a container
+# that has its own Docker engine, with the broker in it. Nobody writes its name down: it is
+# the container that has this folder as a mount and a broker of this folder in its engine.
+# $container_down tells the person what to do when it does not run.
+find_container() {
+  container_down=""
+  [ -z "$container" ] && ! is_release && [ ! -f "${GC_CONTAINER_MARK:-/.dockerenv}" ] || return 0
+  service="--filter label=com.docker.compose.service=broker --filter label=com.docker.compose.oneoff=False"
+  # shellcheck disable=SC2086 # Four words.
+  [ -z "$(docker ps -q $service --filter "label=com.docker.compose.project.working_dir=$PWD" 2>/dev/null)" ] || return 0
+  all="$(docker ps -a -q 2>/dev/null)" || return 0
+  [ -n "$all" ] || return 0
+  # shellcheck disable=SC2086 # One word for each container.
+  places="$(docker container inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}{{$.Name}}{{"\t"}}{{$.State.Running}}{{"\t"}}{{$.HostConfig.Privileged}}{{"\t"}}{{.Destination}}{{"\t"}}{{.Source}}{{"\n"}}{{end}}{{end}}' $all 2>/dev/null)" || true
+  real="$(pwd -P)" found=""
+  while IFS="$(printf '\t')" read -r name runs rights at source; do
+    # Docker Desktop can show a folder of the Mac with the path in its VM.
+    case "$source" in "$PWD" | "$real" | "/host_mnt$PWD" | "/host_mnt$real") ;; *) continue ;; esac
+    name="${name#/}"
+    # shellcheck disable=SC2016 # The shell in the container opens them.
+    if [ "$runs" = true ] && [ -n "$(docker exec "$name" sh -c '[ -f "$1/scripts/groundcrew" ] && docker ps -q '"$service"' --filter "label=com.docker.compose.project.working_dir=$1"' _ "$at" </dev/null 2>/dev/null)" ]; then
+      found="$found $name"
+      container="$name" container_folder="$at"
+    elif [ "$rights" != true ]; then
+      : # No engine runs in it. A container of a setup step has this folder too.
+    elif [ "$runs" = true ]; then
+      container_down="Groundcrew does not run in its container $name. Start it: docker exec $name sh \"$at/scripts/onboard.sh\" install"
+    else
+      container_down="Groundcrew does not run. Start its container: docker start $name"
+    fi
+  done <<EOF
+$places
+EOF
+  case "${found# }" in
+    "") ;;
+    *" "*) container="" container_down="More than one container has this folder and a broker:$found. Stop the one that you do not use, then run the command again." ;;
+    *) container_down="" ;;
+  esac
+}
+
 unlock_os() { printf '%s\n' "${GC_UNLOCK_OS:-$(uname -s)}"; }
 
 unlock_sha256() {
@@ -451,7 +490,8 @@ unlock_inst_id() {
     printf '%s\n' "$GC_UNLOCK_ID"
     return 0
   fi
-  if [ -n "${container:-}" ]; then
+  # A repository keeps its ID when its container gets a new name.
+  if [ -n "${container:-}" ] && [ -z "$container_folder" ]; then
     printf '%s\n' "$container" | tr -cd 'A-Za-z0-9._-' | cut -c 1-32
     return 0
   fi
@@ -641,6 +681,11 @@ install_unlock_service() {
   case "$1" in
     mac_keychain)
       plist="$(unlock_launchagent_plist)"
+      # macOS gives the service its own PATH. The docker of OrbStack or Docker Desktop can be
+      # only in the home folder.
+      path=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+      at="$(command -v docker || true)"
+      case "$at" in /*) case ":$path:" in *":${at%/*}:"*) ;; *) path="$path:${at%/*}" ;; esac ;; esac
       mkdir -p "$(dirname "$plist")"
       cat > "$plist.new" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -659,7 +704,7 @@ install_unlock_service() {
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <string>$path</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -862,6 +907,12 @@ host_unlock() {
     return 0
   fi
 
+  find_container
+  if [ -n "$container_down" ]; then
+    [ "$u_svc" = 0 ] || return 0
+    die "$container_down"
+  fi
+
   if [ "$u_svc" = 1 ]; then
     # Silent background daemon tick: exit 0 quickly if broker is stopped or already unlocked.
     if is_release; then
@@ -1016,8 +1067,8 @@ host_unlock() {
     # A move that stopped before its end: the old files are there still.
     if unlock_json_bool "$st" on_disk; then
       if unlock_json_bool "$st" locked; then
-        [ "$u_auto" = 1 ] || die "Unlock Groundcrew first: $(tell unlock). Then run this command again."
-        return 0
+        [ "$u_auto" = 0 ] || return 0
+        host_unlock
       fi
       unlock_finish_step
       echo "The plain files on the disk are deleted."

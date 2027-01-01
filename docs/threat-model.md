@@ -920,6 +920,12 @@ have this boundary: it builds its images from the files that the person has.
   Mac that machine is the Linux VM of OrbStack or Docker Desktop, with the folders that
   the VM shares. For an agent in a sandbox nothing changes: it is in a container with no
   such rights, inside the engine inside (B3a).
+- With a repository in such a container, `sh scripts/groundcrew unlock` and the unlock
+  service on the computer look for the container: it has the folder of the repository as a
+  mount, and its engine has a broker of this folder. They give it the key of the secret
+  store through stdin of `docker exec`, never in an argument. So a person who can start a
+  container with this folder can get the key. That person can use Docker and has the power
+  of root already.
 - The gain is order, not safety: nothing of Groundcrew is in your Docker beside the
   container and its volume, and each Groundcrew has its own networks and volumes.
 

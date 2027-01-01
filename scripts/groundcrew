@@ -328,6 +328,21 @@ if [ "${1:-}" = unlock ]; then
   exit
 fi
 
+case "${1:-}" in
+  in-broker) # the command on the computer calls it in the container
+    shift
+    check_broker
+    code=0
+    in_broker "$@" </dev/null || code=$?
+    exit "$code" ;;
+  in-broker-i) # interactive stdin in the broker container
+    shift
+    check_broker
+    code=0
+    in_broker_i "$@" || code=$?
+    exit "$code" ;;
+esac
+
 if is_release; then
   case "${1:-}" in
     install | update | open | info | logs | uninstall)
@@ -338,18 +353,6 @@ if is_release; then
     platform | network | mac-join | wait | unlock-finish)
       code=0
       in_folder "$@" || code=$?
-      exit "$code" ;;
-    in-broker) # the command on the computer calls it in the one container
-      shift
-      check_broker
-      code=0
-      in_broker "$@" </dev/null || code=$?
-      exit "$code" ;;
-    in-broker-i) # interactive stdin in the broker container
-      shift
-      check_broker
-      code=0
-      in_broker_i "$@" || code=$?
       exit "$code" ;;
   esac
 else

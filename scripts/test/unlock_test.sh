@@ -48,6 +48,27 @@ new_case() {
 #!/bin/sh
 set -eu
 echo "docker $*" >> "$FAKE_DIR/log"
+# With the file big, Groundcrew is in the container "big", which has its own engine and this
+# folder at /gc. The engine of the computer has no broker then.
+if [ -f "$FAKE_DIR/big" ] && [ -z "${IN_BIG:-}" ]; then
+  runs="$(cut -f 2 "$FAKE_DIR/big" | head -n 1)"
+  case "$*" in
+    "ps -a -q") echo b1 ;;
+    "container inspect -f {{range .Mounts}}"*) cat "$FAKE_DIR/big" ;;
+    "inspect -f {{.State.Running}} big") echo "$runs" ;;
+    "exec big "* | "exec -i big "*)
+      [ "$runs" = true ] || exit 1
+      [ "$2" != -i ] || shift
+      shift 2
+      case "$*" in
+        "sh -c "*) [ -f "$FAKE_DIR/no_broker" ] || echo broker123 ;;
+        "sh /gc/scripts/groundcrew "*) shift 2; cd "$FAKE_REPO"; IN_BIG=1 GC_CONTAINER_MARK=/ exec sh scripts/groundcrew "$@" ;;
+        *) echo "$1: not found" >&2; exit 127 ;;
+      esac ;;
+    "compose exec "* | "compose run "*) exit 1 ;;
+  esac
+  exit 0
+fi
 case "$*" in
   "version"*) echo "29.10.2"; exit 0 ;;
   "compose version"*) echo "v2.40.0"; exit 0 ;;
@@ -179,6 +200,7 @@ run_gc() {
     PATH="$bin:$PATH" \
     HOME="$root/home" \
     FAKE_DIR="$fake" \
+    FAKE_REPO="$repo" \
     GC_UNLOCK_ID="testinst" \
     GC_TEST_UNLOCK=1 \
     GC_SKIP_SERVICE_LOAD=1 \
@@ -405,6 +427,85 @@ run_gc env GC_UNLOCK_OS=Darwin sh scripts/groundcrew unlock --service || fail "s
 kill "$other"
 [ ! -e "$repo/secrets/store_key" ] || fail "the service did not finish the move"
 [ ! -e "$repo/.unlock-failed" ] && [ ! -L "$repo/.unlock-move" ] || fail "a file of the move is there still"
+
+# ---- A repository in a container with its own Docker engine ("Docker in Docker") ----
+# in_big puts Groundcrew into the container "big". $1 tells if it runs.
+in_big() { printf '/big\t%s\ttrue\t/gc\t%s\n' "$1" "${2:-$repo}" > "$fake/big"; }
+# on_mac runs a command on the computer: the test itself is in a container.
+on_mac() { run_gc env GC_CONTAINER_MARK="$tmp/no-file" GC_UNLOCK_OS=Darwin sh scripts/groundcrew unlock "$@"; }
+old_files() {
+  echo "1111111111111111111111111111111111111111111111111111111111111111" > "$repo/secrets/store_key"
+  echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" > "$repo/secrets/connector_encryption_key"
+}
+
+new_case "a repository in a container: the command on the Mac moves the keys"
+in_big true
+old_files
+echo '{"locked":false,"on_disk":true,"mode":"disk"}' > "$fake/unlock_status"
+on_mac --setup || fail "the move failed: $(cat "$root/err")"
+key="$(cat "$fake/keychain_val" 2>/dev/null)"
+eq "${#key}" 64 "the key in the keychain"
+eq "$(cat "$fake/rotated_key" 2>/dev/null)" "$key" "the key of the broker"
+eq "$(ls -A "$repo/secrets")" "" "the files that are left in secrets/"
+not_has "$(cat "$fake/log" "$fake/sec_argv" "$root/out" "$root/err")" "$key" "the key must not be in an argument or in the output"
+not_has "$(cat "$fake/log")" "$(cat "$fake/conn_key_new" 2>/dev/null || echo none)" "the key of OpenConnector must not be in an argument"
+has "$(cat "$root/home/Library/LaunchAgents/"*.plist 2>/dev/null)" "<string>$repo/scripts/groundcrew</string>" "the unlock service"
+[ ! -e "$repo/images.env" ] && [ ! -e "$repo/release.env" ] || fail "the repository looks like a release"
+
+new_case "a repository in a container: the unlock service opens it after a restart"
+in_big true "/host_mnt$repo"
+echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" > "$fake/keychain_val"
+echo '{"locked":true,"mode":"mac_keychain"}' > "$fake/unlock_status"
+on_mac --service || fail "the service failed: $(cat "$root/err")"
+eq "$(cat "$fake/unlocked_with" 2>/dev/null)" "$(cat "$fake/keychain_val")" "the key that the broker got"
+not_has "$(cat "$fake/log")" "$(cat "$fake/keychain_val")" "the key must not be in an argument"
+old_files
+echo '{"locked":false,"on_disk":true,"mode":"mac_keychain"}' > "$fake/unlock_status"
+on_mac --service || fail "the service failed: $(cat "$root/err")"
+eq "$(ls -A "$repo/secrets")" "" "the service finishes a move that stopped"
+
+new_case "a repository in a container: it does not run"
+old_files
+in_big false
+if on_mac --setup; then fail "no error with a container that does not run"; fi
+eq "$(cat "$root/err")" "groundcrew: Groundcrew does not run. Start its container: docker start big" "the text"
+in_big true
+: > "$fake/no_broker"
+if on_mac --setup; then fail "no error with no broker"; fi
+eq "$(cat "$root/err")" "groundcrew: Groundcrew does not run in its container big. Start it: docker exec big sh \"/gc/scripts/onboard.sh\" install" "the text with no broker"
+on_mac --service || fail "the service must be silent"
+eq "$(cat "$root/out" "$root/err")" "" "the output of the service"
+[ ! -e "$fake/keychain_val" ] && [ -z "$(ls "$root/home/Library/LaunchAgents")" ] || fail "something changed"
+eq "$(ls "$repo/secrets" | tr '\n' ' ')" "connector_encryption_key store_key " "the key files"
+
+new_case "a repository in a container: two containers have this folder"
+in_big true
+sed 's/big/two/' "$fake/big" > "$fake/two" && cat "$fake/two" >> "$fake/big"
+sed -i 's/"exec big "\* | "exec -i big "\*)/"exec big "* | "exec -i big "* | "exec two "*)/' "$bin/docker"
+if on_mac --setup; then fail "it selected one of two containers"; fi
+has "$(cat "$root/err")" "More than one container has this folder and a broker: big two" "the text"
+[ ! -e "$fake/keychain_val" ] || fail "something changed"
+
+new_case "a container with a different folder does not count"
+in_big true "$repo-other"
+if on_mac --setup; then fail "it used the container of a different folder"; fi
+has "$(cat "$root/err")" "Groundcrew does not run. Start it: sh" "the text"
+
+# The same command again, after the store locked in the middle of the move.
+new_case "setup opens a locked store and finishes the move"
+old_files
+echo '{"locked":true,"on_disk":true,"mode":"mac_keychain"}' > "$fake/unlock_status"
+echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" > "$fake/keychain_val"
+run_gc env GC_UNLOCK_OS=Darwin sh scripts/groundcrew unlock --setup || fail "setup failed: $(cat "$root/err")"
+eq "$(cat "$fake/unlocked_with" 2>/dev/null)" "$(cat "$fake/keychain_val")" "the key that the broker got"
+eq "$(cat "$fake/keychain_val")" "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "the keychain keeps its key"
+eq "$(ls -A "$repo/secrets")" "" "the files that are left in secrets/"
+
+# macOS starts the service with its own PATH. OrbStack and Docker Desktop can have docker
+# only in the home folder.
+new_case "the LaunchAgent finds the docker of the person"
+run_gc env GC_UNLOCK_OS=Darwin sh scripts/groundcrew unlock --setup || fail "setup failed: $(cat "$root/err")"
+has "$(cat "$root/home/Library/LaunchAgents/"*.plist)" "<string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:$bin</string>" "the PATH"
 
 # Case 13: noswap needs Linux 6.4. An older kernel refuses the mount of the keys.
 new_case "setup.sh leaves noswap out for an old kernel"

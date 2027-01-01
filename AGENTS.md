@@ -44,7 +44,7 @@ Run Go only in a container, not on the computer of a person.
 | The portal in a Groundcrew sandbox | `node sandbox/pagecheck/run.js` builds the portal, runs the browser checks and saves the screenshots in `sandbox/pagecheck/shots/` |
 | `sandbox/meshhost/` | `make -C sandbox mesh-check` |
 | `scripts/` | The files in `scripts/test/`. The first lines of each file have its command |
-| The keys: `lock*.go`, `lib-unlock.sh`, `lib-host.sh`, the volumes in `compose.yml` | Also `scripts/test/unlock_real.sh` (real containers and power cuts, Linux job) and `scripts/test/keychain_real.sh` (real keychain, macOS job) |
+| The keys: `lock*.go`, `lib-unlock.sh`, `lib-host.sh`, the volumes in `compose.yml` | Also `scripts/test/unlock_real.sh` (real containers and power cuts, Linux job), `scripts/test/container_real.sh` (the same with the repository in a container, Linux job) and `scripts/test/keychain_real.sh` (real keychain, macOS job) |
 | All of them | `bash scripts/test/suites.sh`, or with names: `lint scripts broker others portal pages race mesh` |
 
 To run only some browser checks in the sandbox, give a regular expression for
@@ -104,6 +104,10 @@ that a test can catch belongs in a test, not here.
   inside the container even when `docker run` only publishes `127.0.0.1`. Do not
   infer home-network exposure from `GC_BIND_ADDR` alone; check `GC_ONE_CONTAINER`
   or the `docker exec` command prefix.
+- A repository can be in a container with its own Docker engine ("Docker in Docker"). Its
+  scripts run there, but the keychain, the TPM and the unlock service are on the computer,
+  which has the same folder and no broker in its Docker. A command that needs the computer
+  uses `find_container` (`lib-host.sh`), and its text never starts with `docker exec`.
 - A step that changes a key first keeps the new key in a place that stays, then changes
   the data, and records the end last. The computer can stop between each two steps: the
   test of such a step stops it in the middle. A key that does not open the store means

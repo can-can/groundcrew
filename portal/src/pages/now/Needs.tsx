@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { inFolder } from "../../lib/command.ts";
 import { PostButton } from "../../ui/actions.tsx";
 import { Section } from "../../ui/basics.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -59,7 +60,8 @@ function NeedRow({ need: n, gone, onPassphrase }: { need: Need; gone: boolean; o
             <div>
               <div className="name">{n.title}</div>
               <div className="sub">
-                Run this in the terminal of the computer that runs Groundcrew. The tasks continue.
+                Run this in the terminal of the computer that runs Groundcrew{inFolder(n.moveKeyCommand)}. The tasks
+                continue.
               </div>
             </div>
             <CommandBox id="copy-move-key" command={n.moveKeyCommand} />

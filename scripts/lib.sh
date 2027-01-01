@@ -21,6 +21,9 @@ env_value() { [ ! -f .env ] || sed -n "s/^$1=//p" .env | tail -n 1; }
 # only the command for it (install/install.sh). Empty: the services are in the Docker of
 # this computer.
 container="$([ ! -f release.env ] || sed -n 's/^GC_CONTAINER=//p' release.env)"
+# container_folder is the path of this repository in $container (find_container in
+# lib-host.sh). Empty: the container has a release, with its command groundcrew.
+container_folder=""
 
 # is_one is true in the container that has all of Groundcrew (install/start.sh).
 is_one() { [ -f .groundcrew/one ]; }
@@ -62,6 +65,20 @@ tell() {
   fi
 }
 
+# container_command FLAG WORDS...: runs the command groundcrew that is in $container. FLAG is
+# one flag of "docker exec", or empty.
+container_command() {
+  flag="$1"
+  shift
+  if [ -n "$container_folder" ]; then
+    set -- sh "$container_folder/scripts/groundcrew" "$@"
+  else
+    set -- groundcrew "$@"
+  fi
+  # shellcheck disable=SC2086 # No word, or one.
+  docker exec $flag "$container" "$@"
+}
+
 # broker_container prints the ID of the broker container that runs, or nothing. The
 # computer of a release has no Docker Compose.
 broker_container() {
@@ -77,14 +94,14 @@ broker_container() {
 
 # in_broker runs a program in the broker container.
 in_broker() {
-  if [ -n "$container" ]; then docker exec "$container" groundcrew in-broker "$@"
+  if [ -n "$container" ]; then container_command "" in-broker "$@"
   elif is_release; then docker exec "$(broker_container)" "$@"; else docker compose exec -T broker "$@"; fi
 }
 
 # in_broker_i runs a program in the broker container with stdin connected (for
 # interactive code approval on a terminal).
 in_broker_i() {
-  if [ -n "$container" ]; then docker exec -i "$container" groundcrew in-broker-i "$@"
+  if [ -n "$container" ]; then container_command -i in-broker-i "$@"
   elif is_release; then docker exec -i "$(broker_container)" "$@"; else docker compose exec -T broker "$@"; fi
 }
 

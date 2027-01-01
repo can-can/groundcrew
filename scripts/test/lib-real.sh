@@ -4,7 +4,7 @@
 # lib-real.sh [BASE]: the part that the checks with real containers share (unlock_real.sh,
 # runs_real.sh). It builds the broker of the commit BASE and of this folder, and starts
 # "the computer": a container with its own Docker engine. A kill of it is a power cut, and
-# its memory files are empty after it. In the computer:
+# its memory files are empty after it. $pc_args has more words for "docker run". In the computer:
 #
 #   /old /new   the files of the two versions
 #   /gc         the installation
@@ -97,10 +97,11 @@ echo "The images are ready after $(($(date +%s) - begin)) s."
 
 cat > "$tmp/w/security" <<'X'
 #!/bin/sh
-# The keychain is the file /w/keychain.
+# The keychain is a file.
+k="${GC_FAKE_KEYCHAIN:-/w/keychain}"
 case "$1" in
-  -i) IFS= read -r line; printf '%s\n' "$line" | sed -n 's/.*-w "\([^"]*\)".*/\1/p' > /w/keychain ;;
-  find-generic-password) [ -s /w/keychain ] || { echo "security: The specified item could not be found in the keychain." >&2; exit 44; }; cat /w/keychain ;;
+  -i) IFS= read -r line; printf '%s\n' "$line" | sed -n 's/.*-w "\([^"]*\)".*/\1/p' > "$k" ;;
+  find-generic-password) [ -s "$k" ] || { echo "security: The specified item could not be found in the keychain." >&2; exit 44; }; cat "$k" ;;
   *) exit 1 ;;
 esac
 X
@@ -150,7 +151,8 @@ mkdir "$tmp/w/bin"
 mv "$tmp/w/bin-docker" "$tmp/w/bin/docker"
 chmod -R a+rX "$tmp"; chmod a+x "$tmp/w/bin/docker" "$tmp/w/gc" "$tmp/w/broker" "$tmp/w/portal" "$tmp/w/security"
 
-docker run -d --privileged --name "$pc" -e DOCKER_TLS_CERTDIR= "$dind" >/dev/null
+# shellcheck disable=SC2154 # A check can set pc_args.
+docker run -d --privileged --name "$pc" ${pc_args[@]+"${pc_args[@]}"} -e DOCKER_TLS_CERTDIR= "$dind" >/dev/null
 engine_up
 docker cp -q "$tmp/w" "$pc":/w
 docker cp -q "$tmp/old" "$pc":/old

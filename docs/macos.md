@@ -646,7 +646,9 @@ other programs are refused and `/usr/bin/security` never pops up an approval
 dialog) and verify it by reading it back. A LaunchAgent
 (`~/Library/LaunchAgents/dev.groundcrew.unlock.<id>.plist`) checks every 30
 seconds and automatically unlocks Groundcrew after a Mac restart or outer
-container restart once you sign in. If the keychain is locked, the portal says
+container restart once you sign in. When the repository is in a container with its own
+Docker engine, the LaunchAgent finds the container that has this folder as a mount
+(`docs/install.md`, "Unlock, recovery, and moving computers"). If the keychain is locked, the portal says
 so and the LaunchAgent retries every 30 seconds without showing a dialog.
 To unlock manually or recover on a new Mac, run `groundcrew unlock` or
 `groundcrew unlock --recovery`.
