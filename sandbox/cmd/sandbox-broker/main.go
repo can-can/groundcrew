@@ -463,6 +463,7 @@ func serve(ctx context.Context, args []string) error {
 	macsFile := fs.String("macs-file", "/work/home/.settings/macs.json", "file with the Macs that the owner adds in the portal, with their limits and the agents that can send jobs")
 	tasksFile := fs.String("tasks-file", "/work/home/.settings/tasks.json", "file with the history of the last tasks of the page")
 	sessionsFile := fs.String("sessions-file", "/work/home/.settings/sessions.json", "file with the browsers that are signed in to the portal: for each one a SHA-256 of its session, no value that signs in (empty: a new start of the broker signs each browser out)")
+	ownAgentsFile := fs.String("own-agents-file", "/work/home/.settings/own-agents.json", "file with the own agents of the owner, which call the broker from their own computer: for each one a SHA-256 of its token and its rights (empty: kept in memory only)")
 	passkeysFile := fs.String("passkeys-file", "/work/home/.settings/passkeys.json", "file with the WebAuthn passkey public keys of the portal (empty: kept in memory only)")
 	portalBind := fs.String("portal-bind", os.Getenv("GC_BIND_ADDR"), "bind address of the portal port on the Docker host (default: $GC_BIND_ADDR)")
 	portalPort := fs.Int("portal-port", envInt("GC_PAGE_PORT", 3200), "port of the portal on the Docker host (default: $GC_PAGE_PORT)")
@@ -517,7 +518,8 @@ func serve(ctx context.Context, args []string) error {
 	}
 	web := &servers{ctx: ctx}
 	adapters := &broker.Adapters{ManifestDir: *adaptersDir, SecretsDir: *secrets, Dir: filepath.Join(*homeRoot, ".adapters"), Stopping: ctx.Done()}
-	platforms := broker.NewPlatforms(adapters.Load()...)
+	ownAgents := &broker.OwnAgents{File: *ownAgentsFile}
+	platforms := broker.NewPlatforms(append(adapters.Load(), ownAgents.Platform(*workRoot))...)
 	platforms.Adapters = adapters
 	client := broker.NewClient(*osURL, apiKey)
 	client.HTTP = &http.Client{Timeout: 5 * time.Minute}
@@ -737,6 +739,22 @@ func serve(ctx context.Context, args []string) error {
 			m.Artifacts, admin.Artifacts = artifacts, artifacts
 			go artifacts.Run(ctx)
 		}
+		// The own agents use the same services, at the address of the portal. They have
+		// their own connection to Open Artifacts, which wakes nobody.
+		var ownArtifacts *broker.ArtifactService
+		if artifacts.On() {
+			ownArtifacts = &broker.ArtifactService{Jobs: jobs, URL: artifacts.URL, InfoFile: artifacts.InfoFile, WorkRoot: artifacts.WorkRoot, PageURL: artifacts.PageURL, Own: ownAgents}
+			go ownArtifacts.Run(ctx)
+		}
+		admin.Own = &broker.OwnAPI{Agents: ownAgents, Jobs: jobs, Connector: connector, Artifacts: ownArtifacts, PageURL: admin.PageURL, WorkRoot: *workRoot, UID: *uid, GID: *gid, Stopping: ctx.Done(),
+			Machines: func() (macs, linux int) {
+				macs, _, _ = macSvc.Capacity()
+				linux, _ = macSvc.LinuxCapacity()
+				return macs, linux
+			}}
+		ownAgents.Ended = admin.Own.EndedIn(m.Code)
+		cleanUps = append(cleanUps, ownAgents.CleanUp, admin.Own.CleanUp)
+		go admin.Own.Run(ctx, *gcInterval)
 		taskTool := &broker.TaskToolService{Jobs: jobs, Adapters: adapters, Dir: filepath.Join(*homeRoot, "task-files")}
 		m.TaskTool, adapters.TaskTool = taskTool, taskTool
 		go taskTool.Run(ctx)

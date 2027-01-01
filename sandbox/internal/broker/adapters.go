@@ -78,7 +78,7 @@ func (a *Adapters) Load() (out []Platform) {
 		case err != nil:
 		case m.Platform != name:
 			err = fmt.Errorf("the platform is %q, but the name of the folder is %q", m.Platform, name)
-		case m.Platform == key.PlatformLocal || m.Platform == key.PlatformCore:
+		case m.Platform == key.PlatformLocal || m.Platform == key.PlatformCore || m.Platform == key.PlatformOwn:
 			err = errors.New("the name is reserved")
 		}
 		if err != nil {

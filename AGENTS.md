@@ -146,6 +146,9 @@ that a test can catch belongs in a test, not here.
 
 **Portal**
 
+- The server of the portal reads a request for 30 seconds at most, and then it cancels
+  the request, also when it has the full body. A route that waits or sends a large file
+  needs its own `SetReadDeadline`.
 - A sandbox shell can start without `NODE_PATH` and `PLAYWRIGHT_BROWSERS_PATH`.
   The sandbox image has playwright-core with npm and FFmpeg in `/opt/playwright`.
 - The portal has few packages, with exact versions, and they install with

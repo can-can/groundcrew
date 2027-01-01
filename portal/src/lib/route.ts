@@ -24,6 +24,7 @@ const pages = {
   services: "tools",
   agents: "tools",
   calls: "tools",
+  connect: "tools",
   machines: "machines",
   access: "access",
   settings: "settings",

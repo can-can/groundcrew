@@ -1,7 +1,17 @@
 import { textOf } from "../../api/client.ts";
 import { useAgents } from "../../api/queries.ts";
 import type { Access, AgentGroup } from "../../api/types.ts";
-import { canUse, forNobody, isHere, notAll, singleAgent, wholeGroup, withAgent, withGroup } from "../../lib/access.ts";
+import {
+  canUse,
+  forNobody,
+  isHere,
+  isOwn,
+  notAll,
+  singleAgent,
+  wholeGroup,
+  withAgent,
+  withGroup,
+} from "../../lib/access.ts";
 import { count } from "../../lib/format.ts";
 import { ErrorLine } from "../../ui/actions.tsx";
 import { Fault } from "../../ui/basics.tsx";
@@ -9,7 +19,8 @@ import { Icon } from "../../ui/Icon.tsx";
 import { accessID, type Change, type Shared, setAccess } from "./access.ts";
 
 /** groupText tells what a group is: a workspace of a platform, or this computer. */
-export const groupText = (g: AgentGroup) => (isHere(g) ? "Tasks from the portal or a terminal" : g.title);
+export const groupText = (g: AgentGroup) =>
+  isHere(g) ? "Tasks from the portal or a terminal" : isOwn(g) ? "On your computer, with no sandbox" : g.title;
 
 /** WhoCanUse selects the agents that can use a service or a code account. Each change counts at once. */
 export function WhoCanUse({ of: r }: { of: Shared }) {
@@ -17,7 +28,11 @@ export function WhoCanUse({ of: r }: { of: Shared }) {
   const a = r.access;
   const set = (change: Change) => void setAccess(r, change);
   const groups = data?.groups || [];
-  const agents = groups.filter((g) => !isHere(g)).reduce((n, g) => n + g.agents.length, 0);
+  const agents = groups.filter((g) => !isHere(g) && !isOwn(g)).reduce((n, g) => n + g.agents.length, 0);
+  const own = r.ownToo ? [] : groups.filter(isOwn);
+  const show = (g: AgentGroup) => (
+    <GroupAgents key={`${g.platform}/${g.scope}/${g.name}`} group={g} groups={groups} access={a} set={set} />
+  );
   return (
     <div className="access" id={`who:${r.id}`}>
       <div className="seg">
@@ -34,21 +49,22 @@ export function WhoCanUse({ of: r }: { of: Shared }) {
           id={`who-some:${r.id}`}
           aria-pressed={!a.all}
           disabled={a.all && !data}
-          onClick={() => a.all && set((x) => notAll(x, groups))}
+          onClick={() => a.all && set((x) => notAll(x, groups, r.ownToo))}
         >
           Selected agents
         </button>
       </div>
       {a.all ? (
-        <p className="sub">
-          {agents > 0 && `${count(agents, "agent", "agents")} now, `}the tasks of this computer, and each agent that you
-          add later.
-        </p>
+        <>
+          <p className="sub">
+            {agents > 0 && `${count(agents, "agent", "agents")} now, `}the tasks of this computer, and each agent that
+            you add later.{own.length > 0 && " You select each of your own agents:"}
+          </p>
+          {own.map(show)}
+        </>
       ) : (
         <>
-          {groups.map((g) => (
-            <GroupAgents key={`${g.platform}/${g.scope}/${g.name}`} group={g} groups={groups} access={a} set={set} />
-          ))}
+          {groups.map(show)}
           {error && !data && <Fault>The broker cannot read the agents: {textOf(error)}</Fault>}
           {data && !!data.away.length && (
             <p className="sub">

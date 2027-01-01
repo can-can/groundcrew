@@ -48,6 +48,9 @@ sequenceDiagram
 - **An issue** of Multica or GitHub Issues gets a wake-up, as after a macOS job.
 - Other runs of Multica (chat, autopilot) can make artifacts, but a comment cannot
   continue them. The message stays on the page.
+- An **own agent** (Claude Code on your computer) can make artifacts too, when you permit it on the
+  page Tools. A comment does not start it, because it has no sandbox. The comment stays on the page.
+  Tell the agent to look at it.
 
 ## How the parts fit
 
@@ -56,6 +59,7 @@ sequenceDiagram
 | Service `artifacts` | The daemon of Open Artifacts and a small relay. It has no open port and no internet. |
 | `/work/artifacts/<key ID>` | The files of the artifacts of one key. The daemon and the sandbox of the key have the same folder. It stays when the sandbox goes. |
 | `artifacts.go` | The broker is an app ("harness") of the daemon, by WebSocket. It passes tool calls on, tells if the agent works, and gets the words of the owner. |
+| `own_api.go`, `own_files.go` | The same for the own agents, with a second connection to the daemon that wakes nobody. They send the files with HTTP. |
 | `artifacts_gate.go` | Lets only the signed-in owner to the pages |
 
 What the broker changes in the calls:

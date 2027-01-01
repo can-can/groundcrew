@@ -61,7 +61,7 @@ new_case() {
   for f in onboard.sh lib.sh lib-host.sh lib-update.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh groundcrew; do
     cp "$src/scripts/$f" "$repo/scripts/" 2>/dev/null
   done
-  cp "$src/skills/groundcrew/SKILL.md" "$repo/skills/groundcrew/" 2>/dev/null
+  cp "$src/skills/groundcrew/"* "$repo/skills/groundcrew/" 2>/dev/null
   mkdir -p "$repo/adapters"
   cp -R "$src/adapters/multica" "$repo/adapters/"
   : > "$FAKE_DOCKER/log"
@@ -394,7 +394,7 @@ gc status
 gc skill install
 unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_ENV_FILES
 called "COMPOSE_FILE=$repo/compose.yml:$repo/compose.macos.yml for: $real status"
-called "COMPOSE_FILE=$repo/compose.yml:$repo/compose.macos.yml for: $real report-client --cli dev --skill 1 --skill-current 1"
+called "COMPOSE_FILE=$repo/compose.yml:$repo/compose.macos.yml for: $real report-client --cli dev --skill 2 --skill-current 2"
 not_called "=other"
 
 new_case "a compose file of the broker is not there"
@@ -415,8 +415,12 @@ gc skill install
 eq "$code" 0 "exit code of install"
 eq "$out" "The skill groundcrew is installed: $HOME/$claude_skill" "the output of install"
 cmp -s "$repo/skills/groundcrew/SKILL.md" "$HOME/$claude_skill" || fail "the installed file is different"
+for name in api.sh send.sh; do
+  cmp -s "$repo/skills/groundcrew/$name" "$HOME/.claude/skills/groundcrew/$name" || fail "the installed $name is different"
+  [ -x "$HOME/.claude/skills/groundcrew/$name" ] || fail "$name does not start"
+done
 [ ! -e "$HOME/.codex" ] || fail "the install made .codex"
-called "$real report-client --cli dev --skill 1 --skill-current 1"
+called "$real report-client --cli dev --skill 2 --skill-current 2"
 gc skill status
 eq "$out" "Claude Code: installed
 Codex: not installed" "status after the install"
@@ -428,6 +432,16 @@ gc skill install
 gc skill status
 eq "$out" "Claude Code: installed
 Codex: not installed" "status after a second install"
+echo more >> "$HOME/.claude/skills/groundcrew/send.sh"
+gc skill status
+eq "$out" "Claude Code: old
+Codex: not installed" "status with an old script"
+gc skill install
+# The skill of a version before the scripts.
+rm "$HOME/.claude/skills/groundcrew/api.sh"
+gc skill status
+eq "$out" "Claude Code: old
+Codex: not installed" "status with no script"
 gc skill show
 eq "$out" "$(cat "$repo/skills/groundcrew/SKILL.md")" "show"
 
@@ -445,14 +459,14 @@ new_case "skill: the report has the version of the installed skill"
 gc skill install
 sed 's/^version: .*/version: 7/' "$src/skills/groundcrew/SKILL.md" > "$repo/skills/groundcrew/SKILL.md"
 in_work onboard.sh cli
-called "$real report-client --cli dev --skill 1 --skill-current 7"
+called "$real report-client --cli dev --skill 2 --skill-current 7"
 
 new_case "skill: the broker does not answer the report"
 echo 1 > "$FAKE_DOCKER/report_exit"
 gc skill install
 eq "$code" 0 "exit code of skill install"
 eq "$(cat "$tmp/err")" "" "stderr of skill install"
-called "$real report-client --cli dev --skill 1 --skill-current 1"
+called "$real report-client --cli dev --skill 2 --skill-current 2"
 in_work onboard.sh cli
 eq "$code" 0 "exit code of cli"
 eq "$(cat "$tmp/err")" "" "stderr of cli"
@@ -468,7 +482,7 @@ done
 
 new_case "skill: the front matter of the file"
 eq "$(sed -n '1p;/^---$/=' "$repo/skills/groundcrew/SKILL.md" | head -n 2 | tr '\n' ' ')" "--- 1 " "the first line"
-for line in "name: groundcrew" "description: " "version: 1"; do
+for line in "name: groundcrew" "description: " "version: 2"; do
   sed -n '2,/^---$/p' "$repo/skills/groundcrew/SKILL.md" | grep -q "^$line" || fail "no line \"$line\""
 done
 
@@ -482,7 +496,7 @@ eq "$out" "The command groundcrew is installed: $bin/groundcrew" "the output"
 eq "$(stat -c %a "$bin/groundcrew")" 755 "the mode"
 eq "$(cat "$bin/groundcrew")" "#!/bin/sh
 exec sh \"$repo/scripts/groundcrew\" \"\$@\"" "the launcher"
-called "$real report-client --cli dev --skill  --skill-current 1"
+called "$real report-client --cli dev --skill  --skill-current 2"
 touch -d "2001-02-03 04:05:06" "$bin/groundcrew"
 time_before="$(stat -c %Y "$bin/groundcrew")"
 in_work onboard.sh cli
@@ -506,7 +520,7 @@ new_case "cli: the report has the commit of Groundcrew"
 git -C "$repo" init -q
 git -C "$repo" commit -q --allow-empty -m one
 in_work onboard.sh cli
-called "$real report-client --cli $(git -C "$repo" rev-parse --short HEAD) --skill  --skill-current 1"
+called "$real report-client --cli $(git -C "$repo" rev-parse --short HEAD) --skill  --skill-current 2"
 
 new_case "cli: only \$HOME/bin is in the PATH"
 mkdir -p "$HOME/.local/bin" "$HOME/bin"

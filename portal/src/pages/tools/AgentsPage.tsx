@@ -1,7 +1,7 @@
 import { textOf } from "../../api/client.ts";
 import { useAgents, useConnectors } from "../../api/queries.ts";
 import type { Agent, AgentGroup, ConnectorSummary } from "../../api/types.ts";
-import { agentAt, canUse, isHere, singleAgent, wholeGroup, withAgent } from "../../lib/access.ts";
+import { agentAt, canUse, isHere, isOwn, singleAgent, wholeGroup, withAgent } from "../../lib/access.ts";
 import { count } from "../../lib/format.ts";
 import { href } from "../../lib/route.ts";
 import { added } from "../../lib/services.ts";
@@ -11,10 +11,12 @@ import { Icon } from "../../ui/Icon.tsx";
 import { BackLink, PageHead } from "../../ui/Page.tsx";
 import { accessID, ofService, setAccess } from "./access.ts";
 import { levels, skillTexts } from "./names.ts";
+import { OwnAgentRights } from "./OwnAgents.tsx";
 import { ServiceLogo } from "./ServiceLogo.tsx";
 import { groupText } from "./WhoCanUse.tsx";
 
-const agentHref = (g: AgentGroup, a: Agent) => href("agents", g.platform, g.scope, a.agent);
+export const agentHref = (g: Pick<AgentGroup, "platform" | "scope">, a: Pick<Agent, "agent">) =>
+  href("agents", g.platform, g.scope, a.agent);
 
 /** AgentsList has all agents that the broker knows, with the services and the skills of each one. */
 export function AgentsList({ services = [], fault }: { services?: ConnectorSummary[]; fault?: Error | null }) {
@@ -50,7 +52,7 @@ export function AgentsList({ services = [], fault }: { services?: ConnectorSumma
                     <i key={k}>{k}</i>
                   ))}
                 </span>
-                <span className="sub few">{count(a.skills.length, "skill", "skills")}</span>
+                <span className="sub few">{!isOwn(g) && count(a.skills.length, "skill", "skills")}</span>
                 <Icon name="go" />
               </a>
             ))}
@@ -96,22 +98,26 @@ export function AgentPage({ parts }: { parts: string[] }) {
       </PageHead>
       <div className="cols">
         <AgentServices group={g} agent={a} />
-        <Section title="Skills of its tools">
-          <div>
-            {a.skills.map((k) => (
-              <div className="line" key={k} data-skill={k}>
-                <span className="grow">
-                  <span className="mono">{k}</span>
-                  <span className="sub">{skillTexts[k]}</span>
-                </span>
-              </div>
-            ))}
-            <p className="footnote sub">
-              The broker puts them in the sandbox when a run starts.
-              {!isHere(g) && ` The other skills of ${a.name} are in ${g.title}.`}
-            </p>
-          </div>
-        </Section>
+        {isOwn(g) ? (
+          <OwnAgentRights id={a.agent} />
+        ) : (
+          <Section title="Skills of its tools">
+            <div>
+              {a.skills.map((k) => (
+                <div className="line" key={k} data-skill={k}>
+                  <span className="grow">
+                    <span className="mono">{k}</span>
+                    <span className="sub">{skillTexts[k]}</span>
+                  </span>
+                </div>
+              ))}
+              <p className="footnote sub">
+                The broker puts them in the sandbox when a run starts.
+                {!isHere(g) && ` The other skills of ${a.name} are in ${g.title}.`}
+              </p>
+            </div>
+          </Section>
+        )}
       </div>
     </>
   );
@@ -124,7 +130,7 @@ function AgentServices({ group: g, agent: a }: { group: AgentGroup; agent: Agent
     <Section title="Services" sub="What the broker permits">
       <div>
         {services?.map((r) => {
-          const open = r.access.all ? "all agents" : wholeGroup(r.access, g) ? `all of ${g.name}` : "";
+          const open = r.access.all && !isOwn(g) ? "all agents" : wholeGroup(r.access, g) ? `all of ${g.name}` : "";
           const on = singleAgent(r.access, g, a.agent);
           return (
             <div className="line" key={r.service} data-tool={r.service}>
@@ -156,7 +162,9 @@ function AgentServices({ group: g, agent: a }: { group: AgentGroup; agent: Agent
         {!services && <Empty>{error ? textOf(error) : "Reads the services."}</Empty>}
         {services && !services.length && <Empty>No service is connected.</Empty>}
         <p className="footnote sub">
-          A service that needs no account is open to all agents, until you change it on its page.
+          {isOwn(g)
+            ? "An agent on your computer can use a service only after you turn it on here."
+            : "A service that needs no account is open to all agents, until you change it on its page."}
         </p>
       </div>
     </Section>

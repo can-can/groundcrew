@@ -236,7 +236,8 @@ use_compose_files() {
   export COMPOSE_FILE="$files"
 }
 
-# The skill groundcrew for the coding agent of the person.
+# The skill groundcrew for the coding agent of the person: its text, and its two scripts.
+skill_scripts="api.sh send.sh"
 skill_file=skills/groundcrew/SKILL.md
 claude_skill="${HOME-}/.claude/$skill_file"
 codex_skill="${HOME-}/.codex/$skill_file"

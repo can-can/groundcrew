@@ -275,6 +275,10 @@ run_task() {
 
 install_skill() {
   mkdir -p "$(dirname "$1")"
+  for name in $skill_scripts; do
+    cp "$(dirname "$skill_file")/$name" "$(dirname "$1")/$name"
+    chmod 755 "$(dirname "$1")/$name"
+  done
   cp "$skill_file" "$1"
   echo "The skill groundcrew is installed: $1"
 }
@@ -282,22 +286,25 @@ install_skill() {
 skill_state() {
   if [ ! -f "$1" ]; then
     echo "not installed"
-  elif cmp -s "$skill_file" "$1"; then
-    echo "installed"
-  else
-    echo "old"
+    return
   fi
+  for name in "${skill_file##*/}" $skill_scripts; do
+    cmp -s "$(dirname "$skill_file")/$name" "$(dirname "$1")/$name" || { echo "old"; return; }
+  done
+  echo "installed"
 }
 
 skill() {
   [ $# -eq 1 ] || set -- ""
   case "$1" in
     install)
+      get_skill_scripts
       install_skill "$claude_skill"
       [ ! -d "$HOME/.codex" ] || install_skill "$codex_skill"
       report_client
       ;;
     status)
+      (get_skill_scripts) 2>/dev/null || true # a container that does not run now has no new scripts
       echo "Claude Code: $(skill_state "$claude_skill")"
       echo "Codex: $(skill_state "$codex_skill")"
       ;;

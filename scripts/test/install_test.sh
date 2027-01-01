@@ -100,6 +100,9 @@ case "$*" in
     cp "$SRC/skills/groundcrew/SKILL.md" "$f/tree/skills/groundcrew/"
     echo "GC_VERSION=$(cat "$f/one_version" 2>/dev/null || echo 0.1.0)" > "$f/tree/images.env"
     tar -c -f - -C "$f/tree" . ;;
+  "exec "*" gc-setup skill-files")
+    [ ! -f "$f/no_files" ] || { echo "the container does not answer" >&2; exit 1; }
+    tar -c -f - -C "$SRC" skills/groundcrew/api.sh skills/groundcrew/send.sh ;;
   "exec "*" groundcrew in-broker /usr/local/bin/sandbox-broker portal-link") echo "http://localhost:3300/#link=abc" ;;
   "exec "*" groundcrew in-broker /usr/local/bin/sandbox-broker update-state") cat "$f/numbers" 2>/dev/null || echo "0 0 0 0 0" ;;
   "exec "*" groundcrew "*) echo "in the container: $*"; exit "$(cat "$f/one_exit" 2>/dev/null || echo 0)" ;;
@@ -562,6 +565,22 @@ eq "$code" 0 "exit code of the update"
 eq "$(cat "$folder/images.env")" GC_VERSION=0.2.0 "the version of the command after the update"
 gc install --port 3400
 eq "$code" 2 "exit code of --port"
+# The scripts of the skill come from the container, and not with the files of the command.
+[ ! -e "$folder/skills/groundcrew/api.sh" ] || fail "the files of the command have the scripts of the skill"
+gc skill install
+eq "$code" 0 "exit code of skill install"
+for name in SKILL.md api.sh send.sh; do
+  cmp -s "$src/skills/groundcrew/$name" "$HOME/.claude/skills/groundcrew/$name" || fail "the installed $name is different"
+done
+gc skill status
+has "Claude Code: installed"
+touch "$FAKE/no_files"
+gc skill install
+eq "$code" 1 "exit code of skill install with no answer of the container"
+has "The container did not give the scripts of the skill"
+gc skill status
+has "Claude Code: installed"
+rm "$FAKE/no_files"
 
 new_case "install.sh: the container does not run"
 echo false > "$FAKE/one_gc2"

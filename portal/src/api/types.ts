@@ -634,6 +634,29 @@ export interface AgentGroup {
   whole: boolean;
   agents: Agent[];
 }
+/** What the owner turns on for an own agent. The services have their own lists. */
+export interface OwnRights {
+  macos: boolean;
+  linux: boolean;
+  artifacts: boolean;
+}
+/** A coding agent that runs on the computer of the owner and uses the API of Groundcrew. */
+export interface OwnAgent extends OwnRights {
+  id: string;
+  name: string;
+  created: string;
+  last_use: string;
+  services: string[];
+}
+/** GET api/own-agents. requests: the agents that wait for the owner. */
+export interface OwnAgents {
+  requests: { code: string; name: string; expires: string }[];
+  agents: OwnAgent[];
+  macs: number;
+  linux_machines: number;
+  artifacts_on: boolean;
+}
+
 /** GET api/agents. away: the platforms that do not answer now. */
 export interface Agents {
   groups: AgentGroup[];

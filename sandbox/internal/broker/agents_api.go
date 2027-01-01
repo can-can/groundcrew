@@ -101,6 +101,11 @@ func (a *Admin) agents() AgentsView {
 		}
 	}
 	add(key.PlatformLocal, thisComputer, key.PlatformLocal, thisComputer, true, localAgents)
+	if a.Own != nil {
+		if own := a.Own.Agents.List(); len(own) > 0 {
+			v.Groups = append(v.Groups, ownGroup(own))
+		}
+	}
 	return v
 }
 

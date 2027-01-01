@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { textOf } from "../../api/client.ts";
 import { useArtifacts, useBroker } from "../../api/queries.ts";
 import type { Artifact } from "../../api/types.ts";
+import { isOwn } from "../../lib/access.ts";
 import { ago, artifactKind, count } from "../../lib/format.ts";
 import { inPlatform, taskHref } from "../../rows/labels.tsx";
 import { Empty, OutLink } from "../../ui/basics.tsx";
@@ -21,6 +22,9 @@ export function ArtifactCard({ artifact: a, children }: { artifact: Artifact; ch
         {artifactKind(a.type)}, changed {ago(a.changed, now)}
       </span>
       {children}
+      {a.label?.platform && isOwn({ platform: a.label.platform }) && (
+        <span className="sub">Your comments do not start its agent. Tell the agent to look at them.</span>
+      )}
       {a.working ? (
         <span className="tag run">The agent works</span>
       ) : (

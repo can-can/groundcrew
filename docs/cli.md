@@ -288,11 +288,30 @@ Flags come before the prompt.
 
 | Command | What it does |
 |---|---|
-| `groundcrew skill install` | Copies the skill `groundcrew` to `~/.claude/skills/`, and to `~/.codex/skills/` when `~/.codex` is there. Run it again after an update of Groundcrew. |
+| `groundcrew skill install` | Copies the skill `groundcrew` (its text and the scripts `api.sh` and `send.sh`) to `~/.claude/skills/`, and to `~/.codex/skills/` when `~/.codex` is there. Run it again after an update of Groundcrew. |
 | `groundcrew skill status` | Prints `installed`, `old` or `not installed` for Claude Code and for Codex. |
 | `groundcrew skill show` | Prints the text of the skill. |
 
 Then say to your agent: "Give this task to Groundcrew."
+
+Your agent can also use Groundcrew directly, with no task and no sandbox: say "Connect to
+Groundcrew." It prints a page and a code. Compare the code on the page, select the services, the
+macOS jobs, the Linux jobs and the artifacts that it can use, and click Allow. At the start nothing
+is selected. Change it later on the pages Tools and Machines, and end it there with Remove access.
+Such an agent is an *own agent* (see `CONTEXT.md`). Now this needs macOS: the token is in its keychain.
+
+| Script of the skill | What it does |
+|---|---|
+| `api.sh connect [NAME]` | Asks for a connection, and waits for 5 minutes. `NAME` is the name that you see in the portal. |
+| `api.sh METHOD PATH [-d JSON \| -d @FILE \| -T FILE] [-o FILE]` | One request to the [API](api.md#api-of-the-own-agents) with the token. |
+| `send.sh test PLAN [--only NAME] [--failed-of JOB] [--build-only] [--full-because TEXT]` | Sends a test plan with the changes of this folder, also those with no commit. |
+| `send.sh run`, `send.sh linux` `[--artifact PATH] -- COMMAND` | Sends one command to a Mac or to a Linux machine. |
+| `send.sh wait JOB` | Waits for the end of a job, also during an update of Groundcrew. The exit code is 0 when it passed. |
+| `send.sh files JOB [FOLDER]` | Downloads the log, the reports and the films. |
+
+`GC_URL` is the address of the portal, when it is not `http://localhost:3200`. It can be only an
+address of this computer. `GC_TASK` is the name of the task, when it is not the repository and the
+branch. The scripts change nothing in the repository. A job gets all files that git does not ignore.
 
 `onboard.sh cli` and `skill install` tell the broker which versions are
 installed. The Start page of the portal shows them.

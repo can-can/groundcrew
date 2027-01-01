@@ -97,3 +97,33 @@ test("two workspaces can have an agent with the same name", () => {
   ];
   assert.equal(agentAt({ groups: old }, ["multica", "", "w1"])?.group.name, "Website");
 });
+
+// The own agents run on the computer of the owner, with no sandbox.
+const own: AgentGroup = {
+  platform: "own",
+  title: "Your own agents",
+  scope: "own",
+  name: "Your own agents",
+  whole: false,
+  agents: [agent("0a1b", "Claude Code"), agent("0c2d", "Codex")],
+};
+
+test("all agents has no own agents: the owner selects each one", () => {
+  const all: Access = { ...nobody, all: true };
+  assert.ok(canUse(all, app, "a1") && !canUse(all, own, "0a1b"));
+  const one = withAgent(all, own, "0a1b", true);
+  assert.ok(one.all && canUse(one, own, "0a1b") && !canUse(one, own, "0c2d"));
+  assert.deepEqual(whoTexts(one, { groups: [...groups, own] }), ["All agents", "Claude Code, own agent"]);
+  assert.deepEqual(whoTexts(withAgent(nobody, own, "0a1b", true), { groups: [...groups, own] }), [
+    "Claude Code, own agent",
+  ]);
+});
+
+test("the change from all agents keeps the agents that had the thing, and no others", () => {
+  const all = withAgent({ ...nobody, all: true }, own, "0a1b", true);
+  const service = notAll(all, [...groups, own]);
+  assert.ok(canUse(service, app, "a1") && canUse(service, own, "0a1b") && !canUse(service, own, "0c2d"));
+  // All agents of a code account are also the own agents.
+  const account = notAll({ ...nobody, all: true }, [...groups, own], true);
+  assert.ok(canUse(account, own, "0a1b") && canUse(account, own, "0c2d"));
+});

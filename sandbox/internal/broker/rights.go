@@ -21,13 +21,14 @@ func shortNames(platform string) bool {
 	return false
 }
 
-// listed tells if a list of agent IDs has the agent of k.
+// listed tells if a list of agent IDs has the agent of k. "all" is all agents with a
+// sandbox: for an own agent, the owner turns on each thing.
 func listed(agents []string, k key.Key) bool {
 	id := k.Agent
 	if !shortNames(k.Platform) {
 		id = k.Platform + "/" + k.Agent
 	}
-	return slices.Contains(agents, "all") || k.Agent != "" && slices.Contains(agents, id)
+	return slices.Contains(agents, "all") && k.Platform != key.PlatformOwn || k.Agent != "" && slices.Contains(agents, id)
 }
 
 // splitAgent reads an entry of a list: "bot" or "acme/bot".

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { textOf } from "../../api/client.ts";
 import { useArtifacts, useBroker } from "../../api/queries.ts";
 import type { Job, Label } from "../../api/types.ts";
+import { isOwn } from "../../lib/access.ts";
 import { JobRow } from "../../rows/jobs.tsx";
 import { SandboxRows } from "../../rows/sandboxes.tsx";
 import { Empty, Section } from "../../ui/basics.tsx";
@@ -66,7 +67,9 @@ export function Boxes({ of, jobs, program, noStop }: BoxesProps) {
           error={error}
         />
       )}
-      <Box title="Sandboxes" rows={sandboxes} empty="No sandbox now. The next run makes one." />
+      {!("platform" in of && isOwn(of)) && (
+        <Box title="Sandboxes" rows={sandboxes} empty="No sandbox now. The next run makes one." />
+      )}
       {jobs !== null && (
         <Box
           title="Jobs"

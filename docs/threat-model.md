@@ -24,6 +24,8 @@ tested it.
 - An agent runs only read actions of a connected service, until the owner
   permits more for that service. This write rule is applied. It has unit tests, and
   it was verified from a real sandbox with a service that is not connected.
+- An **own agent** (a coding agent on your computer that uses the API) has no sandbox of
+  Groundcrew. It can use only what you turned on. But with jobs it **can get a GitHub token** (B9).
 - Some parts are built but not verified to the end. The text says "not
   verified" at each of them.
 
@@ -33,6 +35,7 @@ tested it.
 flowchart LR
   owner["Owner browser"]
   caller["Adapter<br/>(groundcrew, Multica, GitHub Issues)"]
+  own["Own agent<br/>(Claude Code of the owner)"]
   mac["Host agent of a Mac or a Linux machine<br/>(optional)"]
 
   subgraph engine["Docker engine"]
@@ -53,6 +56,7 @@ flowchart LR
   owner -- "B1: portal session / pairing / passkey, HTTP, port 3200" --> broker
   owner -- "B7: portal session, HTTP, port 3200" --> broker
   broker -- "B7" --> arts
+  own -- "B9: token of the agent, HTTP, port 3200" --> broker
   caller -- "B2: broker token" --> broker
   sbx -- "B3: run token" --> relay --> broker
   broker -- "B4: API key" --> osb
@@ -92,6 +96,7 @@ of the default bridge, in the range 40000 to 60000
 | **Broker token, OpenSandbox API key** | `secrets/broker_token`, `secrets/opensandbox.env` | Plain files on the host. The broker container has the full `secrets/` folder, read-only. |
 | **The key of the secret store** | `secrets/store_key`: 32 random bytes as 64 hexadecimal characters (`scripts/setup.sh`) | A plain file on the host. The broker reads it at its start (`secretstore/builtin.go`, `ReadKey`). It opens each secret of the built-in store. |
 | **The sessions of the portal** | `/work/home/.settings/sessions.json` in the volume `groundcrew-key-homes` (`sessions.go`) | The broker. The file has the SHA-256 of the token of each session, the name of the browser, sign-in method/source/address, and times. It has no value that signs a browser in. |
+| **The tokens of the own agents** | On the computer of the owner: in the login keychain of macOS. In the broker: only the SHA-256, in `/work/home/.settings/own-agents.json` (`own_agents.go`). | Each program of the same user can ask the keychain for it (B9). The file of the broker has no value that gives access. |
 | **The passkeys of the portal** | `/work/home/.settings/passkeys.json` in the volume `groundcrew-key-homes` (`passkeys.go`) | The broker. Public keys, credential metadata, and per-host random user handles only. Never private keys. |
 
 ## What is inside a run sandbox
@@ -879,6 +884,52 @@ have this boundary: it builds its images from the files that the person has.
 `admin_api.go`). A broker gets also the cookie of the other one, but cannot use it: it knows
 only its own sessions.
 
+### B9. An own agent to the broker
+
+Code: `own_api.go`, `own_agents.go`, `own_files.go`, `own_page.go`, `own_connectors.go`,
+`skills/groundcrew/api.sh`, `skills/groundcrew/send.sh`.
+
+A coding agent on the computer of the owner calls `/v1/` at the address of the portal. It runs as
+the owner, outside of each sandbox of Groundcrew.
+
+What protects it:
+
+- **The owner permits each agent.** The agent shows a code, and the signed-in owner compares it on
+  the page (the way of `pair.go`: 5 minutes, one time). Nothing is selected at the start. "All
+  agents" in the list of a service does not include own agents.
+- **A token for each agent**, 32 random bytes. The broker keeps only the SHA-256. `Remove access`
+  ends it at the next request. It ends also after 30 days with no request. It is not valid for the
+  portal, the run API or the API of the sandboxes.
+- **The token is in the keychain.** `api.sh` gives it to `security` and to `curl` by standard input:
+  it is in no argument, no file and no output. `api.sh` sends it only to this computer.
+- **No web page can call the API.** A request with `Origin` or `Sec-Fetch-Site` gets `403`, before
+  the broker looks at the token. A name other than `localhost` gets `421` (DNS rebinding). The
+  API sends no CORS header.
+- **One folder for each agent and task.** All file requests go through `os.Root`: `..`, a link that
+  leads out, and a pipe do not open. The results of a job go out as a download, never as a page.
+- **The same rules as for a sandbox**: the write rule of the connector and its log, the limits of the
+  jobs, the count of failed tests.
+
+What does not protect it:
+
+- **An agent that can send jobs can get the GitHub token of the job.** It selects the command of the
+  job, and the job has the token as `GH_TOKEN` (B3e). With a GitHub App the token ends after one hour
+  and is only for that repository. With a personal token it has all the rights of that token.
+- **The keychain does not protect against other programs of the same user.** Each of them can run
+  `security` as `api.sh` does.
+- **A program that controls Docker on this computer controls Groundcrew already** (B1, local channel).
+  It can permit itself. So the page with the code protects against a mistake, not against a hostile
+  program that runs as the owner.
+- **The `Host` header is no proof.** It stops a browser. A person on the LAN who reaches the port
+  (`GC_BIND_ADDR`) can write `localhost` there. They still need a token, and there is no TLS.
+- **Text of issues, mails and logs comes from other people.** The agent reads it with the rights of the
+  owner on this computer. Keep the permission questions of the coding agent on.
+- **The level of a service is for all agents.** To let only the own agent write is not possible.
+- **A job gets all files that git does not ignore**, also new ones. `send.sh` prints the names of the
+  new files. It does not know if one is private.
+- **The name of an agent is its own text.** Another program can use the name "Claude Code". The code is
+  the proof.
+
 ### The broker itself
 
 The broker is the centre. A person who controls the broker process has: all
@@ -973,6 +1024,7 @@ Secrets at rest:
 | Attacker | What they get | What stops them |
 |---|---|---|
 | **An agent that follows injected instructions** (text in a web page, an issue, a file of a repository), in a run sandbox | Commands as uid 1000 in that sandbox. The model sign-in of the program (B3d). All files of the work folders and of the key home. All rights of the GitHub token on GitHub during the run (B3e). The read actions of all connected services, and the write or destructive actions of each service where the owner set that level (B3f). 60 web fetches. Ways to send data out: the model host, GitHub, web fetch. Files that stay for the next run of the same key, and, with `groundcrew run --direct`, for the next Claude task of the same agent name. | No route to the broker run API, the portal, OpenSandbox, OpenConnector, the LAN or other sandboxes. No Docker socket. No `secrets/`. No copy of the GitHub token (proxy on, no macOS jobs). No connector token. No refresh token of Codex or Grok. The work folders of other keys are not mounted. |
+| **An own agent that follows injected instructions**, on the computer of the owner | All that the coding agent can do there, which Groundcrew does not limit. In Groundcrew: the services, jobs and artifacts that the owner turned on for it, and with jobs the GitHub token of the job (B9). | The list of the owner, the level of each service, `Remove access`, and the permission questions of the coding agent. |
 | **A malicious dependency** that runs in a sandbox (an npm package, a build script, a test) | The same as the row above. It runs as the same user, with the same files, environment and network. It needs no injected text: a normal `npm install` is enough. | The same as the row above. The package host is `registry.npmjs.org` only, so the code cannot download a second stage from a different host; it can get one from npm or from GitHub. |
 | **A person on the LAN**, default settings | Nothing. The portal is on `127.0.0.1`. The relay and the execd ports are on the gateway address of the Docker bridge. If that address answers from the LAN on the Docker engine in use: not verified. | The bind addresses. And for each port its own authentication: portal sessions/pairing/passkeys, run token, execd token. |
 | **A person on the LAN**, portal opened to the LAN (`GC_BIND_ADDR=0.0.0.0`) | The sign-in page (and can fill the 20 waiting pairing slots for 5 minutes, blocking 6-character code sign-in while other methods still work). With a view of the network traffic: the session cookie or pairing exchange, because there is no TLS; then full portal control (B1). With `--admin-open`: full portal control at once. | No fixed key to guess; explicit owner approval for pairing codes, one-time links, or passkeys, when the traffic is not visible to them. |
@@ -985,6 +1037,8 @@ Secrets at rest:
 
 Each item was checked in the code.
 
+- **The own agents work only on macOS**, and only on the computer with Docker. The scripts store no
+  token on Linux.
 - **No real connection of a connector service was made.** The write rule
   was verified from a real sandbox with a service that is not connected; a
   connection with an API key or an OAuth app is not verified.
@@ -1070,6 +1124,9 @@ Each item was checked in the code.
   computer.
 - Keep backups of `secrets/` and of the volumes in different places. The
   key of the secret store is in `secrets/`, and its secrets are in a volume.
+- Turn on jobs for an own agent only when you would also give it the GitHub token of the
+  repository. Connect GitHub with a GitHub App: its token for a job ends after one hour. Remove the
+  access of an agent that you do not use.
 - Look at the page "Sign-ins and keys". Delete a file that it names, and renew a key before
   its end.
 - On the page Settings, sign a browser out when you do not know it.

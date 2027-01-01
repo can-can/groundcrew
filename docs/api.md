@@ -6,13 +6,14 @@ starts runs with the token of the broker. The adapter of a task platform, for
 example Multica, has its own token, and the broker sends it events and calls. See
 [Adapters of task platforms](#adapters-of-task-platforms-gc-adapterv1).
 
-The broker has three HTTP surfaces. Each one has its own port and its own
-authentication.
+The broker has four HTTP surfaces. Each one has its own authentication. The last two
+have the same port.
 
 | Surface | Who calls it | Port in the broker | How to reach it | Authentication |
 |---|---|---|---|---|
 | Run API | An adapter | 8090 | `http://broker:8090`, only on the compose network `groundcrew_default`. The port is not published. | Header `X-GC-Token` |
 | Sandbox API | A program in a sandbox | 8091 | `$GC_JOBS_URL` in the sandbox. This is the relay on the bridge gateway, port 18081. | `Authorization: Bearer $GC_JOBS_TOKEN` (one token for each run) |
+| API of the own agents | A coding agent on the computer of the owner | 8092, only below `/v1/` | `http://localhost:3200/v1/` on the Docker host | `Authorization: Bearer <token>` (one token for each agent that the owner permitted) |
 | Portal API | The browser of the owner | 8092 | `http://localhost:3200` on the Docker host (`GC_BIND_ADDR`, `GC_PAGE_PORT`) | Session cookie (from a one-time link, a 6-character code, or a passkey); local Unix socket inside the broker container for host commands |
 
 A fourth listener (port 8093, TLS) is for the host agents of the Macs. It is
@@ -27,6 +28,7 @@ Contents:
 
 - [Run API](#run-api)
 - [Sandbox API](#sandbox-api)
+- [API of the own agents](#api-of-the-own-agents)
 - [Portal API](#portal-api)
 - [Write an adapter](#write-an-adapter)
 - [Names](#names)
@@ -1228,7 +1230,8 @@ of 40 characters), `cmd` (runs with `bash -lc` in the repository),
 most), `test_account`, and `test` (in place of `cmd`, only for a macOS job) for a test plan: `plan`
 (its path), `select` (a part of the tests), `build_only`, `commit`, `dirty` and
 `full_because` (one line of 500 bytes at most: the reason for a full plan while
-a test of it is known to fail).
+a test of it is known to fail). `failed_of` (a job ID) in the place of `select` runs only the
+tests that failed or did not run in that job of the same key and the same plan.
 
 The job (`Job`): `id`, `os`, `state` (`queued`, `running`, `passed`, `failed`,
 `cancelled`), `position`, `exit_code`, `error`, `host`, `repo`, `cmd`, `dir`
@@ -1277,6 +1280,52 @@ and have settings of that setup in the code (for example a fixed voice).
   `{"tool":"search_screens"|"search_flows"|"search_sections","arguments":{...}}`,
   `GET /v1/mobbin/image?url=...`. Needs `--mobbin-agents` (agent IDs, or
   `all`) and a Mobbin sign-in by the owner in the portal.
+
+---
+
+## API of the own agents
+
+Code: `own_api.go`, `own_files.go`, `own_connectors.go`, `own_agents.go`. An own agent is a
+coding agent on the computer of the owner, for example Claude Code. It uses the same services as
+a sandbox, but no sandbox and no run starts. The skill `groundcrew` has two scripts for this API
+([docs/cli.md](cli.md#the-skill-for-your-coding-agent)).
+
+The address is the address of the portal. It answers only at the names `localhost`, `127.0.0.1`
+and `::1` (`421` for others), and never a browser: a request with the header `Origin` or
+`Sec-Fetch-Site` gets `403`.
+
+| Header | Value |
+|---|---|
+| `Authorization` | `Bearer <token>`. Not for `POST /v1/access` |
+| `X-Groundcrew-Task` | The name of the task, 200 bytes at most. Jobs, counts of failed tests and artifacts of one name belong together, and the page Tasks shows them as one task. |
+
+| Method, path | What it does |
+|---|---|
+| `POST /v1/access` | Asks for a token. Body `{"agent":"Claude Code"}`: the answer is `{"code","secret","page","expires_in"}`. The owner compares `code` on the page. Body `{"secret":"..."}`: the answer is `{"state":"waiting"\|"refused"\|"expired"}`, or, one time, `{"state":"allowed","token":"..."}`. |
+| `GET /v1/me` | What the agent can use now: `services` (with `level`), `macos_jobs`, `macs`, `linux_jobs`, `linux_machines`, `artifacts`, `artifact_folder`, and `ends` |
+| `/v1/connector/...` | As [in a sandbox](#connector-proxy-v1connector), with the same write rule and the same log |
+| `POST /v1/jobs`, `GET /v1/jobs`, `POST /v1/jobs/{id}/cancel` | As [in a sandbox](#macos-jobs-and-linux-jobs). `409` also when no machine is connected |
+| `GET /v1/jobs/{id}?wait=300` | The job, at its end or after that number of seconds (300 at most). When the broker stops, it answers earlier, and the job continues. |
+| `GET /v1/jobs/{id}/files/` | `{"files":[{"path","size"}],"more":false}`: the results of the job |
+| `GET /v1/jobs/{id}/files/{path}` | One file, also in parts (`Range`). The broker deletes the results 7 days after the end of the job. |
+| `POST /v1/artifacts/{tool}` | As [in a sandbox](#artifacts-post-v1artifactstool). A comment of the owner does not start the agent. |
+| `PUT /v1/artifacts/files/{path}` | Stores a file of an artifact: 512 MiB for one file, 2 GiB for a task. `{path}` is below the folder of the task, or `root` of an artifact without the first `/`. |
+
+Errors are `{"error":"..."}`, and the text says what the owner can turn on, and where.
+
+| Status | When |
+|---|---|
+| `400` | The name of the task is not there, or the request is not correct |
+| `401` | No token, a wrong token, the owner removed the access, or no request for 30 days |
+| `403` | The owner did not permit this |
+| `404` | No such job or file of this agent and this task |
+| `413` | The file is too large |
+| `429` | 20 agents wait for the owner, or a limit of the jobs |
+| `503` | This Groundcrew does not have the connector or the artifacts |
+
+The broker keeps the SHA-256 of each token, the rights and the names of the tasks in
+`/work/home/.settings/own-agents.json` (`--own-agents-file`). The rights for services are in the
+list of each [service](#who-can-use-a-service).
 
 ---
 
@@ -1592,6 +1641,21 @@ computer:
 | `scope`, `name` | The ID and the name of the workspace |
 | `whole` | `true` when the owner can select the group. It is `false` for an adapter that gives only the name of the workspace |
 | `agents` | For each agent `agent` (its ID), `name`, `ref` (its value in the lists of the owner), `old` (a short name in lists of an older version) and `skills` (the names of the skills that its next run gets) |
+
+#### The own agents
+
+Code: `own_page.go`. They are for the pages Connect, Tools and Machines. Each one needs a session.
+
+| Method | Path | What it does |
+|---|---|---|
+| `GET` | `/api/own-agents` | `requests` (`code`, `name`, `expires`): the agents that wait. `agents`: those with access (`id`, `name`, `created`, `last_use`, `macos`, `linux`, `artifacts`, `services`). Also `macs`, `linux_machines` and `artifacts_on`. |
+| `POST` | `/api/own-agents/allow` | Body `{"code":"...","macos":false,"linux":false,"artifacts":false,"services":["linear"]}`. `204`, or `404` when no agent waits with this code. |
+| `POST` | `/api/own-agents/refuse` | Body `{"code":"..."}`. `204`. |
+| `POST` | `/api/own-agents/{id}/rights` | Body: `macos`, `linux`, `artifacts`. Good from the next request. `204`. |
+| `POST` | `/api/own-agents/{id}/remove` | Ends the access at once. Jobs that run continue. `204`. |
+
+In the list of a service, an own agent is `{"platform":"own","scope":"own","agent":"<id>"}`. `all`
+has no own agents: the owner selects each one.
 
 #### MCP servers
 

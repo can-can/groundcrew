@@ -186,8 +186,8 @@ func (s *JobService) noteTests(jr *jobRun, r *testplan.Results) {
 	case len(stopped) > 0:
 		jr.job.Next = stoppedText(stopped) + " " + askText
 	case len(mine) > 0:
-		jr.job.Next = fmt.Sprintf("find the cause, correct it, then run only what failed: macos-run test -C <repo> %s --failed-of %s. The broker refuses the full plan until these tests pass.",
-			jr.spec.Test.Plan, jr.job.ID)
+		jr.job.Next = fmt.Sprintf("find the cause, correct it, then run only what failed: %s %s --failed-of %s. The broker refuses the full plan until these tests pass.",
+			testCommand(jr.grant.Key), jr.spec.Test.Plan, jr.job.ID)
 		if len(close) > 0 {
 			jr.job.Next += fmt.Sprintf(" Failed %d times in a row: %s. After %d failures the broker takes no more runs of a test until a person answers on the issue.",
 				tries[close[0]].Fails, names(close), MaxTestTries)
@@ -289,11 +289,11 @@ func (s *JobService) askPerson(tok string, sp JobSpec) error {
 }
 
 // checkFull refuses the full plan while a test of it is known to fail. Holds s.mu.
-func (s *JobService) checkFull(owner string, sp JobSpec) error {
+func (s *JobService) checkFull(k key.Key, sp JobSpec) error {
 	if sp.Test == nil || !sp.Test.full() || sp.Test.FullBecause != "" {
 		return nil
 	}
-	tries := s.tries[planOf(owner, sp)]
+	tries := s.tries[planOf(k.ID(), sp)]
 	if len(tries) == 0 {
 		return nil
 	}
@@ -307,8 +307,8 @@ func (s *JobService) checkFull(owner string, sp JobSpec) error {
 	if len(jobs) > 1 {
 		how += " (then the same with " + strings.Join(jobs[1:min(len(jobs), 4)], ", ") + "), or --only NAME for each test"
 	}
-	return jobErr(409, "the full plan waits, because these tests failed and did not pass since: %s. Correct the cause, then run only them: macos-run test -C <repo> %s %s. When they pass, run the full plan one time. If such a test is not in the plan now, or if you must have a full run for a different reason, add --full-because \"REASON\".",
-		names(tries.sorted()), sp.Test.Plan, how)
+	return jobErr(409, "the full plan waits, because these tests failed and did not pass since: %s. Correct the cause, then run only them: %s %s %s. When they pass, run the full plan one time. If such a test is not in the plan now, or if you must have a full run for a different reason, add --full-because \"REASON\".",
+		names(tries.sorted()), testCommand(k), sp.Test.Plan, how)
 }
 
 // savedTries gives the counts for state.json, without the old ones. Holds s.mu.
