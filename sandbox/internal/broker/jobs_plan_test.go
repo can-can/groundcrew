@@ -364,7 +364,7 @@ touch "$HOME/here-$N"; for i in $(seq 100); do [ -e "$HOME/here-1" ] && [ -e "$H
 		if got := readTestSummary(rootOf(t, jrs[i].dir)); got != fmt.Sprintf("place %d: 3 passed, 0 failed", i+1) {
 			t.Errorf("summary %q", got)
 		}
-		text := formatWakeInstruction(jrs[i].grant.Key, "", []pendingJob{{job: jrs[i].job, dir: jrs[i].dir}})
+		text := formatWakeInstruction(jrs[i].grant.Key, "", []pendingJob{{job: jrs[i].job, dir: jrs[i].dir}}, nil)
 		if !strings.Contains(text, "3 passed, 0 failed") || !strings.Contains(text, "artifacts/test/report.html") {
 			t.Errorf("the wake-up has no summary:\n%s", text)
 		}

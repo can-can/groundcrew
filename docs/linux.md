@@ -90,7 +90,8 @@ These parts are the same as for a Mac: a job continues when the connection break
 when the broker starts again and when the host agent starts again; a job that ended
 because of a fault of the machine runs a second time, but not a job that filled the
 disk itself (`docs/macos.md`, "A fault of the Mac is not a result of the job"); the
-agent wakes up when all its jobs are done, the macOS jobs and the Linux jobs together.
+agent wakes up when all its jobs are done, the macOS jobs and the Linux jobs together,
+or some minutes after one failed (`docs/macos.md`, "When the agent wakes up").
 
 ## Problems
 

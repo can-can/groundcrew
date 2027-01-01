@@ -44,7 +44,7 @@ your answers. One thing has one name.
 - A **task** has one **sandbox** and one or more **runs**. The next run of the
   same task continues in the same sandbox.
 - A **run** can send **macOS jobs** and **Linux jobs**. When all jobs of a task are done, the agent
-  starts again.
+  starts again. When one fails and the others do not end soon, the agent starts before their end.
 - A comment of the owner on an **artifact** starts the next run of its task.
 - An **own agent** names its **task**, by default with the repository and the branch. Such a task has
   jobs and artifacts, but no sandbox and no run, so no comment starts it. "All agents" in the list of

@@ -37,7 +37,7 @@ const (
 	DefaultMaxActivePolls = 5
 	jobsDirName           = ".macos-jobs"
 
-	asyncOnlyMsg = "macos-run and linux-run are async-only: end your turn now (do not call wait, sleep, or poll status/list); the broker will wake you automatically when all queued jobs for this issue finish"
+	asyncOnlyMsg = "macos-run and linux-run are async-only: end your turn now (do not call wait, sleep, or poll status/list); the broker will wake you automatically when all queued jobs for this issue finish, or soon after one fails"
 
 	// Keep wake-up instructions bounded so platforms with small limits accept them.
 	maxWakeInstructionBytes = 12000
@@ -46,6 +46,14 @@ const (
 	wakeAttempts            = 3
 	wakePause               = 30 // backoffs, after that many tries
 	defaultWakeBackoff      = 2 * time.Second
+
+	// A job that failed wakes the agent before the other jobs of the task end
+	// (wakeFailed). failWakeWait is the time for the others to end too: the jobs of one
+	// change often fail together, and then the agent starts one time for all of them.
+	// failWakeGap is the shortest time between two such wake-ups of a task: with the
+	// first failure, the agent has work to do and can cancel the other jobs.
+	failWakeWait = 2 * time.Minute
+	failWakeGap  = 10 * time.Minute
 )
 
 // Job states.
@@ -154,7 +162,7 @@ type Job struct {
 	Ended     time.Time `json:"ended,omitzero"`
 	TimeoutS  int       `json:"timeout_s"`
 	Artifacts []string  `json:"artifacts,omitempty"`
-	// Wake tells if the broker wakes the run when its jobs are done (a run of a
+	// Wake tells if the broker wakes the run for the results of its jobs (a run of a
 	// platform with async_wake). A run with no wake-up waits with "macos-run wait".
 	Wake bool `json:"wake"`
 	// Attempt is 2 when the broker runs the job a second time after a fault
@@ -227,8 +235,8 @@ type JobService struct {
 	// TestAccounts gives the tokens for JobSpec.TestAccount (nil: off).
 	TestAccounts *TestAccounts
 	Tick         time.Duration // dispatcher step (default 1 s)
-	// Platforms wakes the agent of a task when all its jobs end and tells if a
-	// person answered on the task (nil: no wake-ups and no test try limit).
+	// Platforms wakes the agent of a task when all its jobs end, or soon after one
+	// failed, and tells if a person answered on the task (nil: no wake-ups and no test try limit).
 	Platforms *Platforms
 	// MaxActivePolls limits status/list calls per run token while its owner
 	// has >=1 active job (default DefaultMaxActivePolls).
@@ -261,6 +269,9 @@ type JobService struct {
 	unsent map[string][][]pendingJob
 	// wakeKeys has the run key of each owner in pending and unsent.
 	wakeKeys map[string]key.Key
+	// failWoke has the time of the last wake-up of wakeFailed for each owner with jobs
+	// that are not done.
+	failWoke map[string]time.Time
 	jobs     map[string]*jobRun
 	queue    []*jobRun
 	wake     chan struct{}
@@ -282,6 +293,7 @@ func (s *JobService) init() {
 		s.pending = map[string][]pendingJob{}
 		s.unsent = map[string][][]pendingJob{}
 		s.wakeKeys = map[string]key.Key{}
+		s.failWoke = map[string]time.Time{}
 		s.jobs = map[string]*jobRun{}
 		s.lastStart = map[string]time.Time{}
 		s.heldMac = map[string]string{}
@@ -857,6 +869,9 @@ func (s *JobService) finish(jr *jobRun, state string, exit *int, msg string) {
 	s.writeResult(jr)
 	close(jr.doneCh)
 	defer s.save()
+	if s.activeCount(jr.owner) == 0 {
+		delete(s.failWoke, jr.owner)
+	}
 	if state == JobPassed && s.Passed != nil {
 		s.Passed(jr.job.Host)
 	}
@@ -880,6 +895,49 @@ func (s *JobService) wakeIfDone(k key.Key) {
 	batch := s.pending[owner]
 	delete(s.pending, owner)
 	s.send(k, batch)
+}
+
+// wakeFailed wakes the agents that have a failed job while other jobs of their task
+// wait or run (wakeIfDone does the rest). The wake-up has all results that the agent
+// does not have yet, and the next one has only the later results. It uses only times
+// that are in the saved state, so it goes on after a broker start.
+func (s *JobService) wakeFailed(ctx context.Context, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return // the broker stops: the next one sends it
+	}
+	sent := false
+	for owner, batch := range s.pending {
+		// The results are in the order of their ends.
+		i := slices.IndexFunc(batch, func(p pendingJob) bool { return p.job.State == JobFailed })
+		if i < 0 || now.Sub(batch[i].job.Ended) < failWakeWait || now.Sub(s.failWoke[owner]) < failWakeGap {
+			continue
+		}
+		if k := s.wakeKeys[owner]; s.wakesUp(k) && s.activeCount(owner) > 0 {
+			delete(s.pending, owner)
+			s.failWoke[owner] = now
+			s.send(k, batch)
+			sent = true
+		}
+	}
+	if sent {
+		s.save()
+	}
+}
+
+// notDone gives the jobs of the run key k that wait or run, the oldest first.
+func (s *JobService) notDone(k key.Key) []Job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Job
+	for _, jr := range s.jobs {
+		if jr.owner == k.ID() && !jr.job.done() {
+			out = append(out, jr.job)
+		}
+	}
+	slices.SortFunc(out, func(x, y Job) int { return x.Queued.Compare(y.Queued) })
+	return out
 }
 
 // send starts a wake-up. Holds s.mu.
@@ -920,7 +978,7 @@ func (s *JobService) sendWake(k key.Key, batch []pendingJob) {
 	ev := WakeEvent{
 		ID:   jobsWakeID(k, batch),
 		Type: adapter.JobsCompleted,
-		Text: formatWakeInstruction(k, s.WorkRoot, batch),
+		Text: formatWakeInstruction(k, s.WorkRoot, batch, s.notDone(k)),
 		Done: done,
 	}
 	backoff := s.WakeBackoff
@@ -951,9 +1009,31 @@ func (s *JobService) sendWake(k key.Key, batch []pendingJob) {
 	})
 }
 
-// formatWakeInstruction makes the text of the wake-up of k. Parts of it come from the
+// notDoneText tells the agent which jobs of its task did not end, and how to cancel
+// them ("": all ended).
+func notDoneText(jobs []Job) string {
+	if len(jobs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\nJobs of this task that did not end yet:\n")
+	for _, j := range jobs {
+		prog := "macos-run"
+		if j.OS == osLinux {
+			prog = "linux-run"
+		}
+		cmd := strings.Join(strings.Fields(cleanWakeText(j.Cmd)), " ")
+		fmt.Fprintf(&b, "- Job %s: %s (%s). To cancel it: %s cancel %s\n", j.ID, j.State, safetext.Cut(cmd, 80), prog, j.ID)
+	}
+	b.WriteString("The broker does not cancel them. Cancel each one whose result has no use now, for example because it tests a commit that you will change. " +
+		"Do not wait or poll for the others: the broker wakes you again with their results.\n")
+	return b.String()
+}
+
+// formatWakeInstruction makes the text of the wake-up of k for the jobs of batch. rest
+// has the jobs of k that are not done. Parts of the text come from the
 // results folders of the jobs. When a folder does not open, the text has no such parts.
-func formatWakeInstruction(k key.Key, workRoot string, batch []pendingJob) string {
+func formatWakeInstruction(k key.Key, workRoot string, batch []pendingJob, rest []Job) string {
 	dirs := make([]*os.Root, len(batch))
 	for i, pj := range batch {
 		if d, err := openTaskFolder(k, pj.dir, workRoot); err == nil {
@@ -966,11 +1046,17 @@ func formatWakeInstruction(k key.Key, workRoot string, batch []pendingJob) strin
 	if slices.ContainsFunc(batch, func(p pendingJob) bool { return p.job.OS == osLinux }) {
 		intro = adapter.JobsWakeIntro
 	}
-	fmt.Fprintf(&hdr, intro+"%d job(s)). Inspect the results and artifacts below and continue your work.\n", len(batch))
+	fmt.Fprintf(&hdr, intro+"%d job(s)). ", len(batch))
+	if len(rest) > 0 {
+		fmt.Fprintf(&hdr, "%d other job(s) of this task did not end yet. ", len(rest))
+	}
+	hdr.WriteString("Inspect the results and artifacts below and continue your work.\n")
+	more := notDoneText(rest)
+	hdr.WriteString(more)
 
 	summaries := make([]string, len(batch))
-	maxTestSummary := min(1500, 5400/max(len(batch), 1)) // six jobs must fit
-	maxNext := min(1500, 4200/max(len(batch), 1))
+	maxTestSummary := min(1500, max(5400-len(more)/2, 0)/max(len(batch), 1)) // six jobs must fit
+	maxNext := min(1500, max(4200-len(more)/2, 0)/max(len(batch), 1))
 	summaryBytes := hdr.Len()
 	for i, pj := range batch {
 		j := pj.job
@@ -1134,6 +1220,7 @@ func (s *JobService) Run(ctx context.Context) {
 	defer t.Stop()
 	for {
 		s.dispatch(ctx)
+		s.wakeFailed(ctx, time.Now())
 		select {
 		case <-ctx.Done():
 			return

@@ -29,7 +29,7 @@ Async flow: send the job(s) you need (macos-run test or submit), then do what
 the "next:" line says:
 - A wake-up comes: end your turn immediately. Do NOT call wait, do NOT sleep,
   and do NOT poll status/list. The broker wakes you automatically when all
-  queued macOS jobs for this issue finish.
+  queued macOS jobs for this issue finish, or soon after one fails.
 - "this run gets no wake-up": wait for the result with macos-run wait ID.
 Do NOT invoke macos-run from subagents.
 
@@ -94,7 +94,7 @@ Example:
 `
 
 func asyncWaitErr() error {
-	return errors.New(prog() + " is async-only: end your turn after submit (do not call wait, sleep, or poll status/list); the broker will wake you automatically when all queued " + kind() + " for this issue finish")
+	return errors.New(prog() + " is async-only: end your turn after submit (do not call wait, sleep, or poll status/list); the broker will wake you automatically when all queued " + kind() + " for this issue finish, or soon after one fails")
 }
 
 type job struct {
@@ -281,7 +281,7 @@ func (c *client) send(top string, sp map[string]any, stdout, stderr io.Writer) e
 		return err
 	}
 	fmt.Fprintln(stdout, j.ID)
-	next := "end your turn now (do not poll status/list or sleep); the broker will wake you automatically when all queued " + kind() + " for this issue finish"
+	next := "end your turn now (do not poll status/list or sleep); the broker will wake you automatically when all queued " + kind() + " for this issue finish, or soon after one fails"
 	if !j.Wake {
 		next = "this run gets no wake-up: wait for the result with: " + prog() + " wait " + j.ID
 	}
@@ -343,10 +343,10 @@ func report(j job, w io.Writer) int {
 	}
 	switch j.State {
 	case "queued":
-		fmt.Fprintf(w, "job %s: queued, position %d. End your turn now; the broker will wake you automatically when all queued %s for this issue finish.\n", j.ID, j.Position, kind())
+		fmt.Fprintf(w, "job %s: queued, position %d. End your turn now; the broker will wake you automatically when all queued %s for this issue finish, or soon after one fails.\n", j.ID, j.Position, kind())
 		return 2
 	case "running":
-		fmt.Fprintf(w, "job %s: running on %s since %s. Log: %s. End your turn now; the broker will wake you automatically when all queued %s for this issue finish.\n",
+		fmt.Fprintf(w, "job %s: running on %s since %s. Log: %s. End your turn now; the broker will wake you automatically when all queued %s for this issue finish, or soon after one fails.\n",
 			j.ID, j.Host, j.Started.Format(time.TimeOnly), filepath.Join(j.Dir, "log.txt"), kind())
 		return 2
 	}

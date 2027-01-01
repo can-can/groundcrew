@@ -258,6 +258,23 @@ A job that is cancelled, or that is at its time limit, is stopped in the
 VM. A job that no broker follows (after a loss of the saved state, for
 example) is stopped and removed when the next job starts alone in that VM.
 
+### When the agent wakes up
+
+- **All jobs of the task ended.** The agent wakes up one time, with all results.
+- **A job failed, and other jobs of the task wait or run.** The broker waits 2 minutes:
+  the jobs of one change often fail together, and then one wake-up has all of them. After
+  that, the agent wakes up with the results that are there. The text names the jobs that
+  did not end and the command to cancel each one (`macos-run cancel ID`,
+  `linux-run cancel ID`). The broker cancels none of them: the agent decides.
+- **The jobs that the agent did not cancel** give a later wake-up, with only their
+  results. Each result comes one time. A cancelled job gives no wake-up.
+- Between two wake-ups before the end of all jobs there are 10 minutes or more, so jobs
+  that fail one after the other do not start the agent each time. The end of the last
+  job does not wait for this.
+
+A start of the broker does not change these times. Code: `wakeIfDone` and
+`wakeFailed` in `jobs.go`.
+
 ### A fault of the Mac is not a result of the job
 
 The broker knows these faults of a Mac:
@@ -884,7 +901,7 @@ from `.env` if you added it). With no Mac, the broker does not listen on port
   name of the platform before it, for example `github-issues/reviewer`.
 - **The wake-up after a job needs a task platform.** With an adapter for Multica or
   GitHub issues, an agent sends a job and ends its turn; the adapter wakes the agent
-  when the jobs of the issue are done. A run with no wake-up (for example a task of
+  when the jobs of the issue are done, or some minutes after one failed. A run with no wake-up (for example a task of
   `groundcrew run`) waits for the result with `macos-run wait <ID>`; the
   text of `macos-run submit` says which of the two applies.
 - **Clean-up of build VMs.** The broker stops a build VM that is idle. It

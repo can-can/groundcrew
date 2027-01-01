@@ -29,7 +29,7 @@ start containers). Do all other work in your sandbox. Jobs wait in a queue.
 Async flow: send the job(s) you need, then do what the "next:" line says:
 - A wake-up comes: end your turn immediately. Do NOT call wait, do NOT sleep,
   and do NOT poll status/list. The broker wakes you automatically when all
-  queued jobs for this issue finish.
+  queued jobs for this issue finish, or soon after one fails.
 - "this run gets no wake-up": wait for the result with linux-run wait ID.
 Do NOT invoke linux-run from subagents.
 

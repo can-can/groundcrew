@@ -115,7 +115,7 @@ func ReadManifest(b []byte) (Manifest, error) {
 
 // The types of an event.
 const (
-	JobsCompleted     = "jobs.completed"     // each job of the task that the agent waits for ended
+	JobsCompleted     = "jobs.completed"     // each job of the task ended, or one failed some minutes ago
 	LimitReset        = "limit.reset"        // the program of the task can run again
 	ArtifactCommented = "artifact.commented" // a person wrote on a page of the task
 )
