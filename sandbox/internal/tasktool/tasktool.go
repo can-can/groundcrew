@@ -82,6 +82,20 @@ const (
 	ArgNew               = "new"
 )
 
+// Limits for the attachments of one command. gc-task checks them before it sends a file,
+// and the broker checks them again. 20 is enough for the pictures and videos of a large
+// report, and the files still go to the task platform in the time of one command.
+const (
+	MaxFiles      = 20
+	MaxFileBytes  = 50 << 20
+	MaxTotalBytes = 100 << 20
+)
+
+// LimitText gives the limits for a help text or an error.
+func LimitText() string {
+	return fmt.Sprintf("at most %d attachments, %d MB each and %d MB together", MaxFiles, MaxFileBytes>>20, MaxTotalBytes>>20)
+}
+
 // Request is one operation. Task is "" for the task of the run.
 type Request struct {
 	Op    Op
@@ -121,6 +135,12 @@ var opOrder = []Op{Show, Comments, Comment, Outcome, History, Status, Wake, File
 
 const pictureHelp = "\nTo show a picture in the text, attach it and link it in the file: --attach a.png, and ![name](./a.png) in the text. The link gets the address of the attached file."
 
+var (
+	commentLimit = "\nOne comment can have " + LimitText() + ". The text of --file does not count. Send more files in a second comment."
+	createLimit  = "\nOne task can have " + LimitText() + ". The text of --file does not count. Add more files with gc-task comment."
+	attachLimit  = "\nOne command can have " + LimitText() + ". For more files, run it again."
+)
+
 var specs = map[Op]opSpec{
 	Show: {
 		opts: map[string]optSpec{
@@ -155,7 +175,7 @@ var specs = map[Op]opSpec{
 		},
 		aliases: map[string]string{"parent": "reply-to", "content-file": "file", "attachment": "attach"},
 		summary: "- `gc-task comment [TASK] --file PATH [--reply-to ID] [--attach PATH]... [--steer RUN]... [--steer-active]` — post a comment from a file in your work folder. Repeat `--attach` for more files.",
-		detail:  "Usage: gc-task comment [TASK] --file PATH [--reply-to ID] [--attach PATH]... [--steer RUN]... [--steer-active]\nWrite the comment body to a UTF-8 file in your work folder and pass --file PATH. Pass --reply-to ID to reply in a thread. Repeat --attach for files, --steer for active runs, or --steer-active for all active runs you can steer." + pictureHelp,
+		detail:  "Usage: gc-task comment [TASK] --file PATH [--reply-to ID] [--attach PATH]... [--steer RUN]... [--steer-active]\nWrite the comment body to a UTF-8 file in your work folder and pass --file PATH. Pass --reply-to ID to reply in a thread. Repeat --attach for files, --steer for active runs, or --steer-active for all active runs you can steer." + commentLimit + pictureHelp,
 	},
 	Outcome: {
 		opts: map[string]optSpec{
@@ -196,7 +216,7 @@ var specs = map[Op]opSpec{
 	},
 	Attach: {
 		summary: "- `gc-task attach PATH...` — attach one or more files from your work folder to your chat reply (chat only).",
-		detail:  "Usage: gc-task attach PATH...\nAttach one or more files in your work folder to your reply in a chat. For a task, use gc-task comment --attach PATH.",
+		detail:  "Usage: gc-task attach PATH...\nAttach one or more files in your work folder to your reply in a chat. For a task, use gc-task comment --attach PATH." + attachLimit,
 	},
 	Find: {
 		opts: map[string]optSpec{
@@ -257,7 +277,7 @@ var specs = map[Op]opSpec{
 		},
 		aliases: map[string]string{"description-file": "file", "attachment": "attach"},
 		summary: "- `gc-task create --title TEXT [--file PATH] [--status KEY] [--priority P] [--assignee NAME | --assignee-id ID] [--parent TASK] [--stage N] [--project ID] [--blocked-by TASK]... [--attach PATH]... [--no-start]` — create a task or sub-task.",
-		detail:  "Usage: gc-task create --title TEXT [--file PATH] [--status KEY] [--priority P] [--assignee NAME | --assignee-id ID] [--parent TASK] [--stage N] [--project ID] [--blocked-by TASK]... [--attach PATH]... [--no-start]\nCreate a task. Put multi-line descriptions in a UTF-8 file and pass --file PATH." + pictureHelp,
+		detail:  "Usage: gc-task create --title TEXT [--file PATH] [--status KEY] [--priority P] [--assignee NAME | --assignee-id ID] [--parent TASK] [--stage N] [--project ID] [--blocked-by TASK]... [--attach PATH]... [--no-start]\nCreate a task. Put multi-line descriptions in a UTF-8 file and pass --file PATH." + createLimit + pictureHelp,
 	},
 	Doc: {
 		summary: "- `gc-task doc find [WORDS] [--limit N] | get ID | create --title TEXT --file PATH [--folder ID] [--note TEXT] | edit ID (--old TEXT | --old-file PATH) (--new TEXT | --new-file PATH) [--note TEXT]` — read and change the documents of the workspace, its shared knowledge. Make a new one only when your instructions ask for it.",
@@ -311,7 +331,7 @@ var docAliases = map[string]string{"content-file": "file", "message": "note"}
 // Help returns all operations as Markdown lines, plus the mention and file rules.
 func Help() string {
 	var b strings.Builder
-	b.WriteString("Use `gc-task` for all task platform actions. Reading operations always return JSON. Write comment or description text to a UTF-8 file in your work folder and pass `--file PATH`. A mention `[@Name](mention://agent/ID)` starts that agent.\n\n")
+	b.WriteString("Use `gc-task` for all task platform actions. Reading operations always return JSON. Write comment or description text to a UTF-8 file in your work folder and pass `--file PATH`. A mention `[@Name](mention://agent/ID)` starts that agent. One command can have " + LimitText() + ".\n\n")
 	for _, op := range opOrder {
 		b.WriteString(specs[op].summary)
 		b.WriteByte('\n')

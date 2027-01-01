@@ -616,7 +616,7 @@ func TestE2EBrokerAndAdapter(t *testing.T) {
 	}
 
 	// 2. Replace the broker mid-call (after adapter received the call and before its answer)
-	// on a fresh run so the per-run 5-file limit is not exhausted by the operations above.
+	// on a fresh run.
 	env.cur.manager.EndRun(startedRun.ID)
 	replaceKey := key.Key{Platform: "acme", Scope: "ws-1", Agent: "ag-1", Kind: key.KindTask, TaskID: "T-2"}
 	replaceRun, err := env.cur.manager.StartRun(context.Background(), wire.RunRequest{
