@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -217,7 +218,7 @@ func TestInvalidSeedRefused(t *testing.T) {
 	if e.readStore("grok.json") != string(good) {
 		t.Fatal("current login changed")
 	}
-	if n := strings.Count(e.logs.String(), "\n"); n != 1 {
+	if n := e.lines(); n != 1 {
 		t.Fatalf("want 1 log line, got %d: %q", n, e.logs.String())
 	}
 }
@@ -708,12 +709,13 @@ func TestLogRuleRepeatsHourly(t *testing.T) {
 	e.svc.Now = func() time.Time { return now }
 	e.answer(nil, errNoRenew)
 	e.putSecret("codex_auth.json", lcCodexLogin(t, lcNow, lcNow.Add(5*time.Hour), nil))
+	log.Print("run r1 not streamed within 2m0s; ending it") // of an earlier test
 	for range 60 {
 		e.tick()
 		now = now.Add(time.Minute)
 	}
 	if e.reqs.Load() < 3 || e.lines() != 1 {
-		t.Fatalf("want 1 line, got %d after %d renewals", e.lines(), e.reqs.Load())
+		t.Fatalf("want 1 line, got %d after %d renewals: %q", e.lines(), e.reqs.Load(), e.logs.String())
 	}
 	for range 16 {
 		e.tick()
@@ -724,7 +726,11 @@ func TestLogRuleRepeatsHourly(t *testing.T) {
 	}
 }
 
-func (e *lsEnv) lines() int { return strings.Count(e.logs.String(), "\n") }
+// lines counts the lines of the login service. The log is one for all tests, and a
+// run that an earlier test left writes its line 2 minutes later, also during this test.
+func (e *lsEnv) lines() int { return len(loginLine.FindAllString(e.logs.String(), -1)) }
+
+var loginLine = regexp.MustCompile(`(?m)^\S+ \S+ login `)
 
 func TestTickLogRuleExpiredProviderDown(t *testing.T) {
 	e := newLsEnv(t, "grok")
