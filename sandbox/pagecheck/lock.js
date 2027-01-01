@@ -282,6 +282,20 @@ async function checks({ world, check, expect, full, flat, cutBoxes, OUT }) {
     });
   }
 
+  // A repository, also in a container: the command works only in its folder.
+  for (const [size, o] of two) {
+    const lock = { locked: false, mode: "disk", on_disk: true, can_type_secret: true, setup_command: "sh scripts/groundcrew unlock --setup", waits: [] };
+    await check("gc32-now-move-key-" + size, "#now", { ...o, prep: x => { x.lock = lock; } }, async (p, name) => {
+      await p.click("#open-move-key");
+      const t = await p.locator(".needs").innerText();
+      expect(t.includes("sh scripts/groundcrew unlock --setup"), name + ": the command");
+      expect(t.includes("runs Groundcrew, in the Groundcrew folder."), name + ": the folder");
+      const cut = await cutBoxes(p);
+      expect(!cut.length, name + ": cut: " + cut.join(", "));
+      await full(p, name);
+    });
+  }
+
   // After the owner emptied the store on a computer with no unlock service, and after a move that stopped.
   for (const [id, mode, on_disk, title] of [["save-key", "ephemeral", false, "Save the key of the secret store"], ["old-keys", "passphrase", true, "Delete the old key files"]]) {
     await check("gc8-now-" + id + "-390", "#now", {

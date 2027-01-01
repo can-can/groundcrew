@@ -903,6 +903,12 @@ and the broker starts locked. Running tasks wait (`Waits`) and do not fail:
 - **Existing installations updated from the portal:** the Now page shows **Move the
   key off the disk** with `groundcrew unlock --setup` (or **Use a passphrase**).
   Running `groundcrew update` on the host runs this step automatically.
+- **A repository in a container (Docker in Docker):** an update in the container cannot
+  reach the keychain or the TPM of the computer. Run `sh scripts/groundcrew unlock --setup`
+  one time on the computer itself, in the folder that the container has as a mount. The
+  command finds the container by this folder, so it needs no name and no setting. After
+  that, the unlock service opens Groundcrew after each restart of the container. When a
+  move stops in the middle, run the same command again.
 - **Recovery code (optional):** in the portal under **Sign-ins and keys → Secret
   store**, click **Make a code** to create a one-time 26-character **recovery code**.
   Store it in your password manager (not on the same computer).

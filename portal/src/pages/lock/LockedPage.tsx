@@ -3,6 +3,7 @@ import { ApiError, post, textOf } from "../../api/client.ts";
 import { useBroker } from "../../api/queries.ts";
 import { reload } from "../../api/query.ts";
 import type { LockState, LockWait } from "../../api/types.ts";
+import { inFolder } from "../../lib/command.ts";
 import { count } from "../../lib/format.ts";
 import { say } from "../../lib/message.ts";
 import { Fault, Section, ShortRow, Tag } from "../../ui/basics.tsx";
@@ -159,7 +160,7 @@ export function LockedPage() {
             sub="This address has no encryption (http). A passphrase or recovery code that you type here can be read in your network."
           />
           <div className="block stack" style={{ gap: "12px" }}>
-            <p>On the computer that runs Groundcrew, open the portal, or run this in its terminal:</p>
+            <p>On the computer that runs Groundcrew, open the portal, or run this in its terminal{inFolder(cmd)}:</p>
             <CommandBox id="copy-unlock-http" command={`${cmd} --recovery`} />
             <div>
               <button type="button" className="lite" onClick={() => switchView("auto")}>
@@ -260,7 +261,7 @@ export function LockedPage() {
               sub="This address has no encryption (http). A passphrase that you type here can be read in your network."
             />
             <div className="block stack" style={{ gap: "12px" }}>
-              <p>On the computer that runs Groundcrew, open the portal, or run this in its terminal:</p>
+              <p>On the computer that runs Groundcrew, open the portal, or run this in its terminal{inFolder(cmd)}:</p>
               <CommandBox id="copy-unlock-http" command={cmd} />
             </div>
           </>
@@ -325,7 +326,10 @@ export function LockedPage() {
         <>
           <LockHead kind="bad" title={title} sub={sub} />
           <div className="block stack" style={{ gap: "12px" }}>
-            <p>Sign in on the {isMac ? "Mac" : "computer"} that runs Groundcrew. Then run this in its terminal:</p>
+            <p>
+              Sign in on the {isMac ? "Mac" : "computer"} that runs Groundcrew. Then run this in its terminal
+              {inFolder(cmd)}:
+            </p>
             <CommandBox id="copy-unlock" command={cmd} />
             <div style={{ marginLeft: "-8px" }}>
               <button type="button" className="lite" id="use-recovery" onClick={() => switchView("code")}>

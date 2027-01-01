@@ -3,6 +3,7 @@ import { post, textOf } from "../api/client.ts";
 import { useBroker } from "../api/queries.ts";
 import { reload } from "../api/query.ts";
 import { VersionNote } from "../app/VersionNote.tsx";
+import { inFolder } from "../lib/command.ts";
 import { say } from "../lib/message.ts";
 import { Fault } from "../ui/basics.tsx";
 import { CommandBox } from "../ui/output.tsx";
@@ -87,7 +88,10 @@ export function PassphraseScreen({
                 <p>
                   This address has no encryption (http). A passphrase that you type here can be read in your network.
                 </p>
-                <p>On the computer that runs Groundcrew, open the portal, or run this in its terminal:</p>
+                <p>
+                  On the computer that runs Groundcrew, open the portal, or run this in its terminal{inFolder(setupCmd)}
+                  :
+                </p>
                 <CommandBox id="copy-setup-http" command={setupCmd} />
               </>
             ) : (
@@ -119,7 +123,8 @@ export function PassphraseScreen({
                   </button>
                 </form>
                 <p className="note">
-                  On a Mac? Run <code>{setupCmd}</code> in its terminal. Then you need no passphrase.
+                  On a Mac? Run <code>{setupCmd}</code> in its terminal{inFolder(setupCmd)}. Then you need no
+                  passphrase.
                 </p>
               </>
             )}

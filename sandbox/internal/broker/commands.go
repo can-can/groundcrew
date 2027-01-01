@@ -60,19 +60,20 @@ func (c Commands) Open() string {
 	return c.line("open")
 }
 
-func (c Commands) Unlock() string {
-	if c.Prefix == "" {
-		return "sh scripts/groundcrew unlock"
+func (c Commands) Unlock() string      { return c.unlock("unlock") }
+func (c Commands) UnlockSetup() string { return c.unlock("unlock", "--setup") }
+
+// unlock gives a command that needs the keychain or the TPM of the computer. A repository
+// in a container has the same folder on the computer, and the command there finds the
+// container. The broker does not know the path of that folder.
+func (c Commands) unlock(words ...string) string {
+	if c.Prefix == "" || c.Repository && c.inContainer() {
+		return "sh scripts/groundcrew " + strings.Join(words, " ")
 	}
-	return c.line("unlock")
+	return c.line(words...)
 }
 
-func (c Commands) UnlockSetup() string {
-	if c.Prefix == "" {
-		return "sh scripts/groundcrew unlock --setup"
-	}
-	return c.line("unlock", "--setup")
-}
+func (c Commands) inContainer() bool { return strings.HasPrefix(c.Prefix, "docker exec ") }
 
 // Logs gives the command that shows the log of a service.
 func (c Commands) Logs(service string) string {
@@ -84,13 +85,12 @@ func (c Commands) Logs(service string) string {
 
 func (c Commands) View() CommandsView {
 	v := CommandsView{Install: c.Install(), Update: c.Update(), Open: c.Open()}
-	inContainer := strings.HasPrefix(c.Prefix, "docker exec ")
 	switch {
 	case c.Prefix == "":
 		v.CLI, v.Folder = c.line("cli"), true
-	case c.Repository && !inContainer:
+	case c.Repository && !c.inContainer():
 		v.CLI = c.line("cli")
-	case inContainer && !c.Repository:
+	case c.inContainer() && !c.Repository:
 		v.CLI = "curl -fsSL https://ez2.dev/groundcrew/install.sh | sh"
 	}
 	return v

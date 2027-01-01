@@ -39,6 +39,13 @@ func TestCommands(t *testing.T) {
 		{"cli, whole command", whole.View().CLI, "sh ~/groundcrew/scripts/groundcrew cli"},
 		{"open, repository in a container", inside.Open(), "docker exec 0123456789ab groundcrew open"},
 		{"cli, repository in a container", inside.View().CLI, ""},
+		// The keychain and the TPM are not in the container.
+		{"unlock, repository in a container", inside.Unlock(), "sh scripts/groundcrew unlock"},
+		{"unlock --setup, repository in a container", inside.UnlockSetup(), "sh scripts/groundcrew unlock --setup"},
+		{"unlock --setup", repo.UnlockSetup(), "sh scripts/groundcrew unlock --setup"},
+		{"unlock --setup, whole command", whole.UnlockSetup(), "sh ~/groundcrew/scripts/groundcrew unlock --setup"},
+		{"unlock --setup, release", release.UnlockSetup(), "groundcrew unlock --setup"},
+		{"unlock --setup, one container", big.UnlockSetup(), "docker exec gc groundcrew unlock --setup"},
 		{"cli, one container", big.View().CLI, "curl -fsSL https://ez2.dev/groundcrew/install.sh | sh"},
 	} {
 		if c.got != c.want {

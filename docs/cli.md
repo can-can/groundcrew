@@ -232,6 +232,8 @@ It has the commands of the first table, and `open`, `install`, `update`, `logs`,
 `mac-join` and `wait`. When the repository is in a container (Docker in Docker), the install
 and each update put the command into that container. `groundcrew open` then works in its
 terminal, and `docker exec <container> groundcrew open` works in each terminal of the computer.
+Only `unlock` must run on the computer itself, where the keychain or the TPM is: in the folder
+of the repository, `sh scripts/groundcrew unlock`. It finds the container.
 
 It writes a small launcher with the name `groundcrew` into the first of these
 folders that is in your `PATH` and that you can write: `~/.local/bin`, `~/bin`,

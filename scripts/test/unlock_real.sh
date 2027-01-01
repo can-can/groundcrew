@@ -1,9 +1,9 @@
 #!/bin/bash
 #
 # unlock_real.sh [BASE]: checks the keys of the secret store with real containers: the
-# upgrade from the version of the commit BASE (default: where this branch left main),
-# power cuts in the middle of the move, restarts, a recovery code, an empty store and a
-# passphrase. It needs only bash, git and Docker:
+# upgrade from the version of the commit BASE (default: the last version that has its keys
+# in secrets/), power cuts in the middle of the move, restarts, a recovery code, an empty
+# store and a passphrase. It needs only bash, git and Docker:
 #
 #   linux-run submit -C . --timeout 60m -- bash scripts/test/unlock_real.sh
 #
@@ -11,6 +11,7 @@
 # with a file takes the place of the keychain of macOS (keychain_real.sh checks the real
 # one). All keys are random, and this script prints none of them.
 set -euo pipefail
+[ $# -gt 0 ] || set -- 10e3bdcbccfa8d1214d0ebe42e6feaf852f431c7
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=lib-real.sh
 . "$(dirname "$0")/lib-real.sh"
