@@ -60,6 +60,20 @@ func (c Commands) Open() string {
 	return c.line("open")
 }
 
+func (c Commands) Unlock() string {
+	if c.Prefix == "" {
+		return "sh scripts/groundcrew unlock"
+	}
+	return c.line("unlock")
+}
+
+func (c Commands) UnlockSetup() string {
+	if c.Prefix == "" {
+		return "sh scripts/groundcrew unlock --setup"
+	}
+	return c.line("unlock", "--setup")
+}
+
 // Logs gives the command that shows the log of a service.
 func (c Commands) Logs(service string) string {
 	if c.Prefix == "" {

@@ -1,6 +1,7 @@
 package filestore
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -22,6 +23,16 @@ func GoodName(name string) bool { return secretNameRe.MatchString(name) }
 // empty store.
 type Secrets struct {
 	Dir string
+	// Cover changes a value on its way to the disk and back, for example seal.Box (nil:
+	// the files have the plain values).
+	Cover Cover
+}
+
+// Cover encrypts a value (Close) and gives it again (Open). A value that is encrypted
+// already stays as it is at Close, and a plain one at Open.
+type Cover interface {
+	Close(name string, v []byte) ([]byte, error)
+	Open(name string, v []byte) ([]byte, error)
 }
 
 func (s *Secrets) path(name string) (string, error) {
@@ -47,7 +58,41 @@ func (s *Secrets) Set(name, value string) error {
 	if err := os.Chmod(s.Dir, 0o700); err != nil {
 		return err
 	}
-	return Write(p, []byte(value))
+	b := []byte(value)
+	if s.Cover != nil {
+		if b, err = s.Cover.Close(name, b); err != nil {
+			return err
+		}
+	}
+	return Write(p, b)
+}
+
+// CloseAll gives each value that is on the disk to the cover again: what is plain gets
+// encrypted.
+func (s *Secrets) CloseAll() error {
+	if s == nil || s.Cover == nil {
+		return nil
+	}
+	files, err := os.ReadDir(s.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	errs := []error{err}
+	for _, f := range files {
+		p, err := s.path(f.Name())
+		if err != nil {
+			continue // not a secret
+		}
+		old, err := os.ReadFile(p)
+		if err == nil {
+			var b []byte
+			if b, err = s.Cover.Close(f.Name(), old); err == nil && !bytes.Equal(b, old) {
+				err = Write(p, b)
+			}
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // Get gives the value of name without the space around it. The error is
@@ -61,6 +106,9 @@ func (s *Secrets) Get(name string) (string, error) {
 		return "", err
 	}
 	b, err := os.ReadFile(p)
+	if err == nil && s.Cover != nil {
+		b, err = s.Cover.Open(name, b)
+	}
 	if err != nil {
 		return "", err
 	}

@@ -19,20 +19,33 @@ import (
 
 	"github.com/can-can/groundcrew/sandbox/internal/adapter"
 	"github.com/can-can/groundcrew/sandbox/internal/runclient"
+	"github.com/can-can/groundcrew/sandbox/internal/seal"
 )
 
 func main() {
-	st, err := openStore(cmp.Or(os.Getenv("DATA_DIR"), "/data"))
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	token := cmp.Or(os.Getenv("GC_TOKEN_FILE"), "/run/gc-adapter/token")
+	if err := adapter.MakeToken(token); err != nil {
+		log.Fatalf("make the token of the adapter: %v", err)
+	}
+	client := &adapter.Client{URL: cmp.Or(os.Getenv("BROKER_URL"), "http://broker:8090"), Platform: platform, Token: tokenFile(token)}
+	// After the move of the master key, the token of GitHub is encrypted: then nothing
+	// here works before the broker gives the key.
+	dir := cmp.Or(os.Getenv("DATA_DIR"), "/data")
+	box := &seal.Box{Mark: filepath.Join(dir, ".sealed")}
+	if err := client.OpenBox(ctx, box); err != nil {
+		return // the end of ctx
+	}
+	st, err := openStore(dir, box)
 	if err != nil {
 		log.Fatal(err)
 	}
-	client := &adapter.Client{URL: cmp.Or(os.Getenv("BROKER_URL"), "http://broker:8090"), Platform: platform, Token: tokenFile(os.Getenv("GC_TOKEN_FILE"))}
 	a := newApp(st, cmp.Or(os.Getenv("GITHUB_API_URL"), "https://api.github.com"))
 	a.start, a.stop, a.setOff = brokerRuns(client), brokerStop(client), client.SetOff
 	client.Calls, client.Event, client.DoneFile = a.calls(), a.event, filepath.Join(st.dir, "events.json")
 
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
+	go client.KeepBox(ctx, box, func() error { return st.change(func(*state) {}) })
 	go a.poll(ctx, 30*time.Second)
 	_ = client.Run(ctx)
 	a.workers.Wait() // the runs continue at the broker
@@ -40,7 +53,7 @@ func main() {
 
 func tokenFile(path string) func() (string, error) {
 	return func() (string, error) {
-		b, err := os.ReadFile(cmp.Or(path, "/run/secrets/adapter_token"))
+		b, err := os.ReadFile(path)
 		return strings.TrimSpace(string(b)), err
 	}
 }

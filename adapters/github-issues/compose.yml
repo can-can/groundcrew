@@ -9,9 +9,10 @@ services:
       dockerfile: adapters/github-issues/Dockerfile
     environment:
       BROKER_URL: http://broker:8090
-      GC_TOKEN_FILE: /run/secrets/adapter_token
+      # The adapter makes this token at its start, only in memory.
+      GC_TOKEN_FILE: /run/gc-adapter/token
     volumes:
-      - ./secrets/adapter_github-issues_token:/run/secrets/adapter_token:ro
+      - adapter_github_issues_mem:/run/gc-adapter
       # The GitHub token, the state of the issues and the output of the runs.
       - github_issues_data:/data
     read_only: true
@@ -20,5 +21,16 @@ services:
     mem_limit: 256m
     restart: unless-stopped
 
+  broker:
+    volumes:
+      - adapter_github_issues_mem:/run/gc-adapters/github-issues:ro
+
 volumes:
+  # Only in memory, as keys_mem in compose.yml.
+  adapter_github_issues_mem:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1m,mode=0700,uid=1000,gid=1000${GC_KEYS_NOSWAP-,noswap}
   github_issues_data:

@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,16 +41,12 @@ func TestStartRunUsesAccessLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.EndRun(run.ID)
-	auth := uploadsTo(fs, "/home/sandbox/.grok/auth.json")
+	auth := uploadsTo(fs, "/dev/shm/gc-grok.json")
 	if len(auth) != 1 {
 		t.Fatalf("auth uploads %+v", auth)
 	}
 	lsHas(t, []byte(auth[0].data), "refresh_token", false)
 	lsHas(t, []byte(auth[0].data), lcGrokKey, true)
-	mk := uploadsTo(fs, "/home/sandbox/.grok/.gc-auth.sha256")
-	if len(mk) != 1 || mk[0].data != sumHex([]byte(auth[0].data))+"\n" {
-		t.Fatalf("marker uploads %+v", mk)
-	}
 }
 
 func TestStartRunLoginEnded(t *testing.T) {
@@ -83,7 +77,7 @@ func TestStartRunAgyNotManaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.EndRun(run.ID)
-	auth := uploadsTo(fs, "/home/sandbox/"+agyAuthRel)
+	auth := uploadsTo(fs, "/dev/shm/gc-agy/antigravity-oauth-token")
 	if len(auth) != 1 || auth[0].data != testAgyAuth {
 		t.Fatalf("auth uploads %+v", auth)
 	}
@@ -219,60 +213,6 @@ func TestSyncHomeLoginsEnded(t *testing.T) {
 	}
 }
 
-// homeSandboxes is fakeSandboxes that also writes each upload under
-// /home/sandbox into the key home on the host, as execd does. before runs
-// before the write and after runs after it.
-type homeSandboxes struct {
-	*fakeSandboxes
-	home          string
-	before, after func(path string)
-}
-
-func (h *homeSandboxes) UploadFile(ctx context.Context, id, p string, mode os.FileMode, data []byte) error {
-	if h.before != nil {
-		h.before(p)
-	}
-	if rel, ok := strings.CutPrefix(p, sandboxHome+"/"); ok {
-		dst := filepath.Join(h.home, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(dst, data, mode); err != nil {
-			return err
-		}
-	}
-	err := h.fakeSandboxes.UploadFile(ctx, id, p, mode, data)
-	if h.after != nil {
-		h.after(p)
-	}
-	return err
-}
-
-// raceManager is a Manager with a grok login in the store and a homeSandboxes.
-func raceManager(t *testing.T) (*Manager, *homeSandboxes, *lsEnv, string) {
-	t.Helper()
-	m, home := newTestManager(t, &fakeSandboxes{})
-	e := newLsEnv(t, "grok")
-	lsStore(t, e, "ok")
-	m.Logins = e.svc
-	os.Remove(filepath.Join(m.cfg.SecretsDir, "claude_oauth_token"))
-	keyHome := filepath.Join(home, newCLIReq(wire.ProgramGrok).Key.ID())
-	hs := &homeSandboxes{fakeSandboxes: &fakeSandboxes{}, home: keyHome}
-	m.sb = hs
-	return m, hs, e, keyHome
-}
-
-// putStore puts a new grok login (not due) into the store, as a refresh does.
-func putStore(t *testing.T, e *lsEnv, exp time.Duration) []byte {
-	t.Helper()
-	must(t, os.WriteFile(filepath.Join(e.store, "grok.json"), e.grok(exp), 0o600))
-	access, ok := e.svc.Current("grok")
-	if !ok {
-		t.Fatal("no current login")
-	}
-	return access
-}
-
 // homeAgrees checks that the key home has want and the marker of want.
 func homeAgrees(t *testing.T, keyHome string, want []byte) {
 	t.Helper()
@@ -284,25 +224,6 @@ func homeAgrees(t *testing.T, keyHome string, want []byte) {
 	if string(mk) != sumHex(want)+"\n" {
 		t.Fatalf("home marker is not the marker of the current login")
 	}
-}
-
-// A refresh that occurs after the run start got its login, but before the
-// install, must not put the old login into the key home.
-func TestStartRunInstallsFreshLogin(t *testing.T) {
-	m, hs, e, keyHome := raceManager(t)
-	var once sync.Once
-	var fresh []byte
-	hs.before = func(p string) {
-		if strings.HasPrefix(p, envDir+"/") {
-			once.Do(func() { fresh = putStore(t, e, 3*time.Hour) })
-		}
-	}
-	run, err := m.StartRun(context.Background(), newCLIReq(wire.ProgramGrok))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.EndRun(run.ID)
-	homeAgrees(t, keyHome, fresh)
 }
 
 // A sandbox can plant a link at the temp file names in its home. The broker
@@ -338,59 +259,6 @@ func TestSyncHomeLoginPlantedTempLink(t *testing.T) {
 			t.Fatalf("%s left", tmp)
 		}
 	}
-}
-
-// N-1: a run start that is stuck inside its install (execd does not answer)
-// must not block the sync loop. The pass skips the busy key, writes the
-// other keys, and returns at once. The next pass repairs the busy key.
-func TestSyncSkipsKeyInRunInstall(t *testing.T) {
-	m, hs, e, keyHome := raceManager(t)
-	blocked, release := make(chan struct{}), make(chan struct{})
-	var first atomic.Bool
-	hs.after = func(p string) {
-		if p == sandboxHome+"/.grok/auth.json" && first.CompareAndSwap(false, true) {
-			close(blocked)
-			<-release
-		}
-	}
-	other := syncHome(t, filepath.Dir(keyHome), kB, "old", "deadbeef")
-	runc := make(chan error, 1)
-	go func() {
-		run, err := m.StartRun(context.Background(), newCLIReq(wire.ProgramGrok))
-		if err == nil {
-			defer m.EndRun(run.ID)
-		}
-		runc <- err
-	}()
-	<-blocked
-	current, _ := e.svc.Current("grok")
-	syncc := make(chan error, 1)
-	go func() { _, err := m.SyncHomeLogins(); syncc <- err }()
-	select {
-	case err := <-syncc:
-		if err != nil {
-			close(release)
-			t.Fatal(err)
-		}
-	case <-time.After(2 * time.Second):
-		close(release)
-		<-syncc
-		t.Fatal("sync waited for the stuck run start")
-	}
-	homeAgrees(t, filepath.Dir(other), current)
-	if _, err := os.Lstat(filepath.Join(keyHome, ".grok", loginMarker)); err == nil {
-		close(release)
-		t.Fatal("sync wrote the key that a run start holds")
-	}
-	close(release)
-	if err := <-runc; err != nil {
-		t.Fatal(err)
-	}
-	newest := putStore(t, e, 4*time.Hour)
-	if _, err := m.SyncHomeLogins(); err != nil {
-		t.Fatal(err)
-	}
-	homeAgrees(t, keyHome, newest)
 }
 
 const testAgyAuth = `{"agy":"tok"}`

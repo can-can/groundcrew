@@ -40,6 +40,13 @@ disk_no_download=20
 image_re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
 # The install script writes a path with no escape.
 path_re='^/[^"\\<>&]+$'
+# The same script as in sandbox/internal/hostcmd/token.go: is the keychain open?
+keychain_state='ObjC.import("Security"); ObjC.import("Foundation");
+var p = ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey("GC_KEYCHAIN"));
+var kc = Ref(), st = Ref();
+var rc = $.SecKeychainOpen(p, kc);
+if (rc === 0) rc = $.SecKeychainGetStatus(kc[0], st);
+rc !== 0 ? "unknown" : ((st[0] & 1) === 1 ? "unlocked" : "locked");'
 # The files of the host agent that is installed.
 config="$HOME/.config/gc-host/config.json"
 plist="$HOME/Library/LaunchAgents/$label.plist"
@@ -80,6 +87,23 @@ check_service() {
     die "the host agent is a service of your user, and it needs your session. Sign in on the screen of this Mac as $(id -un), then run the join command again"
   [ ! -f "/Library/LaunchDaemons/$label.plist" ] ||
     die "this Mac has the host agent as a system service. Remove it first, in the copy of the repository on this Mac: bash macos/install-host-agent.sh --uninstall. This also removes its settings: if it has a VM image with its own name, give --base-image to the join command. If it has its own TART_HOME, run \"export TART_HOME=...\" before the join command"
+}
+
+# check_keychain checks that the login keychain is open in this session, before the code
+# is used: the install script puts the token into it. In an SSH session it is locked.
+# First it asks for the state: the program security opens a window for a locked keychain,
+# and waits for the password with no end.
+check_keychain() {
+  local item="$label.join-check" keychain got=""
+  keychain="$(security login-keychain </dev/null 2>/dev/null | sed -n 's/^[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' || true)"
+  keychain="${keychain:-$HOME/Library/Keychains/login.keychain-db}"
+  if [ "$(GC_KEYCHAIN="$keychain" osascript -l JavaScript -e "$keychain_state" 2>/dev/null </dev/null || true)" != locked ]; then
+    printf 'add-generic-password -U -s "%s" -a check -w check "%s"\n' "$item" "$keychain" | security -i >/dev/null 2>&1 || true
+    got="$(security find-generic-password -s "$item" -w "$keychain" 2>/dev/null </dev/null || true)"
+    security delete-generic-password -s "$item" "$keychain" >/dev/null 2>&1 </dev/null || true
+  fi
+  [ "$got" = check ] ||
+    die "the keychain of this Mac is locked in this session, and the token must go into it. Run \"security unlock-keychain\" with the password of this user, then run the join command again. Or run the join command in the terminal on the screen of this Mac. The code is not used"
 }
 
 # has_key KEY: the configuration has this value.
@@ -222,6 +246,7 @@ main() {
 
   check_mac
   check_service
+  check_keychain
   check_agent
   check_tart
   [ -n "$base" ] || base="$default_base"

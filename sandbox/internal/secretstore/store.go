@@ -23,6 +23,8 @@ var (
 	ErrTooLarge = errors.New("secret store: the value is larger than 24 KB")
 	// ErrBadName: the name is not a good name.
 	ErrBadName = errors.New("secret store: the name is not lower-case letters, digits and hyphens")
+	// ErrLocked: the store is locked until its key arrives.
+	ErrLocked = errors.New("secret store: the store is locked")
 )
 
 var nameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { PostButton } from "../../ui/actions.tsx";
 import { Section } from "../../ui/basics.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { CommandBox } from "../../ui/output.tsx";
 import type { Need } from "./needs.ts";
 
 interface Shown {
@@ -27,13 +28,13 @@ function useStay(needs: Need[]): Shown[] {
   return next;
 }
 
-export function Needs({ needs }: { needs: Need[] }) {
+export function Needs({ needs, onPassphrase }: { needs: Need[]; onPassphrase?: () => void }) {
   const shown = useStay(needs);
   return (
     <Section title="Needs you" sub={needs.length || ""} className="needs">
       <div>
         {shown.map(({ need, gone }) => (
-          <NeedRow key={need.id} need={need} gone={gone} />
+          <NeedRow key={need.id} need={need} gone={gone} onPassphrase={onPassphrase} />
         ))}
         {!shown.length && (
           <div className="line">
@@ -48,28 +49,63 @@ export function Needs({ needs }: { needs: Need[] }) {
   );
 }
 
-const NeedRow = ({ need: n, gone }: { need: Need; gone: boolean }) => (
-  <div className={`need${gone ? " gone" : ""}`} data-need={n.id} inert={gone}>
-    <div>
-      <div className="line">
-        <span className={`mark ${gone ? "ok" : n.kind}`}>
-          <Icon name={gone ? "ok" : "warn"} />
-        </span>
-        <div className="grow">
-          <div className="name">{n.title}</div>
-          {n.text && <div className="sub">{n.text}</div>}
-        </div>
-        {n.to && (
-          <a className="btn" href={n.to[0]}>
-            {n.to[1]}
-          </a>
-        )}
-        {n.hide && (
-          <PostButton path={n.hide} done="Hidden.">
-            Hide
-          </PostButton>
+function NeedRow({ need: n, gone, onPassphrase }: { need: Need; gone: boolean; onPassphrase?: () => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`need${gone ? " gone" : ""}`} data-need={n.id} inert={gone}>
+      <div>
+        {n.moveKeyCommand && open ? (
+          <div className="block stack" style={{ gap: "12px" }}>
+            <div>
+              <div className="name">{n.title}</div>
+              <div className="sub">
+                Run this in the terminal of the computer that runs Groundcrew. The tasks continue.
+              </div>
+            </div>
+            <CommandBox id="copy-move-key" command={n.moveKeyCommand} />
+            <div className="bar" style={{ padding: 0 }}>
+              {n.choosePassphrase && onPassphrase && (
+                <button type="button" className="lite" id="move-key-passphrase" onClick={onPassphrase}>
+                  Use a passphrase
+                </button>
+              )}
+              <button type="button" className="lite" onClick={() => setOpen(false)}>
+                Close
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="line">
+            <span className={`mark ${gone ? "ok" : n.kind}`}>
+              <Icon name={gone ? "ok" : n.moveKeyCommand ? "lock" : "warn"} />
+            </span>
+            <div className="grow">
+              <div className="name">{n.title}</div>
+              {n.text && <div className="sub">{n.text}</div>}
+            </div>
+            {n.moveKeyCommand && (
+              <button type="button" className="btn" id="open-move-key" onClick={() => setOpen(true)}>
+                Open
+              </button>
+            )}
+            {n.to && (
+              <a className="btn" href={n.to[0]}>
+                {n.to[1]}
+              </a>
+            )}
+            {n.post && (
+              <PostButton path={n.post[0]} done={n.post[2]}>
+                {n.post[1]}
+              </PostButton>
+            )}
+            {n.hide && (
+              <PostButton path={n.hide} done="Hidden.">
+                Hide
+              </PostButton>
+            )}
+          </div>
         )}
       </div>
     </div>
-  </div>
-);
+  );
+}

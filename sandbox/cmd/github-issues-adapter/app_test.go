@@ -19,6 +19,7 @@ import (
 	"github.com/can-can/groundcrew/sandbox/internal/adapter"
 	"github.com/can-can/groundcrew/sandbox/internal/key"
 	"github.com/can-can/groundcrew/sandbox/internal/runclient"
+	"github.com/can-can/groundcrew/sandbox/internal/seal"
 	"github.com/can-can/groundcrew/sandbox/internal/wire"
 )
 
@@ -278,6 +279,7 @@ type fix struct {
 	*hub
 	b   *broker
 	dir string
+	box *seal.Box
 	a   *app
 	end func()
 }
@@ -293,7 +295,7 @@ func newFix(t *testing.T) *fix {
 
 // open starts the adapter with the state that is on the disk.
 func (f *fix) open() {
-	st, err := openStore(f.dir)
+	st, err := openStore(f.dir, f.box)
 	if err != nil {
 		f.Fatal(err)
 	}

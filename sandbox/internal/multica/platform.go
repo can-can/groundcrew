@@ -521,6 +521,8 @@ func runCause(summary, note string) (from, text string) {
 		return "macos", first // the jobs are on the page
 	case strings.HasPrefix(body, adapter.LimitWakeIntro):
 		return "limit", first
+	case strings.HasPrefix(body, adapter.LockWakeIntro):
+		return "unlock", first
 	}
 	return "wakeup", body
 }

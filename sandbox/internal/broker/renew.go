@@ -11,8 +11,8 @@ package broker
 //   - Grok: the program renews a login at its start when the login has less
 //     than GROK_AUTH_EARLY_INVALIDATION_SECS left.
 //
-// The sandbox is like a sign-in sandbox: no volume, no other token, not in the
-// key table. The sandboxes of the agents get no refresh token, so no other
+// The sandbox is like a sign-in sandbox: no volume, no other token, the login only
+// in its memory, not in the key table. The sandboxes of the agents get no refresh token, so no other
 // program can renew the login and make the refresh token of the broker dead.
 
 import (
@@ -123,7 +123,7 @@ func (m *Manager) RenewLogin(ctx context.Context, prog string, login []byte) (ne
 		uploadLogin = grokPrepareLogin(login)
 	}
 	d := &rpcDialog{calls: p.Calls}
-	uploaded, exited, err := m.renewIn(ctx, id, p.Command, loginSpecs[prog].sandboxPath(), uploadLogin, d)
+	uploaded, exited, err := m.renewIn(ctx, id, loginBoxCommand(prog, p.Command), loginSpecs[prog].boxPath(), uploadLogin, d)
 	if !uploaded {
 		// The program never got the login file, so it cannot have renewed it.
 		m.deleteSignInSandbox(id)
@@ -180,7 +180,7 @@ func (m *Manager) renewIn(ctx context.Context, id, command, file string, login [
 func (m *Manager) renewedLogin(ctx context.Context, id, prog string, login []byte) (next, raw []byte, read bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	b, err := m.download(ctx, id, loginSpecs[prog].sandboxPath())
+	b, err := m.downloadLogin(ctx, id, loginSpecs[prog])
 	if err != nil {
 		log.Printf("login %s: the login file in the sandbox %s was not read: %v", prog, id, err)
 		return nil, nil, false

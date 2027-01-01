@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,11 +14,13 @@ import (
 	"github.com/can-can/groundcrew/sandbox/internal/adapter"
 	"github.com/can-can/groundcrew/sandbox/internal/key"
 	"github.com/can-can/groundcrew/sandbox/internal/runclient"
+	"github.com/can-can/groundcrew/sandbox/internal/seal"
 )
 
 // The state is one file, state.json, and the output of the runs is in runs/.
 
 type state struct {
+	// Token is plain in memory. On the disk, store.box encrypts it.
 	Token string `json:"token"`
 	// Rev is higher after each change of the settings.
 	Rev   int              `json:"rev"`
@@ -112,13 +115,17 @@ func (t *task) add(m message) {
 
 type store struct {
 	dir string
+	box *seal.Box
 
 	mu sync.Mutex
 	st state
 }
 
-func openStore(dir string) (*store, error) {
-	s := &store{dir: dir, st: state{Tasks: map[string]*task{}}}
+// tokenName is the name of the GitHub token for the box.
+const tokenName = "github-token"
+
+func openStore(dir string, box *seal.Box) (*store, error) {
+	s := &store{dir: dir, box: box, st: state{Tasks: map[string]*task{}}}
 	b, err := os.ReadFile(filepath.Join(dir, "state.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return s, os.MkdirAll(filepath.Join(dir, "runs"), 0o700)
@@ -126,6 +133,16 @@ func openStore(dir string) (*store, error) {
 	if err == nil {
 		err = json.Unmarshal(b, &s.st)
 	}
+	if err != nil {
+		return s, err
+	}
+	token, err := box.Open(tokenName, []byte(s.st.Token))
+	if errors.Is(err, seal.ErrOtherKey) {
+		// The owner emptied the secret store. The page asks for a new token.
+		log.Printf("the GitHub token: %v", err)
+		token, err = nil, nil
+	}
+	s.st.Token = string(token)
 	return s, err
 }
 
@@ -142,7 +159,13 @@ func (s *store) change(f func(*state)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f(&s.st)
-	b, err := json.Marshal(s.st)
+	token, err := s.box.Close(tokenName, []byte(s.st.Token))
+	if err != nil {
+		return err
+	}
+	disk := s.st
+	disk.Token = string(token)
+	b, err := json.Marshal(disk)
 	if err != nil {
 		return err
 	}

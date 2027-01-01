@@ -506,20 +506,28 @@ func fixedToken(v string) func(context.Context, string, bool) (string, error) {
 
 // fileToken gives the token file of an agent: gh_pat_<agent-slug>, by its name and
 // then by its ID. For an agent of another platform it is gh_pat_<platform>.<agent-slug>.
+// It checks secrets/ first, then tokens imported into the secret store.
 // A file that is not there or empty is not an error.
 func (c *CodeAccounts) fileToken(k key.Key, agentName string) (file, token string, err error) {
 	var seen []string
+	stored := c.m.Store.AgentTokens()
 	for _, a := range []string{agentName, k.Agent} {
-		n := "gh_pat_" + strings.Replace(nameRef(k.Platform, a), "/", ".", 1)
+		agent := strings.Replace(nameRef(k.Platform, a), "/", ".", 1)
+		n := "gh_pat_" + agent
 		if n == "gh_pat_" || slices.Contains(seen, n) {
 			continue
 		}
 		seen = append(seen, n)
-		b, err := os.ReadFile(filepath.Join(c.m.cfg.SecretsDir, n))
-		if v := strings.TrimSpace(string(b)); err == nil && v != "" {
+		if c.m.cfg.SecretsDir != "" {
+			b, err := os.ReadFile(filepath.Join(c.m.cfg.SecretsDir, n))
+			if v := strings.TrimSpace(string(b)); err == nil && v != "" {
+				return n, v, nil
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "", "", err
+			}
+		}
+		if v := strings.TrimSpace(stored[agent]); v != "" {
 			return n, v, nil
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", "", err
 		}
 	}
 	return "", "", nil
@@ -908,4 +916,18 @@ func (c *CodeAccounts) HideNeed(id string) error {
 		return errNone
 	}
 	return nil
+}
+
+// Reset clears the saved code accounts when the owner empties the secret store.
+func (c *CodeAccounts) Reset() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.loaded = true
+	c.closed = false
+	c.reach = nil
+	c.apps = appState{}
+	_ = c.save(nil)
 }

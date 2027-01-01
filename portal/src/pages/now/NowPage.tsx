@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { textOf } from "../../api/client.ts";
+import { post, textOf } from "../../api/client.ts";
 import {
   useArtifacts,
   useBroker,
@@ -15,6 +15,7 @@ import type { BrokerState } from "../../api/types.ts";
 import { act } from "../../lib/actions.ts";
 import { ago, artifactKind, count, short } from "../../lib/format.ts";
 import { canUsePasskey, passkeyLabel, registerPasskey } from "../../lib/passkey.ts";
+import { href } from "../../lib/route.ts";
 import { withAccount } from "../../lib/services.ts";
 import { taskHref } from "../../rows/labels.tsx";
 import { ProgramUsage } from "../../rows/usage.tsx";
@@ -45,7 +46,7 @@ function headline(working: number, needs: number) {
 }
 
 /** The page Now: what runs, what needs the person, how much of the limits is used, and what is done. */
-export function NowPage({ lost }: { lost: boolean }) {
+export function NowPage({ lost, onPassphrase }: { lost: boolean; onPassphrase?: () => void }) {
   const s = useBroker();
   const on = !!s.connectors_on;
   const tasks = useTaskList();
@@ -54,6 +55,7 @@ export function NowPage({ lost }: { lost: boolean }) {
   const calls = useConnectorCalls(on);
   const sessions = useSessions();
   const [dismissed, setDismissed] = useState(passkeyOfferDismissed);
+  const [recDismissed, setRecDismissed] = useState(false);
   const needs = useNeeds();
   const list = tasks.data || [];
   const working = standsOf(s, list).filter((x) => x.state !== "limit").length;
@@ -67,12 +69,37 @@ export function NowPage({ lost }: { lost: boolean }) {
     !sess.open &&
     !!sess.passkey_eligible &&
     !(sess.passkeys || []).some((k) => k.rp_id === rpID);
+  const showRecoveryRemind = !recDismissed && !!s.lock?.recovery_remind && !s.lock?.has_recovery;
   const label = passkeyLabel();
   return (
     <>
       <PageHead title={headline(working, needs.length)}>
         <NewTaskButton />
       </PageHead>
+      {showRecoveryRemind && (
+        <div className="nowbar wait passkey-offer" id="recovery-remind">
+          <p className="nowtext">
+            Make a recovery code?
+            <br />
+            <span className="sub">With a code, you can open your secret store on a new computer. Optional.</span>
+          </p>
+          <a className="btn main" id="recovery-remind-go" href={href("access")}>
+            Make a code
+          </a>
+          <button
+            type="button"
+            id="recovery-remind-dismiss"
+            onClick={() => {
+              setRecDismissed(true);
+              void post("api/unlock/recovery/dismiss")
+                .then(() => reload("state"))
+                .catch(() => {});
+            }}
+          >
+            Not now
+          </button>
+        </div>
+      )}
       {showOffer && (
         <div className="nowbar run passkey-offer" id="passkey-offer">
           <p className="nowtext">
@@ -107,7 +134,7 @@ export function NowPage({ lost }: { lost: boolean }) {
       )}
       <Apron lost={lost} tasks={list} services={services.data?.items.filter(withAccount)} calls={calls.data} />
       <div className="under">
-        <Needs needs={needs} />
+        <Needs needs={needs} onPassphrase={onPassphrase} />
         <Section title="Usage" sub="The line shows the time that is gone">
           <div>
             {s.logins

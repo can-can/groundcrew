@@ -116,7 +116,7 @@ func TestAskUsageClaude(t *testing.T) {
 	}
 	env := ""
 	for _, u := range f.fs.uploads {
-		if strings.HasPrefix(u.path, envDir+"/") {
+		if strings.HasSuffix(u.path, ".env") {
 			env += u.data
 		}
 	}

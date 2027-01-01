@@ -49,7 +49,7 @@ digest() { printf 'sha256:%s\n' "$(printf '%s00000000000000000000000000000000000
 # digit: it makes the images of the broker and of the sandbox different.
 release() {
   mkdir -p "$folder/scripts" "$folder/opensandbox" "$folder/adapters/github-issues" "$folder/adapters/multica"
-  for f in onboard.sh lib.sh lib-update.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh tested-engines.txt; do
+  for f in onboard.sh lib.sh lib-update.sh lib-unlock.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh tested-engines.txt; do
     cp "$src/scripts/$f" "$folder/scripts/" 2>/dev/null
   done
   cp "$src/compose.yml" "$folder/"
@@ -307,6 +307,7 @@ installed
 printf 'compose.yml\nimages.env\nscripts/onboard.sh\n' > "$folder/.groundcrew/files"
 echo x > "$folder/release.env"
 echo s1 > "$FAKE_DOCKER/sandboxes"
+echo token > "$folder/secrets/multica_token"
 onboard uninstall
 eq "$code" 0 "exit code"
 [ "$code" = 0 ] || cat "$tmp/err"
@@ -318,7 +319,7 @@ called "^rmi groundcrew-broker:dev"
 called "^rmi groundcrew-sandbox:dev$"
 called "^rmi opensandbox/server@"
 not_called "^volume rm .*groundcrew"
-[ -f "$folder/.env" ] && [ -s "$folder/secrets/broker_token" ] || fail "the settings are gone"
+[ -f "$folder/.env" ] && [ -s "$folder/secrets/multica_token" ] || fail "the settings are gone"
 [ ! -e "$folder/compose.yml" ] && [ ! -e "$folder/release.env" ] && [ ! -e "$folder/.groundcrew" ] || fail "files of the version are there still"
 
 new_case "uninstall: the images that were there before the install stay"

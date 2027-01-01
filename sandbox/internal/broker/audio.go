@@ -66,6 +66,7 @@ type AudioRequest struct {
 type AudioService struct {
 	Jobs      *JobService // knows the run of a token
 	APIKey    string
+	Store     *Secrets // fallback when APIKey is empty (reads after unlock)
 	Agents    []string // agent IDs (names are not unique across workspaces), or "all"
 	StateFile string   // use of each issue
 	BaseURL   string   // default https://api.elevenlabs.io
@@ -99,8 +100,18 @@ func (a *AudioService) voiceID() string {
 	return AudioDefaultVoiceID
 }
 
+func (a *AudioService) apiKey() string {
+	if a == nil {
+		return ""
+	}
+	if a.APIKey != "" {
+		return a.APIKey
+	}
+	return a.Store.AudioKey()
+}
+
 // On tells if the service has a key and at least one agent.
-func (a *AudioService) On() bool { return a != nil && a.APIKey != "" && len(a.Agents) > 0 }
+func (a *AudioService) On() bool { return a != nil && a.apiKey() != "" && len(a.Agents) > 0 }
 
 // OnFor tells if this agent can make audio.
 func (a *AudioService) OnFor(k key.Key) bool { return a.On() && listed(a.Agents, k) }
@@ -236,7 +247,8 @@ func (a *AudioService) call(ctx context.Context, kind, path string, body any) (m
 	if err != nil {
 		return nil, false, err
 	}
-	rq.Header.Set("xi-api-key", a.APIKey)
+	apiKey := a.apiKey()
+	rq.Header.Set("xi-api-key", apiKey)
 	rq.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(rq)
 	if err != nil {
@@ -245,7 +257,7 @@ func (a *AudioService) call(ctx context.Context, kind, path string, body any) (m
 	defer resp.Body.Close()
 	out, err := io.ReadAll(io.LimitReader(resp.Body, maxAudioBytes+1))
 	if resp.StatusCode != http.StatusOK {
-		msg := bytes.ReplaceAll(out, []byte(a.APIKey), []byte("[REDACTED]"))
+		msg := bytes.ReplaceAll(out, []byte(apiKey), []byte("[REDACTED]"))
 		return nil, false, fmt.Errorf("ElevenLabs: HTTP %d: %s", resp.StatusCode, safetext.Body(msg))
 	}
 	switch {

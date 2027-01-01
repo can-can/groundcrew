@@ -27,15 +27,19 @@ const KeyBytes = 32
 var ErrNoKey = errors.New("secret store: the key file of the store does not open this secret")
 
 // Builtin is the built-in store: one file for each secret in Dir. With a Key,
-// each file is encrypted (AES-256-GCM), and the key file is in a different
-// place (the folder secrets/ of the installation). So a copy of Dir alone has
-// no secret that works. With no Key, the files are not encrypted.
+// each file is encrypted (AES-256-GCM). When Locked is true and Key is nil,
+// every read and write returns ErrLocked until Unlock supplies a valid key.
 type Builtin struct {
-	Dir string
-	Key []byte // KeyBytes bytes, or nil
-	Now func() time.Time
+	Dir    string
+	Key    []byte // KeyBytes bytes, or nil
+	Locked bool   // true: store requires a key before reads/writes succeed
+	Now    func() time.Time
 
 	mu sync.Mutex
+	// prevKey is held in memory only while completing an interrupted key rotation.
+	prevKey []byte
+	// RotateHook runs after each secret file is re-encrypted (for crash tests).
+	RotateHook func(name string, index int) error
 	// old has, for a name, the plain files of an older version of the broker
 	// (see KeepOld).
 	old map[string][]string
@@ -70,15 +74,42 @@ type file struct {
 }
 
 const (
-	algAES  = "AES-256-GCM"
-	algNone = "none"
+	algAES       = "AES-256-GCM"
+	algNone      = "none"
+	keyCheckFile = ".keycheck"
+	rotationFile = ".rotation"
+	keyCheckText = "groundcrew-store-ok"
 )
+
+type sealedBlob struct {
+	V     int    `json:"v"`
+	Nonce []byte `json:"nonce"`
+	Data  []byte `json:"data"`
+}
 
 func (b *Builtin) now() time.Time {
 	if b.Now != nil {
 		return b.Now()
 	}
 	return time.Now()
+}
+
+func (b *Builtin) isLockedLocked() bool {
+	return b.Locked && len(b.Key) == 0
+}
+
+// IsLocked reports whether the store is waiting for its key.
+func (b *Builtin) IsLocked() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.isLockedLocked()
+}
+
+// KeyCopy returns a copy of the active store key, or nil when locked/plain.
+func (b *Builtin) KeyCopy() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.Clone(b.Key)
 }
 
 func (b *Builtin) path(name string) (string, error) {
@@ -94,12 +125,60 @@ func bound(name string, f file) []byte {
 	return []byte("gc-store|1|" + name + "|" + f.Version + "|" + f.Time.UTC().Format(time.RFC3339Nano))
 }
 
-func (b *Builtin) aead() (cipher.AEAD, error) {
-	block, err := aes.NewCipher(b.Key)
+func aeadFor(key []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, errors.New("secret store: the key is not good")
 	}
 	return cipher.NewGCM(block)
+}
+
+func (b *Builtin) aead() (cipher.AEAD, error) {
+	return aeadFor(b.Key)
+}
+
+func sealBlob(key, aad, plain []byte) ([]byte, error) {
+	g, err := aeadFor(key)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, g.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	blob := sealedBlob{V: 1, Nonce: nonce, Data: g.Seal(nil, nonce, plain, aad)}
+	return json.Marshal(blob)
+}
+
+func openBlob(key, aad, raw []byte) ([]byte, error) {
+	var blob sealedBlob
+	if json.Unmarshal(raw, &blob) != nil || blob.V != 1 || len(blob.Nonce) == 0 {
+		return nil, ErrNoKey
+	}
+	g, err := aeadFor(key)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := g.Open(nil, blob.Nonce, blob.Data, aad)
+	if err != nil {
+		return nil, ErrNoKey
+	}
+	return plain, nil
+}
+
+func openWithKey(name string, f file, key []byte) ([]byte, error) {
+	if len(key) == 0 {
+		return nil, ErrNoKey
+	}
+	g, err := aeadFor(key)
+	if err != nil {
+		return nil, err
+	}
+	v, err := g.Open(nil, f.Nonce, f.Data, bound(name, f))
+	if err != nil {
+		return nil, ErrNoKey
+	}
+	return v, nil
 }
 
 // read reads the file of name. b.mu is held.
@@ -124,22 +203,23 @@ func (b *Builtin) read(name string) (file, error) {
 
 // open gives the value of f.
 func (b *Builtin) open(name string, f file) ([]byte, error) {
+	if b.isLockedLocked() {
+		return nil, ErrLocked
+	}
 	switch f.Alg {
 	case algNone:
 		return f.Data, nil
 	case algAES:
-		if len(b.Key) == 0 {
-			return nil, ErrNoKey
+		v, err := openWithKey(name, f, b.Key)
+		if err == nil {
+			return v, nil
 		}
-		g, err := b.aead()
-		if err != nil {
-			return nil, err
+		if len(b.prevKey) > 0 {
+			if pv, perr := openWithKey(name, f, b.prevKey); perr == nil {
+				return pv, nil
+			}
 		}
-		v, err := g.Open(nil, f.Nonce, f.Data, bound(name, f))
-		if err != nil {
-			return nil, ErrNoKey
-		}
-		return v, nil
+		return nil, ErrNoKey
 	}
 	return nil, fmt.Errorf("secret store: the file of %s is not a file of the store", name)
 }
@@ -148,6 +228,9 @@ func (b *Builtin) open(name string, f file) ([]byte, error) {
 func (b *Builtin) Get(name string) ([]byte, string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.isLockedLocked() {
+		return nil, "", ErrLocked
+	}
 	f, err := b.read(name)
 	if err != nil {
 		return nil, "", err
@@ -163,6 +246,9 @@ func (b *Builtin) Get(name string) ([]byte, string, error) {
 func (b *Builtin) Put(name string, value []byte) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.isLockedLocked() {
+		return "", ErrLocked
+	}
 	return b.write(name, value, b.now())
 }
 
@@ -170,6 +256,9 @@ func (b *Builtin) Put(name string, value []byte) (string, error) {
 func (b *Builtin) PutIf(name string, value []byte, ifVersion string) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.isLockedLocked() {
+		return "", ErrLocked
+	}
 	f, err := b.read(name)
 	switch {
 	case errors.Is(err, ErrNotFound):
@@ -189,6 +278,9 @@ func (b *Builtin) PutIf(name string, value []byte, ifVersion string) (string, er
 func (b *Builtin) PutAt(name string, value []byte, at time.Time) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.isLockedLocked() {
+		return "", ErrLocked
+	}
 	return b.write(name, value, at)
 }
 
@@ -245,6 +337,9 @@ func syncDir(dir string) {
 func (b *Builtin) Delete(name string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.isLockedLocked() {
+		return ErrLocked
+	}
 	p, err := b.path(name)
 	if err != nil {
 		return err
@@ -266,6 +361,10 @@ func (b *Builtin) Delete(name string) error {
 func (b *Builtin) List() ([]Entry, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.listLocked()
+}
+
+func (b *Builtin) listLocked() ([]Entry, error) {
 	des, err := os.ReadDir(b.Dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -276,7 +375,7 @@ func (b *Builtin) List() ([]Entry, error) {
 	var out []Entry
 	for _, de := range des {
 		if !GoodName(de.Name()) {
-			continue // a temporary file
+			continue // a temporary or internal metadata file
 		}
 		// A file that cannot be read is in the list also: Get gives its error.
 		// So a damaged secret is not the same as no secret.
@@ -289,6 +388,11 @@ func (b *Builtin) List() ([]Entry, error) {
 
 // Describe tells where the secrets are.
 func (b *Builtin) Describe() Info {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.isLockedLocked() {
+		return Info{Title: "built-in", Place: "On this computer, encrypted (locked).", Writable: false, Encrypted: true}
+	}
 	if len(b.Key) == 0 {
 		return Info{Title: "built-in", Place: "On this computer, not encrypted: the key file of the store is not there.", Writable: true}
 	}
@@ -298,15 +402,19 @@ func (b *Builtin) Describe() Info {
 // Seal encrypts each secret that is not encrypted. It does nothing with no
 // Key. It gives the number of secrets that it encrypted.
 func (b *Builtin) Seal() (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sealLocked()
+}
+
+func (b *Builtin) sealLocked() (int, error) {
 	if len(b.Key) == 0 {
 		return 0, nil
 	}
-	es, err := b.List()
+	es, err := b.listLocked()
 	if err != nil {
 		return 0, err
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	n := 0
 	for _, e := range es {
 		f, err := b.read(e.Name)
@@ -319,6 +427,368 @@ func (b *Builtin) Seal() (int, error) {
 		n++
 	}
 	return n, nil
+}
+
+// HasEncryptedData reports whether Dir contains a keycheck marker or any AES-encrypted secret.
+func (b *Builtin) HasEncryptedData() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, err := os.Stat(filepath.Join(b.Dir, keyCheckFile)); err == nil {
+		return true
+	}
+	es, err := b.listLocked()
+	if err != nil {
+		return false
+	}
+	for _, e := range es {
+		if f, err := b.read(e.Name); err == nil && f.Alg == algAES {
+			return true
+		}
+	}
+	return false
+}
+
+// HasPendingRotation reports whether an interrupted key rotation marker is present.
+func (b *Builtin) HasPendingRotation() bool {
+	_, err := os.Stat(filepath.Join(b.Dir, rotationFile))
+	return err == nil
+}
+
+func (b *Builtin) writeKeyCheckLocked() error {
+	if len(b.Key) != KeyBytes {
+		return errors.New("secret store: no key to write key check")
+	}
+	raw, err := sealBlob(b.Key, []byte("gc-store-check|1"), []byte(keyCheckText))
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(b.Dir, 0o700); err != nil {
+		return err
+	}
+	if err := filestore.Write(filepath.Join(b.Dir, keyCheckFile), raw); err != nil {
+		return err
+	}
+	syncDir(b.Dir)
+	return nil
+}
+
+// EnsureKeyCheck writes the key verification marker when unlocked and missing.
+func (b *Builtin) EnsureKeyCheck() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.Key) != KeyBytes {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(b.Dir, keyCheckFile)); err == nil {
+		return nil
+	}
+	return b.writeKeyCheckLocked()
+}
+
+func (b *Builtin) checkKeyCheckLocked(key []byte) (present bool, ok bool) {
+	raw, err := os.ReadFile(filepath.Join(b.Dir, keyCheckFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, true
+	}
+	if err != nil {
+		return true, false
+	}
+	plain, err := openBlob(key, []byte("gc-store-check|1"), raw)
+	return true, err == nil && string(plain) == keyCheckText
+}
+
+func (b *Builtin) openRotationLocked(key []byte) ([]byte, bool) {
+	raw, err := os.ReadFile(filepath.Join(b.Dir, rotationFile))
+	if err != nil {
+		return nil, false
+	}
+	oldKey, err := openBlob(key, []byte("gc-store-rotation|1"), raw)
+	if err != nil || (len(oldKey) != KeyBytes && len(oldKey) != 0) {
+		return nil, false
+	}
+	return oldKey, true
+}
+
+// Unlock verifies key against the store, resumes any interrupted key rotation,
+// seals unencrypted entries, and unlocks reads and writes.
+func (b *Builtin) Unlock(key []byte) error {
+	if len(key) != KeyBytes {
+		return ErrNoKey
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	// Check if key is the target key of an interrupted rotation.
+	if oldKey, resuming := b.openRotationLocked(key); resuming {
+		es, err := b.listLocked()
+		if err != nil {
+			return err
+		}
+		if present, ok := b.checkKeyCheckLocked(key); present && !ok {
+			if len(oldKey) == 0 {
+				return ErrNoKey
+			}
+			if _, oldOK := b.checkKeyCheckLocked(oldKey); !oldOK {
+				return ErrNoKey
+			}
+		}
+		for _, e := range es {
+			f, err := b.read(e.Name)
+			if err != nil || f.Alg != algAES {
+				continue
+			}
+			if _, err := openWithKey(e.Name, f, key); err != nil {
+				if _, err2 := openWithKey(e.Name, f, oldKey); err2 != nil {
+					return ErrNoKey
+				}
+			}
+		}
+		b.Key = bytes.Clone(key)
+		b.prevKey = oldKey
+		b.Locked = false
+		if err := b.finishRotationLocked(); err != nil {
+			return err
+		}
+		_, err = b.sealLocked()
+		return err
+	}
+
+	// Normal unlock path: verify key against .keycheck and all encrypted entries.
+	if present, ok := b.checkKeyCheckLocked(key); present && !ok {
+		return ErrNoKey
+	}
+	es, err := b.listLocked()
+	if err != nil {
+		return err
+	}
+	for _, e := range es {
+		f, err := b.read(e.Name)
+		if err != nil || f.Alg != algAES {
+			continue
+		}
+		if _, err := openWithKey(e.Name, f, key); err != nil {
+			return ErrNoKey
+		}
+	}
+	b.Key = bytes.Clone(key)
+	b.prevKey = nil
+	b.Locked = false
+	// Any leftover .rotation that key did not open came from an aborted begin.
+	_ = os.Remove(filepath.Join(b.Dir, rotationFile))
+	if present, _ := b.checkKeyCheckLocked(key); !present {
+		if err := b.writeKeyCheckLocked(); err != nil {
+			return err
+		}
+	}
+	_, err = b.sealLocked()
+	return err
+}
+
+// BeginRotation generates a fresh 32-byte key and records the current key
+// encrypted under the new key in .rotation. No secret file is modified yet,
+// so the caller can persist the new key to system storage and verify read-back
+// before calling CommitRotation.
+func (b *Builtin) BeginRotation() ([]byte, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.isLockedLocked() {
+		return nil, ErrLocked
+	}
+	if len(b.Key) != KeyBytes {
+		return nil, ErrNoKey
+	}
+	newKey, err := GenerateKey()
+	if err != nil {
+		return nil, err
+	}
+	if err := b.beginRotationLocked(newKey); err != nil {
+		return nil, err
+	}
+	return newKey, nil
+}
+
+// BeginRotationWithKey records the current key (or empty when migrating an
+// unencrypted store) encrypted under caller-supplied newKey in .rotation
+// without modifying any secret file yet.
+func (b *Builtin) BeginRotationWithKey(newKey []byte) error {
+	if len(newKey) != KeyBytes {
+		return ErrNoKey
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.beginRotationLocked(newKey)
+}
+
+func (b *Builtin) beginRotationLocked(newKey []byte) error {
+	if b.isLockedLocked() {
+		return ErrLocked
+	}
+	// A new marker replaces the old one, which has the only copy of the key before.
+	if len(b.prevKey) > 0 {
+		if err := b.finishRotationLocked(); err != nil {
+			return err
+		}
+	}
+	if len(b.Key) != 0 && len(b.Key) != KeyBytes {
+		return ErrNoKey
+	}
+	raw, err := sealBlob(newKey, []byte("gc-store-rotation|1"), b.Key)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(b.Dir, 0o700); err != nil {
+		return err
+	}
+	if err := filestore.Write(filepath.Join(b.Dir, rotationFile), raw); err != nil {
+		return err
+	}
+	syncDir(b.Dir)
+	return nil
+}
+
+// CommitRotation activates newKey (previously returned by BeginRotation),
+// re-encrypts all secrets under newKey, updates .keycheck, and deletes .rotation.
+// If interrupted mid-way, a later Unlock(newKey) opens every secret and finishes
+// the remaining re-encryptions automatically.
+func (b *Builtin) CommitRotation(newKey []byte) error {
+	if len(newKey) != KeyBytes {
+		return ErrNoKey
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	oldKey, ok := b.openRotationLocked(newKey)
+	if !ok {
+		return ErrNoKey
+	}
+	b.prevKey = oldKey
+	b.Key = bytes.Clone(newKey)
+	b.Locked = false
+	return b.finishRotationLocked()
+}
+
+// FinishRotation does the rest of a rotation that stopped after a fault.
+func (b *Builtin) FinishRotation() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.prevKey) == 0 {
+		return nil
+	}
+	return b.finishRotationLocked()
+}
+
+// AbortRotation removes an uncommitted .rotation marker when the current key
+// is still active.
+func (b *Builtin) AbortRotation() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := os.Remove(filepath.Join(b.Dir, rotationFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	syncDir(b.Dir)
+	return nil
+}
+
+// finishRotationLocked re-encrypts every entry not yet encrypted with b.Key,
+// writes .keycheck, and removes .rotation. b.mu is held.
+func (b *Builtin) finishRotationLocked() error {
+	es, err := b.listLocked()
+	if err != nil {
+		return err
+	}
+	for i, e := range es {
+		f, err := b.read(e.Name)
+		if err != nil {
+			return err
+		}
+		if f.Alg == algAES {
+			if _, err := openWithKey(e.Name, f, b.Key); err == nil {
+				continue // already re-encrypted under newKey
+			}
+		}
+		plain, err := b.open(e.Name, f)
+		if err != nil {
+			return err
+		}
+		if _, err := b.write(e.Name, plain, f.Time); err != nil {
+			return err
+		}
+		if b.RotateHook != nil {
+			if err := b.RotateHook(e.Name, i); err != nil {
+				return err
+			}
+		}
+	}
+	if err := b.writeKeyCheckLocked(); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(b.Dir, rotationFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	b.prevKey = nil
+	syncDir(b.Dir)
+	return nil
+}
+
+// VerifyAll checks that every secret file in the store can be decrypted with
+// the current key.
+func (b *Builtin) VerifyAll() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.isLockedLocked() {
+		return ErrLocked
+	}
+	es, err := b.listLocked()
+	if err != nil {
+		return err
+	}
+	for _, e := range es {
+		f, err := b.read(e.Name)
+		if err != nil {
+			return err
+		}
+		if _, err := b.open(e.Name, f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Reset removes every secret in the store and re-initializes it with newKey
+// (or leaves it locked when newKey is nil). Used when the owner lost both the
+// key and any recovery code and confirms starting with an empty store.
+func (b *Builtin) Reset(newKey []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	es, err := b.listLocked()
+	if err != nil {
+		return err
+	}
+	for _, e := range es {
+		if p, err := b.path(e.Name); err == nil {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	for _, files := range b.old {
+		for _, p := range files {
+			_ = os.Remove(p)
+		}
+	}
+	for _, meta := range []string{keyCheckFile, rotationFile, oldSinceFile} {
+		_ = os.Remove(filepath.Join(b.Dir, meta))
+	}
+	b.old = nil
+	b.prevKey = nil
+	b.Key = bytes.Clone(newKey)
+	b.Locked = len(newKey) == 0
+	if len(b.Key) == KeyBytes {
+		if err := b.writeKeyCheckLocked(); err != nil {
+			return err
+		}
+	}
+	syncDir(b.Dir)
+	return nil
 }
 
 // KeepOld takes the secret name from the plain files of an older version of

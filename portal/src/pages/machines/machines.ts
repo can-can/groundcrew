@@ -1,4 +1,4 @@
-import type { LimitName, Machine, Machines, Platform, Step } from "../../api/types.ts";
+import type { LimitName, Machine, MachineAsk, Machines, Platform, Step } from "../../api/types.ts";
 import { count, forOS, programName } from "../../lib/format.ts";
 import { firstPrograms } from "../../lib/programs.ts";
 
@@ -34,6 +34,10 @@ export const numbersOf = (m: Machine) => numberFields.filter((x) => !m.os || x.n
 type List = Machines | false | undefined;
 export const machineNamed = (all: List, name: string) => (all || undefined)?.macs?.find((m) => m.name === name);
 export const stepState = (m: Machine | undefined, id: string) => m?.steps?.find((st) => st.id === id)?.state || "";
+/** askPath is the request that lets a machine connect again. */
+export const askPath = (name: string, a: MachineAsk) =>
+  `api/macs/${encodeURIComponent(name)}/allow/${encodeURIComponent(a.id)}`;
+export const askDone = "Allowed. The machine connects in a few seconds.";
 /** machineWaits: the machine did not connect for the first time yet. */
 export const machineWaits = (m: Machine | undefined) => ["todo", "running"].includes(stepState(m, "mac_agent"));
 export const awayText = (os: string | undefined, waits: boolean) =>

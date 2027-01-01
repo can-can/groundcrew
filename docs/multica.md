@@ -165,10 +165,12 @@ An agent needs no setting for its Claude configuration folder: it is
 `/work/claude/<agent ID>`. An agent that has `CLAUDE_CONFIG_DIR` in its custom
 env keeps that folder. The value must be below `/work/claude/`.
 
-The daemon keeps its token on the volume `multica_agent_home`. A token of
-`secrets/multica_token` goes into it only when it has none: a sign-in that is
-there stays. To give the daemon a different token, sign in again with
-`docker compose exec multica-agent multica login --token`, then run
+The daemon keeps its token in its settings (`~/.multica`). They are only in memory, and a
+sign-in that you made yourself is encrypted on the volume `multica_agent_home`. (After an
+update from an older version, the settings are plain files on this volume until the keys
+leave the disk.) A token of `secrets/multica_token` goes into the settings only when they
+have none: a sign-in that is there stays. To give the daemon a different token, sign in again
+with `docker compose exec multica-agent multica login --token`, then run
 `docker compose restart multica-agent`.
 
 Settings that you save on the page replace this sign-in. After "Remove", the
@@ -236,7 +238,9 @@ The card `tokens` has two actions (`POST /api/platforms/multica/act`,
   cannot be used, each change asks for `force` when a run is active.
 
 The addresses are in `/data/multica.json`, the tokens in `/data/secrets/` (volume
-`groundcrew_multica_data`). The settings of the page have priority, as a
+`groundcrew_multica_data`), encrypted with the key of the adapter
+([API](api.md#the-key-of-an-adapter)). While the secret store is locked, the adapter waits for
+this key. The settings of the page have priority, as a
 whole, over the settings of files: `GC_MULTICA_BACKEND`, `GC_MULTICA_APP_URL`,
 `secrets/multica_token` and `secrets/bot_multica_pat`. The adapter reads the
 files only at its start. After a remove, the file settings are valid again.
@@ -436,7 +440,7 @@ the run. `id` is `MULTICA_TASK_ID`.
 `DELETE /v1/multica/runs/{id}` removes the token (`204`). The shim sends it when the run
 ends. When the shim cannot send it, the adapter deletes the token after 24 hours. No agent
 can use it after the end of the run. The tokens are in
-`/data/runs/` (one file for each run, mode 0600).
+`/data/runs/` (one file for each run, mode 0600, encrypted as the tokens above).
 
 ### The operations of gc-task
 

@@ -72,6 +72,14 @@ export interface MachineState {
   };
   fault_text?: string;
   cool?: boolean;
+  /** The machine started again with no token, and waits for the person. */
+  asks?: MachineAsk[];
+}
+/** One start of a machine that asks. The log of the machine has the same code. */
+export interface MachineAsk {
+  id: string;
+  code: string;
+  since: string;
 }
 
 export interface Usage {
@@ -181,6 +189,34 @@ export interface Upgrades {
   gc_waiting_runs?: number;
   gc_active_runs?: number;
 }
+export interface LockWait {
+  key_id: string;
+  program: string;
+  label: Label;
+  since: string;
+}
+
+export interface LockState {
+  locked: boolean;
+  needs_setup?: boolean;
+  mode: string;
+  on_disk?: boolean;
+  host_save?: boolean;
+  since?: string;
+  timed_out?: boolean;
+  host_error?: string;
+  host_error_detail?: string;
+  can_type_secret: boolean;
+  has_recovery?: boolean;
+  recovery_at?: string;
+  recovery_remind?: boolean;
+  attempts_left?: number;
+  retry_after_seconds?: number;
+  command?: string;
+  setup_command?: string;
+  waits: LockWait[];
+}
+
 export interface BrokerState {
   upgrades?: Upgrades;
   now: string;
@@ -204,6 +240,7 @@ export interface BrokerState {
   test_accounts: string[];
   mobbin: { state: "off" | "ok" | "none" | "ended"; error?: string; connected?: string; page_url?: string };
   limits?: Limits;
+  lock?: LockState;
   clean_up: boolean;
   update?: UpdateNote;
   log: { at: string; text: string }[];
@@ -391,7 +428,20 @@ export interface KeyRow {
 }
 /** GET api/keys */
 export interface Keys {
-  store: { title: string; place: string; encrypted: boolean; count: number; error?: string };
+  store: {
+    title: string;
+    place: string;
+    encrypted: boolean;
+    count: number;
+    error?: string;
+    key_mode?: string;
+    key_place?: string;
+    key_tag?: string;
+    has_recovery?: boolean;
+    recovery_at?: string;
+    recovery_remind?: boolean;
+    can_type_secret?: boolean;
+  };
   keys: KeyRow[];
   /** The files in secrets/ that the person can delete: the secret store has their secrets. */
   hand_files: string[];
@@ -472,6 +522,8 @@ export interface Machine {
   steps?: Step[];
   film?: string | null;
   old_agent?: boolean;
+  /** The host agent has its token in a file. A new join command moves it. */
+  token_on_disk?: boolean;
   code_until?: string | null;
 }
 

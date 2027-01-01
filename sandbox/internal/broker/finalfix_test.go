@@ -297,7 +297,7 @@ func TestCheckSecrets(t *testing.T) {
 	if err := CheckSecrets(dir, &out); err == nil || !strings.Contains(out.String(), "gh_pat_b: FAIL") {
 		t.Fatalf("empty file accepted: %v %q", err, out.String())
 	}
-	// Only broker_token is necessary.
+	// No file is necessary: a new installation has none.
 	_ = os.Remove(filepath.Join(dir, "claude_oauth_token"))
 	_ = os.Remove(filepath.Join(dir, "gh_pat_b"))
 	out.Reset()
@@ -306,7 +306,7 @@ func TestCheckSecrets(t *testing.T) {
 	}
 	_ = os.Remove(filepath.Join(dir, "broker_token"))
 	out.Reset()
-	if err := CheckSecrets(dir, &out); err == nil || !strings.Contains(out.String(), "broker_token: FAIL") {
-		t.Fatalf("missing file accepted: %v %q", err, out.String())
+	if err := CheckSecrets(dir, &out); err != nil || strings.Contains(out.String(), "broker_token") {
+		t.Fatalf("no broker_token: %v %q", err, out.String())
 	}
 }

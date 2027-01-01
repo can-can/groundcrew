@@ -315,11 +315,17 @@ skill() {
 
 if [ -n "$container" ]; then
   case "${1:-}" in
-    info | logs | platform | network | mac-join | wait)
+    info | logs | platform | network | mac-join | wait | unlock-finish)
       check_broker
       in_container "$@"
       exit "$code" ;;
   esac
+fi
+
+if [ "${1:-}" = unlock ]; then
+  shift
+  host_unlock "$@"
+  exit
 fi
 
 if is_release; then
@@ -329,7 +335,7 @@ if is_release; then
       shift
       "$command" "$@"
       exit ;;
-    platform | network | mac-join | wait)
+    platform | network | mac-join | wait | unlock-finish)
       code=0
       in_folder "$@" || code=$?
       exit "$code" ;;
@@ -348,7 +354,7 @@ if is_release; then
   esac
 else
   case "${1:-}" in
-    install | update | platform | network | mac-join | wait | cli) exec sh scripts/onboard.sh "$@" ;;
+    install | update | platform | network | mac-join | wait | cli | unlock-finish) exec sh scripts/onboard.sh "$@" ;;
     open)
       shift
       host_open "$@"

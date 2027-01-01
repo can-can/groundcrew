@@ -132,7 +132,8 @@ func parseSandbox(si SandboxInfo) (key.Key, *sandbox, bool) {
 	case "Terminating", "Terminated", "Failed":
 		return k, nil, false
 	}
-	return k, &sandbox{id: si.ID, mounts: mounts, extra: si.Metadata[MetaExtra] == "true", paused: si.State == "Paused", spec: si.Metadata[MetaSpec]}, true
+	_, control, _ := strings.Cut(si.Metadata[MetaExecdNonce], "-")
+	return k, &sandbox{id: si.ID, control: control, mounts: mounts, extra: si.Metadata[MetaExtra] == "true", paused: si.State == "Paused", dirty: si.State != "Paused", spec: si.Metadata[MetaSpec]}, true
 }
 
 var keyIDRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -322,6 +323,10 @@ func (g *GC) tickKey(ctx context.Context, id string, now time.Time) error {
 	if err := g.deleteIdleExtras(ctx, ks); err != nil {
 		return err
 	}
+	m.cleanDirty(ks)
+	if err := m.dropOldControl(ctx, ks); err != nil {
+		return err
+	}
 	s := g.snapshot(ks)
 	if s.active > 0 {
 		return nil
@@ -503,6 +508,16 @@ func (g *GC) pauseKey(ctx context.Context, ks *keyState) error {
 	ks.mu.Lock()
 	defer ks.mu.Unlock()
 	if ks.active > 0 || ks.primary == nil || ks.primary.paused || ks.primary.gone {
+		return nil
+	}
+	if ks.primary.dirty {
+		// A paused sandbox keeps its memory. This one can have a login there, and the
+		// broker cannot remove it. The next run makes a new sandbox.
+		if err := g.M.deleteSandbox(ctx, ks.primary.id); err != nil {
+			return fmt.Errorf("delete sandbox %s: %w", ks.primary.id, err)
+		}
+		log.Printf("gc: deleted the sandbox %s, because its memory was not cleaned", ks.primary.id)
+		ks.primary.gone = true
 		return nil
 	}
 	if err := g.M.sb.Pause(ctx, ks.primary.id); err != nil {

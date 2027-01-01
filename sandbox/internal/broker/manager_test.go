@@ -92,6 +92,10 @@ func (f *fakeSandboxes) ExecdEndpoint(ctx context.Context, id string) (Endpoint,
 	}
 	return Endpoint{Addr: "execd-" + id}, nil
 }
+
+// RunCommand accepts each command: memBoxes really runs them.
+func (f *fakeSandboxes) RunCommand(context.Context, string, string) error { return nil }
+
 func (f *fakeSandboxes) UploadFile(ctx context.Context, id, path string, mode os.FileMode, data []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -283,7 +287,7 @@ func TestEnvFileHasTokensAndRelayURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := uploadsTo(fs, "/home/sandbox/.gc/"+run.ID+".env")
+	env := uploadsTo(fs, runEnvFile(run.ID))
 	if len(fs.uploads) != 2 || len(env) != 1 {
 		t.Fatalf("uploads %v", fs.uploads)
 	}
@@ -375,7 +379,7 @@ func TestCommandQuotesArgv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := "/home/sandbox/.gc/" + run.ID + ".env"
+	file := "/dev/shm/gc-" + run.ID + ".env"
 	want := "set -a; . '" + file + "'; rm -f '" + file + "'; set +a; cd '/work/ws/a/b/work dir' && exec claude '-p' 'it'\\''s a test' '$HOME' 'a\"b'"
 	if run.Command != want {
 		t.Fatalf("command\n got %s\nwant %s", run.Command, want)
@@ -420,10 +424,6 @@ func TestStartRunRejectsInvalidKey(t *testing.T) {
 	}
 }
 
-func envPath(home string, r Run) string {
-	return filepath.Join(home, r.KeyID, ".gc", r.ID+".env")
-}
-
 // fakeEnvFile stands in for the file execd writes into the key home.
 func fakeEnvFile(t *testing.T, p string) {
 	t.Helper()
@@ -432,46 +432,6 @@ func fakeEnvFile(t *testing.T, p string) {
 	}
 	if err := os.WriteFile(p, []byte("CLAUDE_CODE_OAUTH_TOKEN='x'\n"), 0o600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestEndRunRemovesUnusedEnvFile(t *testing.T) {
-	fs := &fakeSandboxes{}
-	m, home := newTestManager(t, fs)
-	r, err := m.StartRun(context.Background(), req("/work/ws/a/b/workdir"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := envPath(home, r)
-	fakeEnvFile(t, p)
-	m.EndRun(r.ID)
-	if _, err := os.Stat(p); !os.IsNotExist(err) {
-		t.Fatalf("env file still there: %v", err)
-	}
-}
-
-func TestTakeTimeoutRemovesEnvFile(t *testing.T) {
-	fs := &fakeSandboxes{}
-	m, home := newTestManager(t, fs)
-	m.cfg.TakeTimeout = 50 * time.Millisecond
-	r, err := m.StartRun(context.Background(), req("/work/ws/a/b/workdir"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := envPath(home, r)
-	fakeEnvFile(t, p)
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if _, err := os.Stat(p); os.IsNotExist(err) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("env file not removed after take timeout")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if _, ok := m.TakeRun(r.ID); ok {
-		t.Fatal("expired run must not be taken")
 	}
 }
 

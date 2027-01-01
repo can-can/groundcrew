@@ -80,15 +80,12 @@ func TestStartProbeSandbox(t *testing.T) {
 	if run.KeyID != pk.ID() || !strings.HasSuffix(run.Command, "cd '/tmp' && exec agy 'models'") {
 		t.Fatalf("run %+v", run)
 	}
-	if a := uploadsTo(fs, "/home/sandbox/.gemini/antigravity-cli/antigravity-oauth-token"); len(a) != 1 || a[0].data != testGrokAuth {
+	if a := uploadsTo(fs, "/dev/shm/gc-agy/antigravity-oauth-token"); len(a) != 1 || a[0].data != testGrokAuth {
 		t.Fatalf("agy login uploads %+v", a)
-	}
-	if s := uploadsTo(fs, agySettingsPath); len(s) != 1 {
-		t.Fatalf("agy settings uploads %+v", s)
 	}
 	// Only the agy login: no grok login in the agy probe sandbox.
 	for _, u := range fs.uploads {
-		if strings.Contains(u.path, "/.grok/") {
+		if strings.Contains(u.path, "grok") {
 			t.Fatalf("agy probe sandbox got a grok upload: %s", u.path)
 		}
 	}
@@ -106,12 +103,12 @@ func TestStartProbeGrok(t *testing.T) {
 	if run.KeyID != key.ProbeKey(wire.ProgramGrok).ID() || !strings.HasSuffix(run.Command, "cd '/tmp' && exec grok '--no-auto-update' 'agent' '--always-approve' 'stdio'") {
 		t.Fatalf("run %+v", run)
 	}
-	if a := uploadsTo(fs, "/home/sandbox/.grok/auth.json"); len(a) != 1 {
+	if a := uploadsTo(fs, "/dev/shm/gc-grok.json"); len(a) != 1 {
 		t.Fatalf("grok login uploads %+v", a)
 	}
 	// Only the grok login: no agy login or agy settings in the grok probe sandbox.
 	for _, u := range fs.uploads {
-		if strings.Contains(u.path, "/.gemini/") {
+		if strings.Contains(u.path, "agy") {
 			t.Fatalf("grok probe sandbox got an agy upload: %s", u.path)
 		}
 	}
@@ -133,7 +130,7 @@ func TestProbeEnvHasNoGHToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.EndRun(run.ID)
-	env := uploadsTo(fs, envDir+"/"+run.ID+".env")
+	env := uploadsTo(fs, runEnvFile(run.ID))
 	if len(env) != 1 {
 		t.Fatalf("env uploads %+v", env)
 	}

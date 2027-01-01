@@ -26,6 +26,10 @@ type daemonSettings struct {
 	URL        string `json:"url"`
 	AppURL     string `json:"app_url"`
 	Token      string `json:"token"`
+	// Memory tells the supervisor to keep the token out of the disk. SealKey is for a
+	// token that the person gave the daemon by hand.
+	Memory  bool   `json:"memory,omitempty"`
+	SealKey string `json:"seal_key,omitempty"`
 }
 
 // DaemonReport is the last report about the daemon. It is also the body
@@ -57,7 +61,28 @@ func (s *Settings) daemonNow() (daemonSettings, <-chan struct{}, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, on := s.current()
-	return daemonSettings{Generation: s.generation, Source: c.Source, On: on, URL: c.BaseURL, AppURL: c.AppURL, Token: c.DaemonToken}, s.changed, s.fault
+	v := daemonSettings{Generation: s.generation, Source: c.Source, On: on, URL: c.BaseURL, AppURL: c.AppURL, Token: c.DaemonToken}
+	if s.Box.On() {
+		v.Memory, v.SealKey = true, s.Box.Key("multica-daemon")
+	}
+	return v, s.changed, s.fault
+}
+
+// Sealed encrypts the saved tokens and tells the daemon container that the tokens must
+// not be on a disk any more.
+func (s *Settings) Sealed() error {
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	if err := s.Store.CloseAll(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.load()
+	s.generation++
+	close(s.changed)
+	s.changed = make(chan struct{})
+	return nil
 }
 
 // daemonWait gives the settings for the daemon when their generation is not

@@ -93,11 +93,10 @@ the end of the program.
 
 | Name | Default | Meaning |
 |---|---|---|
-| `BROKER_URL` | `http://broker:8090`. In the broker container (the file `/run/secrets/broker_token` is there): `http://127.0.0.1:8090`. | The broker address. |
-| `GC_TOKEN_FILE` | `/run/secrets/broker_token` | The file with the broker token. |
+| `BROKER_URL` | `http://broker:8090`. In the broker container: `http://127.0.0.1:8090`. | The broker address. |
+| `GC_TOKEN_FILE` | `/run/gc-cli/broker_token` | The file with the broker token. It is in the memory volume `cli_mem`. |
 
-A different container that has the file `/run/secrets/broker_token` must set
-`BROKER_URL`. The `cli` service of `compose.yml` sets it:
+A different container with this volume must set `BROKER_URL`. The `cli` service of `compose.yml` sets it:
 
     docker compose run --rm cli run "Write a hello world program in Go"
 

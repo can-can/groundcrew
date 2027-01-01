@@ -65,10 +65,35 @@ END
 fake sleep <<'END'
 :
 END
+# The keychains are the files login and system. The program reads commands from stdin
+# with -i, as the real one. Nothing with the token can be in the arguments.
+fake security <<'END'
+echo "security $*" >> "$FAKE/log"
+file() { case "$1" in /Library/Keychains/System.keychain) echo "$FAKE/system_chain" ;; "$HOME/Library/Keychains/login.keychain-db") echo "$FAKE/login_chain" ;; *) echo "$FAKE/no_chain" ;; esac; }
+case "$1" in
+  login-keychain) echo "    \"$HOME/Library/Keychains/login.keychain-db\"" ;;
+  -i) read -r line; [ ! -f "$FAKE/locked" ] || exit 0
+    chain="$(sed 's/.* "\([^"]*\)"$/\1/' <<<"$line")"; service="$(sed 's/.* -s "\([^"]*\)".*/\1/' <<<"$line")"
+    value="$(sed 's/.* -w "*\([^" ]*\)"* .*/\1/' <<<"$line")"; f="$(file "$chain")"
+    case "$line" in *"dev.groundcrew.host-token"*) case "$line" in *" -T /usr/bin/security "*) ;; *) exit 1 ;; esac ;; esac
+    [ "$f" != "$FAKE/system_chain" ] || [ -n "${AS_ROOT:-}" ] || exit 1
+    touch "$f"; grep -v "^$service " "$f" > "$f.new"; echo "$service $value" >> "$f.new"; mv "$f.new" "$f" ;;
+  find-generic-password | delete-generic-password)
+    [ ! -f "$FAKE/locked" ] || exit 36
+    for last in "$@"; do :; done
+    f="$(file "$last")"; [ "$2" = -s ] || exit 2
+    grep -q "^$3 " "$f" 2>/dev/null || exit 44
+    if [ "$1" = delete-generic-password ]; then grep -v "^$3 " "$f" > "$f.new"; mv "$f.new" "$f"; exit 0; fi
+    case " $* " in *" -w "*) sed -n "s/^$3 //p" "$f" ;; esac ;;
+esac
+END
+fake osascript <<'END'
+if [ -f "$FAKE/locked" ]; then echo locked; else echo unlocked; fi
+END
 fake sudo <<'END'
 echo "sudo $*" >> "$FAKE/log"
 [ ! -f "$FAKE/no_password" ] || exit 1
-exec "$@"
+AS_ROOT=1 exec "$@"
 END
 # The fake curl is the broker. It writes its arguments to the log.
 fake curl <<'END'
@@ -98,6 +123,10 @@ export PATH
 
 fails=0; cases=0; case_name=""
 fail() { fails=$((fails + 1)); echo "FAIL $case_name: $1"; }
+# in_chain gives the token in the keychain login or system.
+in_chain() { sed -n 's/^dev.groundcrew.host-token //p' "$FAKE/$1_chain" 2>/dev/null; }
+# no_token_on_disk checks the files of the person.
+no_token_on_disk() { eq "$(grep -rlF "$1" "$HOME" 2>/dev/null)" "" "the files with the token"; [ ! -e "$HOME/.config/gc-host/token" ] || fail "a token file"; }
 eq() { [ "$1" = "$2" ] || fail "$3: got \"$1\", want \"$2\""; }
 has() { grep -qF -- "$1" <<<"$out" || fail "no text \"$1\" in: $out"; }
 has_not() { ! grep -qF -- "$1" <<<"$out" || fail "the text \"$1\" is in the output"; }
@@ -168,6 +197,8 @@ echo x86_64 > "$FAKE/machine"; join "$code"; refused; has "Apple silicon"; echo 
 echo 0 > "$FAKE/uid"; join "$code"; refused; has "root"; echo 501 > "$FAKE/uid"
 echo 12.7.1 > "$FAKE/macos"; join "$code"; refused; has "macOS 13 or later"; has "12.7.1"; echo 13.0 > "$FAKE/macos"
 touch "$FAKE/no_screen"; join "$code"; refused; has "Sign in on the screen"; rm "$FAKE/no_screen"
+touch "$FAKE/locked"; join "$code"; refused; has "security unlock-keychain"; has "The code is not used"; rm "$FAKE/locked"
+! grep -q "^security .*\(-i\|password\)" "$FAKE/log" || fail "security opens a window for a locked keychain"
 join; refused; has "code"
 join "$code; id"; refused
 join "$code" --bad; refused
@@ -328,8 +359,11 @@ has 'Tart has no local VM "groundcrew-macos-base" yet. Groundcrew builds it itse
 has "page Setup"
 has_not "Jobs fail"
 has_not "build-image.sh"
-eq "$(cat "$HOME/.config/gc-host/token")" "$token" "the token"
-eq "$(stat -c %a "$HOME/.config/gc-host/token")" 600 "the mode of the token"
+eq "$(in_chain login)" "$token" "the token"
+no_token_on_disk "$token"
+grep -qF "\"token_store\": \"keychain\"" "$HOME/.config/gc-host/config.json" || fail "the store in the configuration"
+grep -qF "\"keychain\": \"$HOME/Library/Keychains/login.keychain-db\"" "$HOME/.config/gc-host/config.json" || fail "the keychain in the configuration"
+eq "$(wc -l < "$FAKE/login_chain" | tr -d ' ')" 1 "the items in the keychain"
 grep -qF "\"broker_addr\": \"$address\"" "$HOME/.config/gc-host/config.json" || fail "the address in the configuration"
 [ -x "$HOME/Applications/Groundcrew Host.app/Contents/MacOS/gc-host" ] || fail "no app"
 not_called "bootstrap system"
@@ -345,18 +379,21 @@ touch "$FAKE/codesign_fails"
 : > "$FAKE/log"
 join "$code"
 eq "$status" 1 "exit code of an install that fails"
-eq "$(cat "$HOME/.config/gc-host/token")" "$token" "the token after an install that failed"
+eq "$(in_chain login)" "$token" "the token after an install that failed"
 grep -q "# old" "$HOME/Applications/Groundcrew Host.app/Contents/MacOS/gc-host" || fail "the app was replaced"
 not_called bootout
 [ -f "$FAKE/service" ] || fail "the service stopped"
 rm "$FAKE/codesign_fails"
+echo "$token" > "$HOME/.config/gc-host/token" # an older version had this file
 join "$code"
 eq "$status" 0 "exit code of the next install"
-eq "$(cat "$HOME/.config/gc-host/token")" "$new_token" "the new token"
+eq "$(in_chain login)" "$new_token" "the new token"
+no_token_on_disk "$new_token"
 ! grep -q "# old" "$HOME/Applications/Groundcrew Host.app/Contents/MacOS/gc-host" || fail "the app is the old one"
 eq "$(ls -A "$HOME/Applications")" "Groundcrew Host.app" "the folder of the app"
 out="$(bash "$HOME/.config/gc-host/install-host-agent.sh" --uninstall 2>&1)"
 [ ! -e "$HOME/.config/gc-host" ] && [ ! -e "$HOME/Applications/Groundcrew Host.app" ] || fail "the uninstall left files"
+eq "$(in_chain login)" "" "the token after the uninstall"
 
 config=.config/gc-host/config.json
 plist=Library/LaunchAgents/dev.groundcrew.gc-host.plist
@@ -472,19 +509,22 @@ has "Delete the join file"
 has 'NOTE: Tart has no local VM "groundcrew-macos-base". Jobs fail until you build it (macos/vm-image/build-image.sh).'
 called "sudo launchctl bootstrap system $system_plist"
 grep -q "<string>$HOME/.local/bin/gc-host</string>" "$system_plist" || fail "the service file"
+eq "$(in_chain system)$(in_chain login)" "$token" "the token in the system keychain only"
+no_token_on_disk "$token"
+grep -qF '"keychain": "/Library/Keychains/System.keychain"' "$HOME/.config/gc-host/config.json" || fail "the keychain in the configuration"
 echo "HUP INT TERM" > "$FAKE/signals"
 sed -i "s/$token/$new_token/" "$FAKE/mac.join"
 install_system
 eq "$status" 0 "exit code with signals"
 has "up to 40 s"
 [ -f "$FAKE/service" ] || fail "the Mac has no host agent"
-eq "$(cat "$HOME/.config/gc-host/token")" "$new_token" "the token"
+eq "$(in_chain system)" "$new_token" "the token"
 # No admin password: the host agent that works stays.
 sed -i "s/$new_token/$token/" "$FAKE/mac.join"
 touch "$FAKE/no_password"
 install_system
 eq "$status" 1 "exit code with no password"
-eq "$(cat "$HOME/.config/gc-host/token")" "$new_token" "the token after an install that failed"
+eq "$(in_chain system)" "$new_token" "the token after an install that failed"
 [ -f "$FAKE/service" ] || fail "the service stopped"
 rm "$system_plist"
 

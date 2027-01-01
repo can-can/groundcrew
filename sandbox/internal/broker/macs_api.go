@@ -45,6 +45,8 @@ type MacEntryView struct {
 	OldAgent bool       `json:"old_agent"` // its host agent cannot tell the state of the VM image
 	// CodeUntil is the end of its open join code (nil: a Mac cannot use a code).
 	CodeUntil *time.Time `json:"code_until"`
+	// TokenOnDisk: the host agent has its token in a file. A new join moves it.
+	TokenOnDisk bool `json:"token_on_disk,omitempty"`
 }
 
 // MacListView has all Macs, in the order of the pool.
@@ -60,7 +62,7 @@ func (a *Admin) macList() MacListView {
 	for _, h := range s.Pool.Macs() {
 		m, saved := s.Store.get(h.Name)
 		_, env := s.env(h.Name)
-		e := MacEntryView{Name: h.Name, OS: h.OS, Env: env, Saved: saved, Address: m.Address, Agents: append([]string{}, m.Agents...), Limits: m.limits(), Base: s.base(h.Name).limits(), CodeUntil: a.MacJoin.codes.Until(h.Name)}
+		e := MacEntryView{Name: h.Name, OS: h.OS, Env: env, Saved: saved, Address: m.Address, Agents: append([]string{}, m.Agents...), Limits: m.limits(), Base: s.base(h.Name).limits(), CodeUntil: a.MacJoin.codes.Until(h.Name), TokenOnDisk: s.Link.TokenOnDisk(h.Name)}
 		if c := a.MacCheck; c != nil {
 			e.Steps = c.stepsOf(h.Name)
 			if t := c.kept(h.Name).Test; t.Film {

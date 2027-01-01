@@ -117,7 +117,7 @@ $(platform_file "$1")"
   get_adapter "$1"
   phase "Starting the adapter"
   save_compose_list "$wanted"
-  write_settings # makes the token of the adapter
+  write_settings # makes the empty files that the adapter mounts
   # A second "platform add" does not end the tasks inside: "update" waits for them.
   [ -z "$(agent_container "docker compose")" ] || services="$(printf '%s\n' "$services" | grep -vxF "$agent_service")"
   # shellcheck disable=SC2086 # One word for each service.
@@ -192,7 +192,8 @@ platform_remove() {
   docker compose rm -s -f $(printf '%s\n' "$services" | grep -vx broker) || die "The adapter did not stop. The lines above tell the cause."
   # So the broker can delete the sandboxes of its tasks. It needs the token for this.
   broker_cmd platform-off "$1" </dev/null || echo "The broker keeps the sandboxes of $1: it did not get the end of the connection." >&2
-  # Delete the token before .env changes, so a second remove can finish after a fault.
+  # An older version kept the token of the adapter in a file. Delete it before .env
+  # changes, so a second remove can finish after a fault.
   # The files in secrets/ belong to user 1000.
   docker run --rm --network none -v "$PWD/secrets":/s "$helper_image" rm -f "/s/adapter_$1_token" || die "The token of the adapter is there still: secrets/adapter_$1_token"
   save_compose_list "$(compose_list | grep -vxF "$(platform_file "$1")")"

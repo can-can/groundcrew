@@ -80,7 +80,9 @@ func (a *app) pollAll(ctx context.Context) (until time.Time) {
 	var repos []repo
 	var ids []string
 	a.st.read(func(st *state) {
-		repos = slices.Clone(st.Repos)
+		if st.Token != "" { // it can be lost with the key of the secret store
+			repos = slices.Clone(st.Repos)
+		}
 		for id := range st.Tasks {
 			ids = append(ids, id)
 		}
@@ -296,11 +298,11 @@ func (a *app) event(ctx context.Context, e adapter.Event) error {
 		if !t.Open {
 			return
 		}
-		from := map[string]string{adapter.JobsCompleted: "macos", adapter.LimitReset: "limit", adapter.ArtifactCommented: "artifact"}[e.Type]
-		if e.Type == adapter.LimitReset {
+		from := map[string]string{adapter.JobsCompleted: "macos", adapter.LimitReset: "limit", adapter.ArtifactCommented: "artifact", adapter.BrokerUnlocked: "unlock"}[e.Type]
+		if e.Type == adapter.LimitReset || e.Type == adapter.BrokerUnlocked {
 			t.Hold = time.Time{}
 			if len(t.Pending) > 0 {
-				return // the text of the run that the limit stopped
+				return // the text of the run that waited
 			}
 		}
 		t.add(message{From: from, Text: e.Text})

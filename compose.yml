@@ -12,9 +12,17 @@ services:
   opensandbox-server:
     # opensandbox/server:release-1.3.1
     image: opensandbox/server@sha256:2e529fbadc4ac4758303a08020bb4661b98f2d594b758fa895d30d7b2aaa2985
-    command: ["--config", "/etc/opensandbox/config.toml"]
-    env_file:
-      - secrets/opensandbox.env
+    # Its API key comes from a file in memory, never from the settings of the container.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        trap 'exit 0' TERM INT
+        f=/run/gc-opensandbox/api_key
+        while [ ! -s "$$f" ]; do sleep 1 & wait $$!; done
+        OPENSANDBOX_SERVER_API_KEY="$$(cat "$$f")"
+        export OPENSANDBOX_SERVER_API_KEY
+        exec opensandbox-server --config /etc/opensandbox/config.toml
     environment:
       SANDBOX_CONFIG_PATH: /etc/opensandbox/config.toml
     volumes:
@@ -24,6 +32,10 @@ services:
       # Read-only: only makes compose create the volumes with their names.
       - work:/mnt/work:ro
       - key_homes:/mnt/key_homes:ro
+      - opensandbox_mem:/run/gc-opensandbox:ro
+    depends_on:
+      key-holder:
+        condition: service_started
     restart: unless-stopped
 
   # Build-only: sh scripts/build-sandbox.sh
@@ -52,6 +64,40 @@ services:
       - artifacts_data:/artifacts_data
     restart: "no"
 
+  # Holds the RAM-only tmpfs volumes (noswap) across broker restarts and updates.
+  # When the broker restarts, its keys stay in memory. When the computer or the
+  # outer container restarts, the tmpfs is empty and the unlock service gives the
+  # key again.
+  # It also makes the tokens between the containers: new ones after each start of the
+  # computer, only in memory. Each container gets only the volume with its own token.
+  key-holder:
+    # alpine:3.22
+    image: alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+    user: "1000:1000"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 16m
+    command:
+      - sh
+      - -c
+      - |
+        trap 'exit 0' TERM INT
+        umask 077
+        # The token of the broker is the last one: when it is there, all are.
+        for f in gc-opensandbox/api_key gc-connector/admin_token gc-connector/runtime_token gc-cli/broker_token; do
+          [ -s "/run/$$f" ] || { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "/run/$$f.new" && mv "/run/$$f.new" "/run/$$f"; }
+        done
+        while :; do sleep 3600 & wait $$!; done
+    volumes:
+      - keys_mem:/run/gc-keys
+      - connector_mem:/run/gc-connector
+      - opensandbox_mem:/run/gc-opensandbox
+      - cli_mem:/run/gc-cli
+      - artifacts_mem:/run/gc-artifacts
+    restart: unless-stopped
+
   broker:
     build:
       context: .
@@ -70,9 +116,12 @@ services:
     command:
       - serve
       - --listen=:8090
-      - --token-file=/run/secrets/broker_token
+      - --token-file=/run/gc-cli/broker_token
       - --secrets-dir=/run/secrets
+      - --key-mem-dir=/run/gc-keys
+      - --connector-key-file=/run/gc-connector/encryption_key
       - --opensandbox-url=http://opensandbox-server:8080/v1
+      - --opensandbox-key-file=/run/gc-opensandbox/api_key
       - --image=groundcrew-sandbox:dev
       # scripts/build-sandbox.sh writes GC_SANDBOX_REV after each image build.
       - --image-rev=${GC_SANDBOX_REV:-}
@@ -93,8 +142,8 @@ services:
       # name that file in GC_CONNECTOR_TOKEN_FILE. The portal page Connectors
       # shows only when the file of GC_CONNECTOR_ADMIN_TOKEN_FILE is there.
       - --connector-url=${GC_CONNECTOR_URL:-http://connector:3000}
-      - --connector-token-file=/run/secrets/${GC_CONNECTOR_TOKEN_FILE:-connector_runtime_token}
-      - --connector-admin-token-file=/run/secrets/${GC_CONNECTOR_ADMIN_TOKEN_FILE:-connector_admin_token}
+      - --connector-token-file=${GC_CONNECTOR_TOKEN_FILE:+/run/secrets/}${GC_CONNECTOR_TOKEN_FILE:-/run/gc-connector/runtime_token}
+      - --connector-admin-token-file=${GC_CONNECTOR_ADMIN_TOKEN_FILE:+/run/secrets/}${GC_CONNECTOR_ADMIN_TOKEN_FILE:-/run/gc-connector/admin_token}
       - --connector-agents=${GC_CONNECTOR_AGENTS:-all}
       # Off by default. Audio needs secrets/elevenlabs_api_key; Mobbin needs
       # a sign-in by the owner in the portal.
@@ -104,6 +153,7 @@ services:
       # Artifacts: pages, documents and slides of the agents (service
       # artifacts). The pages need the name localhost.
       - --artifacts-url=http://artifacts:4801
+      - --artifacts-info-file=/run/gc-artifacts/daemon.json
       - --artifacts-agents=${GC_ARTIFACTS_AGENTS:-all}
       - --artifacts-page-url=http://localhost:${GC_PAGE_PORT:-3200}
       - --admin-listen=:8092
@@ -116,8 +166,6 @@ services:
       # The port for the Macs, with TLS. GC_MACOS_BIND is the address of this
       # computer where it is open (default: all networks of this computer).
       - "${GC_MACOS_BIND:-0.0.0.0}:${GC_MACOS_PORT:-8093}:8093"
-    env_file:
-      - secrets/opensandbox.env
     environment:
       GC_HOSTS_LISTEN: ":8093"
       # For the join command of a Mac.
@@ -128,11 +176,14 @@ services:
       GC_ONE_CONTAINER: ${GC_ONE_CONTAINER:-}
     volumes:
       - ./secrets:/run/secrets:ro
-      # The manifests of the task platforms with an adapter.
+      # The manifests of the task platforms with an adapter. Each adapter makes its token
+      # in memory; its compose file gives the broker the token at /run/gc-adapters.
       - ./adapters:/adapters:ro
       - work:/work:ro
       - key_homes:/work/home
       - login_store:/var/lib/gc-logins
+      - keys_mem:/run/gc-keys
+      - connector_mem:/run/gc-connector
       - type: volume
         source: work
         target: /work/claude
@@ -149,25 +200,49 @@ services:
         volume:
           subpath: artifacts
       # daemon.json of Open Artifacts: its port and its token.
-      - artifacts_data:/var/lib/gc-artifacts:ro
+      - artifacts_mem:/run/gc-artifacts:ro
+      - opensandbox_mem:/run/gc-opensandbox:ro
+      - cli_mem:/run/gc-cli:ro
     networks: [default, artifacts]
     depends_on:
       opensandbox-server:
         condition: service_started
       work-init:
         condition: service_completed_successfully
+      key-holder:
+        condition: service_started
     restart: unless-stopped
     # At its stop, the broker ends the requests in progress (20 seconds).
     stop_grace_period: 40s
 
   # OpenConnector: the accounts of outside services. No open port: the owner
   # uses the portal of the broker, and agents use the connector proxy of the
-  # broker. Its keys are in secrets/connector.env (scripts/setup.sh).
+  # broker. Its encryption key (from the broker) and its two tokens (from key-holder)
+  # come through RAM-only tmpfs (connector_mem), never from secrets/ or docker inspect.
   connector:
     # ghcr.io/oomol-lab/open-connector:v1.12.1
     image: ghcr.io/oomol-lab/open-connector@sha256:d236390a6e5ef8b5ec85d13e911e255758fbdc564963a8423c11e8e35a66b42b
-    env_file:
-      - secrets/connector.env
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        trap 'exit 0' TERM INT
+        d=/run/gc-connector
+        while [ ! -s "$$d/encryption_key" ] || [ ! -s "$$d/admin_token" ] || [ ! -s "$$d/runtime_token" ]; do
+          sleep 1 &
+          wait $$!
+        done
+        # The owner emptied the secret store: the key of this data is lost. The broker
+        # writes this order before the key, and each order counts one time.
+        r=/run/gc-connector/reset
+        if [ -s "$$r" ] && ! cmp -s "$$r" data/.gc-reset; then
+          node scripts/runtime-data.ts reset --yes && cat "$$r" > data/.gc-reset || exit 1
+        fi
+        OOMOL_CONNECT_ENCRYPTION_KEY="$$(cat "$$d/encryption_key")"
+        OOMOL_CONNECT_ADMIN_TOKEN="$$(cat "$$d/admin_token")"
+        OOMOL_CONNECT_RUNTIME_TOKEN="$$(cat "$$d/runtime_token")"
+        export OOMOL_CONNECT_ENCRYPTION_KEY OOMOL_CONNECT_ADMIN_TOKEN OOMOL_CONNECT_RUNTIME_TOKEN
+        exec /usr/local/bin/open-connector serve
     environment:
       OOMOL_CONNECT_DATA_DIR: /app/data
       # The browser of the owner comes back to the portal after an OAuth
@@ -175,6 +250,10 @@ services:
       OOMOL_CONNECT_ORIGIN: ${GC_PAGE_URL:-http://localhost:${GC_PAGE_PORT:-3200}}
     volumes:
       - connector_data:/app/data
+      - connector_mem:/run/gc-connector:ro
+    depends_on:
+      key-holder:
+        condition: service_started
     restart: unless-stopped
 
   # Open Artifacts: the pages that agents make and the owner comments on. It has
@@ -187,8 +266,11 @@ services:
     environment:
       # Open Artifacts answers only to the address that the browser uses.
       OPEN_ARTIFACTS_PORT: ${GC_PAGE_PORT:-3200}
+      # Its token is only in memory (artifacts.Dockerfile adds this setting).
+      OPEN_ARTIFACTS_DAEMON_FILE: /run/gc-artifacts/daemon.json
     volumes:
       - artifacts_data:/data
+      - artifacts_mem:/run/gc-artifacts
       # One folder for each key. The sandbox of the key has the same folder.
       - type: volume
         source: work
@@ -214,7 +296,7 @@ services:
       BROKER_URL: http://broker:8090
     volumes:
       - work:/work
-      - ./secrets/broker_token:/run/secrets/broker_token:ro
+      - cli_mem:/run/gc-cli:ro
     profiles: ["cli"]
 
   # Sandboxes sit on the default bridge and cannot resolve compose names. They
@@ -246,3 +328,35 @@ volumes:
   opensandbox_data:
   connector_data:
   artifacts_data:
+  # noswap needs Linux 6.4. scripts/setup.sh sets GC_KEYS_NOSWAP to nothing for an older
+  # kernel, which refuses the mount.
+  keys_mem:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1m,mode=0700,uid=1000,gid=1000${GC_KEYS_NOSWAP-,noswap}
+  connector_mem:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1m,mode=0700,uid=1000,gid=1000${GC_KEYS_NOSWAP-,noswap}
+  opensandbox_mem:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1m,mode=0700,uid=1000,gid=1000${GC_KEYS_NOSWAP-,noswap}
+  cli_mem:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1m,mode=0700,uid=1000,gid=1000${GC_KEYS_NOSWAP-,noswap}
+  artifacts_mem:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1m,mode=0700,uid=1000,gid=1000${GC_KEYS_NOSWAP-,noswap}

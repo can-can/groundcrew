@@ -40,9 +40,11 @@
 # when the Mac starts. The script asks for the admin password (sudo) for this
 # step only.
 #
-# It writes: ~/.local/bin/gc-host, ~/.config/gc-host/config.json,
-# ~/.config/gc-host/token (mode 600), the service file, and the log
-# ~/Library/Logs/groundcrew/gc-host.log. The token is never on a command line.
+# It writes: ~/.local/bin/gc-host, ~/.config/gc-host/config.json, the service file,
+# and the log ~/Library/Logs/groundcrew/gc-host.log. The token goes into the keychain,
+# never into a file and never on a command line: into the login keychain for a service
+# of the user, and into the system keychain for a system service, which starts before
+# the user signs in.
 # It also keeps a copy of itself in ~/.config/gc-host/, for --status and
 # --uninstall on a Mac with no copy of the repository.
 #
@@ -55,6 +57,8 @@ set -euo pipefail
 LABEL=dev.groundcrew.gc-host
 # The Tart VM image that the build VMs are clones of (macos/vm-image).
 BASE_IMAGE=groundcrew-macos-base
+# The name of the token in the keychain (sandbox/internal/hostcmd/token.go).
+KEYCHAIN_SERVICE=dev.groundcrew.host-token
 # The Go image for the build; the same as in broker.Dockerfile (golang:1.26.12).
 GO_IMAGE=golang@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
 # ---- End of the values ----
@@ -116,6 +120,34 @@ state() {
   fi
 }
 
+# login_keychain gives the path of the login keychain of the user.
+login_keychain() {
+  local path
+  path="$(security login-keychain | sed -n 's/^[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' || true)"
+  printf '%s\n' "${path:-$HOME/Library/Keychains/login.keychain-db}"
+}
+system_keychain=/Library/Keychains/System.keychain
+
+# save_token puts the token into the keychain $1, and reads it back. "security -i"
+# reads its command from stdin, so the token is not on a command line. Only the program
+# security can read the item with no question to the user.
+save_token() {
+  local as=()
+  [ "$1" != "$system_keychain" ] || as=(sudo)
+  printf 'add-generic-password -U -s "%s" -a "%s" -D "Groundcrew token" -T /usr/bin/security -w "%s" "%s"\n' "$KEYCHAIN_SERVICE" "$name" "$token" "$1" |
+    ${as[@]+"${as[@]}"} security -i >/dev/null 2>&1 || true
+  [ "$(security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$name" -w "$1" 2>/dev/null </dev/null)" = "$token" ]
+}
+
+# forget_tokens removes the tokens of the host agent from the keychain $1.
+forget_tokens() {
+  local as=()
+  [ "$1" != "$system_keychain" ] || as=(sudo)
+  while security find-generic-password -s "$KEYCHAIN_SERVICE" "$1" >/dev/null 2>&1 </dev/null; do
+    ${as[@]+"${as[@]}"} security delete-generic-password -s "$KEYCHAIN_SERVICE" "$1" >/dev/null 2>&1 </dev/null || return 1
+  done
+}
+
 # wait_gone waits until launchd has no service with the label in a domain.
 # The old program stops its commands in the VMs first (up to 30 s).
 wait_gone() {
@@ -145,8 +177,10 @@ if [ "$mode" = uninstall ]; then
   fi
   rm -f "$bindir/gc-host"
   rm -rf "$appdir"
-  # The folder has the token of this Mac.
+  # The folder had the token of this Mac in an older version.
   rm -rf "$cfgdir"
+  forget_tokens "$system_keychain" || echo "   NOTE: the token is in the system keychain still. Delete \"$KEYCHAIN_SERVICE\" in the program Keychain Access." >&2
+  forget_tokens "$(login_keychain)" || echo "   NOTE: the token is in the login keychain still. Delete \"$KEYCHAIN_SERVICE\" in the program Keychain Access." >&2
   echo "== the host agent is removed from this Mac."
   echo "   The logs stay in $logdir, and the VMs stay in Tart. A VM that is on stays on."
   echo "   To see the VMs: tart list. To remove one: tart stop <name>; tart delete <name>."
@@ -187,7 +221,8 @@ if [ -z "$tartbin" ] && [ "$print" = 1 ]; then tartbin=/opt/homebrew/bin/tart; f
 [ "$print" = 1 ] || [ -x "$tartbin" ] || die "$tartbin is not a program"
 tart_home="${TART_HOME:-}"
 # The values go into a JSON file and an XML file with no escape.
-for v in "$tartbin" "$HOME" "$tart_home" "$vmlogs"; do
+if [ "$usersvc" = 1 ]; then keychain="$(login_keychain)"; else keychain="$system_keychain"; fi
+for v in "$tartbin" "$HOME" "$tart_home" "$vmlogs" "$keychain"; do
   case "$v" in
     *[\"\\\<\>\&]*|*$'\n'*) die "a path has a character that is not permitted: $v" ;;
   esac
@@ -198,7 +233,8 @@ config="$(cat <<JSON
   "name": "$name",
   "broker_addr": "$broker",
   "cert_sha256": "$fp",
-  "token_file": "$cfgdir/token",
+  "token_store": "keychain",
+  "keychain": "$keychain",
   "tart_bin": "$tartbin",
   "base_image": "$base",
   "log_dir": "$vmlogs"
@@ -325,7 +361,7 @@ if [ "$usersvc" = 1 ]; then
 PLIST
   codesign --force -s - "$newapp" >/dev/null 2>&1 || die "codesign could not sign the app of the host agent"
 fi
-(umask 077; printf '%s\n' "$token" > "$cfgdir/token.new"; printf '%s\n' "$config" > "$cfgdir/config.json.new")
+(umask 077; printf '%s\n' "$config" > "$cfgdir/config.json.new")
 printf '%s\n' "$plist" > "$cfgdir/$LABEL.plist"
 [ "$0" -ef "$self" ] || install -m 755 "$0" "$self"
 echo "   gc-host $ver, Mac $name, broker $broker, tart $tartbin"
@@ -349,6 +385,9 @@ else
   echo "== the system service needs the admin password of this Mac (sudo)"
   sudo install -o root -g wheel -m 644 "$cfgdir/$LABEL.plist" "$dplist"
 fi
+echo "== put the token into the keychain"
+save_token "$keychain" ||
+  die "the keychain $keychain did not take the token. If this is an SSH connection, run this first: security unlock-keychain. Or use the terminal on the screen of this Mac. The host agent that was here before still works"
 if launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1 || launchctl print "system/$LABEL" >/dev/null 2>&1; then
   echo "== the old host agent stops its work, and then the new one starts: up to 40 s. Do not stop this command."
 else
@@ -364,8 +403,8 @@ if [ "$usersvc" = 1 ]; then
   rm -rf "$appdir"
   mv "$newapp" "$appdir"
 fi
-mv "$cfgdir/token.new" "$cfgdir/token"
 mv "$cfgdir/config.json.new" "$cfgdir/config.json"
+rm -f "$cfgdir/token" # an older version had the token in this file
 if [ "$usersvc" = 1 ]; then
   mv "$cfgdir/$LABEL.plist" "$aplist"
   launchctl bootout "gui/$uid/$LABEL" 2>/dev/null || true

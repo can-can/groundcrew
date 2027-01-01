@@ -58,8 +58,9 @@ func (t *TestRunner) install(ctx context.Context, conn VMConn) error {
 		return nil
 	}
 	tmp := runnerDir + "/.new-" + randomID()
+	// find has an error when a different job gives its new copy the last name just then.
 	out, err = conn.Run(ctx, "mkdir -p "+runnerDir+" && cat > "+tmp+" && chmod 755 "+tmp+" && wc -c < "+tmp+" && mv "+tmp+" "+runnerDir+"/"+t.name+
-		" && find "+runnerDir+" -type f -mtime +7 -delete", bytes.NewReader(t.bin))
+		" && { find "+runnerDir+" -type f -mtime +7 -delete 2>/dev/null || true; }", bytes.NewReader(t.bin))
 	if err != nil {
 		return err
 	}

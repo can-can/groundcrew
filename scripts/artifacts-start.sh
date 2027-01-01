@@ -5,6 +5,8 @@
 # container ends, and Docker starts it again.
 set -eu
 port="${OPEN_ARTIFACTS_PORT:-3200}"
+# An older version had the token of the daemon in this file.
+[ -z "${OPEN_ARTIFACTS_DAEMON_FILE:-}" ] || rm -f /data/daemon.json
 gc-relay --route ":4801=127.0.0.1:$port" &
 relay=$!
 node /opt/open-artifacts/scripts/open-artifacts.mjs daemon run &

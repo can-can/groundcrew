@@ -1283,6 +1283,14 @@ func (s *OnboardingService) sandboxCheckStep() StepView {
 		v.State, v.Detail = stepTodo, "This check starts after the download of the sandbox."
 		return v
 	}
+	if l := s.A.Lock; l.Locked() {
+		v.State, v.Who, v.Detail = stepTodo, "person", "This check starts when the secret store is open."
+		v.Say = "Open the portal. It shows how to unlock Groundcrew."
+		if l.NeedsSetup() {
+			v.Say = "Open the portal. It shows your step: choose a passphrase that protects your sign-ins and keys."
+		}
+		return v
+	}
 	check := s.A.Settings.Check
 	c := check.View()
 	if c.At.IsZero() || check.stale(c) {

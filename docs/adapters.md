@@ -12,14 +12,22 @@ The example is `sandbox/cmd/github-issues-adapter`. It is about 900 lines with i
 | Part | What it is |
 |---|---|
 | `adapters/<name>/manifest.json` | The name and the title of the platform, and what it can do. The broker reads it at its start |
-| `adapters/<name>/compose.yml` | The service `<name>-adapter`, its volume and its token |
+| `adapters/<name>/compose.yml` | The service `<name>-adapter`, its volume, and a memory volume for its token |
 | `adapters/<name>/Dockerfile` | The image |
 | The program | In Go, with the package `sandbox/internal/adapter`. In a different language, with the HTTP routes |
 
-`sh scripts/onboard.sh platform add <name>` makes the token `secrets/adapter_<name>_token`, adds the compose file to
+`sh scripts/onboard.sh platform add <name>` adds the compose file to
 `.env`, builds the image and starts the services of the compose file. It does not start the broker
 again, but when the compose file changes the service `broker`: an adapter with a `relay` gives the broker
 its variable `GC_...` there. So the manifest must be there when the broker starts.
+
+**The token and the key.** The adapter makes its token for the broker at its start, only in
+memory: `adapter.MakeToken` writes it to `/run/gc-adapter/token`, a `tmpfs` volume that the
+broker has read-only at `/run/gc-adapters/<name>`. Copy the volume from
+`adapters/github-issues/compose.yml`. An adapter that keeps a token of its platform on a volume
+encrypts it with the key of [`GET /v1/adapters/{platform}/key`](api.md#the-key-of-an-adapter):
+`seal.Box` and `Client.OpenBox` do this. While the secret store is locked, such an adapter
+waits.
 
 The portal does the same with one click. A folder with a manifest is sufficient for this: the pages
 Setup and Settings show "<title> adapter" with the button "Add adapter". The

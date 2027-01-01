@@ -224,7 +224,7 @@ func TestRunWithGitHubProxyHasNoRealToken(t *testing.T) {
 			t.Fatalf("the real GitHub token is in the sandbox file %s", u.path)
 		}
 		switch u.path {
-		case "/home/sandbox/.gc/" + run.ID + ".env":
+		case runEnvFile(run.ID):
 			env = u.data
 		case "/home/sandbox/.gc/github-ca.pem":
 			ca = u.data

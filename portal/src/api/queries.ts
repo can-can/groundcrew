@@ -40,6 +40,7 @@ export const useStateQuery = () =>
       ahead = +new Date(s.now) - Date.now();
       return s;
     },
+    meta: { runs: (s: BrokerState) => !!s.lock?.locked },
     refetchInterval: pollTime,
   });
 

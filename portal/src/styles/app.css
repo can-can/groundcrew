@@ -200,6 +200,8 @@ a.line {
   display: grid;
   flex: none;
   place-items: center;
+  /* A mark with the class "wait" is a flex box. */
+  justify-content: center;
   width: 26px;
   height: 26px;
   border-radius: 50%;

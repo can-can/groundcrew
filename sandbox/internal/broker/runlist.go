@@ -307,7 +307,7 @@ func (m *Manager) adopt(rs *runState) bool {
 	for _, sb := range append([]*sandbox{ks.primary}, ks.extras...) {
 		if sb != nil && sb.id == rs.run.SandboxID && !sb.paused {
 			rs.sb = sb
-			sb.active++
+			sb.start(rs.run.Program)
 			ks.active++
 			m.mu.Lock()
 			m.runs[rs.run.ID] = rs

@@ -29,6 +29,7 @@ import (
 	"github.com/can-can/groundcrew/sandbox/internal/filestore"
 	"github.com/can-can/groundcrew/sandbox/internal/key"
 	"github.com/can-can/groundcrew/sandbox/internal/multica"
+	"github.com/can-can/groundcrew/sandbox/internal/seal"
 )
 
 // drainTime is the time that the requests in progress have at the stop. The
@@ -57,15 +58,18 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	err := run(ctx, config{
+	c := config{
 		data: data, secrets: "/run/secrets",
 		brokerURL: cmp.Or(os.Getenv("BROKER_URL"), "http://broker:8090"),
-		tokenFile: cmp.Or(os.Getenv("GC_TOKEN_FILE"), "/run/secrets/adapter_token"),
+		tokenFile: cmp.Or(os.Getenv("GC_TOKEN_FILE"), "/run/gc-adapter/token"),
 		proxyAddr: ":8094", daemonAddr: ":8095", shimFile: "/usr/local/bin/claude-shim",
 		toolsFrom: "/opt/multica/bin", toolsTo: "/tools/bin",
 		backend: os.Getenv("GC_MULTICA_BACKEND"), app: os.Getenv("GC_MULTICA_APP_URL"), relay: os.Getenv("GC_MULTICA_RELAY_URL"),
-	})
-	if err != nil {
+	}
+	if err := adapter.MakeToken(c.tokenFile); err != nil {
+		log.Fatalf("make the token of the adapter: %v", err)
+	}
+	if err := run(ctx, c); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -82,8 +86,14 @@ func run(ctx context.Context, c config) error {
 		return err
 	}
 	client := &adapter.Client{URL: strings.TrimRight(c.brokerURL, "/"), Platform: key.PlatformMultica, Token: tokenFile(c.tokenFile), DoneFile: filepath.Join(c.data, "events.json")}
+	// After the move of the master key, the saved tokens are encrypted: then nothing here
+	// works before the broker gives the key.
+	box := &seal.Box{Mark: filepath.Join(c.data, sealMark)}
+	if err := client.OpenBox(ctx, box); err != nil {
+		return nil // the end of ctx
+	}
 	set := &multica.Settings{
-		Store: &filestore.Secrets{Dir: filepath.Join(c.data, secretsDir)}, File: filepath.Join(c.data, settingsFile),
+		Store: &filestore.Secrets{Dir: filepath.Join(c.data, secretsDir), Cover: box}, Box: box, File: filepath.Join(c.data, settingsFile),
 		Env: env, Relay: c.relay, SetOff: client.SetOff, Stopping: ctx.Done(),
 	}
 	switch v := set.View(); { // View logs a fault
@@ -94,7 +104,7 @@ func run(ctx context.Context, c config) error {
 		log.Printf("Multica is at %s (the settings of the %s)", v.Address, v.Source)
 	}
 	p := multica.New(set, filepath.Join(c.data, setupFile), filepath.Join(c.data, skillsFile))
-	runs := &multica.RunTokenStore{Dir: filepath.Join(c.data, "runs")}
+	runs := &multica.RunTokenStore{Dir: filepath.Join(c.data, "runs"), Box: box}
 	p.Runs, p.Adapter, p.Switch.File = runs, client, filepath.Join(c.data, switchFile)
 	client.Calls, client.Event = p.Calls(), p.Event
 
@@ -123,6 +133,9 @@ func run(ctx context.Context, c config) error {
 		})
 	}
 	wg.Go(func() { runs.Run(ctx) })
+	wg.Go(func() {
+		client.KeepBox(ctx, box, func() error { return errors.Join(set.Sealed(), runs.CloseAll()) })
+	})
 	wg.Go(func() { p.Run(ctx) })
 	_ = client.Run(ctx)
 	wg.Wait()

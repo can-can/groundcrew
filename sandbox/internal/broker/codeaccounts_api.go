@@ -193,18 +193,35 @@ func (c *CodeAccounts) candOf(id string) (codeCand, bool) {
 
 func fileAccountID(token string) string { return "file-" + tokenHash(token)[:12] }
 
-// agentFiles gives the agents of each token file, by the token.
+// agentFiles gives the agents of each per-agent token (disk files and imported
+// store entries), grouped by the token.
 func (c *CodeAccounts) agentFiles() map[string][]string {
-	files, _ := filepath.Glob(filepath.Join(c.m.cfg.SecretsDir, "gh_pat_*")) // sorted
+	byAgent := map[string]string{}
+	for agent, tok := range c.m.Store.AgentTokens() {
+		if t := strings.TrimSpace(tok); t != "" {
+			byAgent[agent] = t
+		}
+	}
+	if c.m.cfg.SecretsDir != "" {
+		files, _ := filepath.Glob(filepath.Join(c.m.cfg.SecretsDir, "gh_pat_*")) // sorted
+		for _, p := range files {
+			if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			b, err := os.ReadFile(p)
+			if t := strings.TrimSpace(string(b)); err == nil && t != "" {
+				byAgent[strings.TrimPrefix(filepath.Base(p), "gh_pat_")] = t
+			}
+		}
+	}
+	agents := make([]string, 0, len(byAgent))
+	for a := range byAgent {
+		agents = append(agents, a)
+	}
+	slices.Sort(agents)
 	out := map[string][]string{}
-	for _, p := range files {
-		if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
-			continue
-		}
-		b, err := os.ReadFile(p)
-		if t := strings.TrimSpace(string(b)); err == nil && t != "" {
-			out[t] = append(out[t], strings.TrimPrefix(filepath.Base(p), "gh_pat_"))
-		}
+	for _, a := range agents {
+		out[byAgent[a]] = append(out[byAgent[a]], a)
 	}
 	return out
 }

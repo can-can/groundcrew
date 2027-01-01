@@ -3,7 +3,8 @@
 This document says what Groundcrew protects, what protects it, and what
 does not. It is written from the code of 14 December 2026. The parts about
 the secret store, the sessions of the portal, the page "Sign-ins and keys" and the check of
-the GitHub token are from the code of 27 December 2026. Groundcrew is not
+the GitHub token are from the code of 27 December 2026. What it says about the keys, the
+tokens and the sign-ins that are not on the disk is from the code of 31 December 2026. Groundcrew is not
 released, and no person outside the project did a security review of it.
 
 Each statement names the file and the function that it comes from. "Not
@@ -82,19 +83,21 @@ of the default bridge, in the range 40000 to 60000
 | Asset | Where it is | Who can read it |
 |---|---|---|
 | **Claude sign-in**: a token from `claude setup-token`. The code takes its life as 365 days (`admin.go`, `claudeTokenLife`). | The secret store, name `signin-claude`. A file `secrets/claude_oauth_token` that a person made goes into the store when it is new or changed (`secrets.go`, `takeHand`). | The broker. **Each `claude` run**: it is the environment value `CLAUDE_CODE_OAUTH_TOKEN` (`manager.go`, `envFileFor`). |
-| **Codex and Grok sign-in**: a sign-in file with a refresh token | The secret store, names `signin-codex` and `signin-grok`. A file `secrets/codex_auth.json` or `secrets/grok_auth.json` that a person made is the first version of the sign-in (`loginservice.go`). | The broker has the full file. The sandbox of a renewal gets it for one renewal (`renew.go`). **Each run of that program** gets a copy with no refresh token (`logincodec.go`, `codexCodec.Access`, `grokCodec.Access`), in `/home/sandbox/.codex/auth.json` or `/home/sandbox/.grok/auth.json`. |
-| **Antigravity sign-in**: a sign-in file with a refresh token | The secret store, name `signin-agy`. A file `secrets/agy_auth.json` that a person made goes into the store when it is new or changed. | The broker. **Each `agy` run gets the full file, with the refresh token** (`login.go`, `loginData`, `readLogin`). |
-| **GitHub token** of the first code account | The secret store, name `github-token`. A file `secrets/gh_pat` that a person made goes into the store when the store has no token, or when the file changes after that. The token of one agent, `secrets/gh_pat_<agent>`, is a file and not in the store. | The broker. A sandbox only when the GitHub proxy is off for that run. A build VM or a Linux machine during a job (`jobs_vm.go`). |
+| **Codex and Grok sign-in**: a sign-in file with a refresh token | The secret store, names `signin-codex` and `signin-grok`. A file `secrets/codex_auth.json` or `secrets/grok_auth.json` that a person made is the first version of the sign-in (`loginservice.go`). | The broker has the full file. The sandbox of a renewal gets it for one renewal (`renew.go`). **Each run of that program** gets a copy with no refresh token (`logincodec.go`, `codexCodec.Access`, `grokCodec.Access`), in the memory of its sandbox (`/dev/shm`), until the run ends (`memlogin.go`). |
+| **Antigravity sign-in**: a sign-in file with a refresh token | The secret store, name `signin-agy`. A file `secrets/agy_auth.json` that a person made goes into the store when it is new or changed. | The broker. **Each `agy` run gets the full file, with the refresh token** (`login.go`, `loginData`, `readLogin`), in the memory of its sandbox, until the run ends. |
+| **GitHub token** of the first code account | The secret store, name `github-token`. A file `secrets/gh_pat` that a person made goes into the store when the store has no token, or when the file changes after that. Per-agent files `secrets/gh_pat_<agent>` are imported into the secret store (`github-agent-tokens`) on upgrade/finalize so the plain files on disk can be deleted. | The broker. A sandbox only when the GitHub proxy is off for that run. A build VM or a Linux machine during a job (`jobs_vm.go`). |
 | **Tokens of the other code accounts, and keys of the GitHub Apps** | The secret store, names `code-<ID>`. The file `code-accounts.json` in the settings folder has the names and who can use each account, with no secret. | As above. The key of an app never leaves the broker: the broker makes a token of one hour with it. The token for a job is only for the repository of the job. |
-| **Multica tokens** (optional): two personal access tokens, one for the daemon and one for the broker | `secrets/multica_token` and `secrets/bot_multica_pat`, or, when the owner gave them on the page, in the volume `groundcrew_multica_data` (mode 0600) | The container `multica-adapter`. **The broker does not have them**: it only passes the values of the page to the adapter, one time, when the owner saves them. The container `multica-agent` gets the token for the daemon from the adapter (`GET /v1/multica/daemon`, only with the token of the adapter). No sandbox gets one of the two from Groundcrew. |
-| **The token of a Multica run** (`mat_...`): Multica makes it for one run, and it has the rights of the agent in its workspace for 24 hours | With [`gc-task`](multica.md#agents-use-gc-task): `/data/runs/` in the volume `groundcrew_multica_data` (mode 0600), until the run ends (24 hours at most). Without it: the environment of the run. | With `gc-task`: `multica-agent` and `multica-adapter`. The broker and the sandbox do not have it. Without `gc-task`: also the broker, which passes it on, and the sandbox. |
-| **The GitHub token of the adapter for GitHub issues** (optional) | The volume `groundcrew_github_issues_data` | The container `github-issues-adapter` |
-| **Connector accounts**: the tokens of outside services | In OpenConnector, volume `groundcrew_connector_data`. The keys of the connector are in `secrets/connector.env`. | OpenConnector. No sandbox. The broker has the admin token and the runtime token of the connector, not the tokens of the services. |
+| **Multica tokens** (optional): two personal access tokens, one for the daemon and one for the broker | `secrets/multica_token` and `secrets/bot_multica_pat`, or, when the owner gave them on the page, in the volume `groundcrew_multica_data`, encrypted with the key of the adapter. The daemon of Multica has the first one only in memory (`cmd/multica-supervisor/memory.go`). | The container `multica-adapter`. **The broker does not have them**: it only passes the values of the page to the adapter, one time, when the owner saves them. The container `multica-agent` gets the token for the daemon from the adapter (`GET /v1/multica/daemon`, only with the token of the adapter). No sandbox gets one of the two from Groundcrew. |
+| **The token of a Multica run** (`mat_...`): Multica makes it for one run, and it has the rights of the agent in its workspace for 24 hours | With [`gc-task`](multica.md#agents-use-gc-task): in `/data/runs/`, encrypted with the key of the adapter (`internal/seal`), until the run ends (24 hours at most). Without it: the environment of the run. | With `gc-task`: `multica-agent` and `multica-adapter`. The broker and the sandbox do not have it. Without `gc-task`: also the broker, which passes it on, and the sandbox. |
+| **The GitHub token of the adapter for GitHub issues** (optional) | The volume `groundcrew_github_issues_data`, encrypted with the key of the adapter | The container `github-issues-adapter` |
+| **The keys of the adapters**: each adapter encrypts its files with one | The secret store, names `adapter-key-<platform>`. The adapter gets its key from the broker at its start (`GET /v1/adapters/{platform}/key`) and keeps it only in memory. | The broker, and the adapter of that platform |
+| **Connector accounts**: the tokens of outside services | In OpenConnector, volume `groundcrew_connector_data`. Its encryption key (`connector-encryption-key`) lives in the broker secret store and reaches OpenConnector through a RAM-only `tmpfs` (`noswap`) file (`/run/gc-connector/encryption_key`), never `secrets/connector.env` or `docker inspect`. | OpenConnector. No sandbox. The broker has the admin token and the runtime token of the connector, not the tokens of the services. |
 | **The Docker socket** | Mounted in `opensandbox-server` (`compose.yml`), in `groundcrew-agent-update` while an update of the Multica daemon waits (`adapters/multica/update.sh`), in `groundcrew-helper` ([B4](#b4-broker-to-opensandbox)), and in the container `groundcrew-setup` while an install or update from a release runs ([B8](#b8-the-install-and-the-update-of-a-release)) | OpenSandbox. This is the place with the most power: the socket gives control of the Docker engine, and usually of the computer. |
-| **The Mac hosts** (optional module) | Each Mac runs the host agent `gc-host` | The broker can make, start, stop and delete build VMs and run commands in them. See `docs/macos.md`. |
+| **The Mac hosts** (optional module) | Each Mac runs the host agent `gc-host`. Its token is in the keychain of the Mac. A Linux machine has it encrypted for its TPM, or only in memory ([B6](#b6-broker-and-the-mac-host-agents)). | The broker can make, start, stop and delete build VMs and run commands in them. See `docs/macos.md`. |
 | **The code of the owner** | Volume `groundcrew-work` (`/work/ws/...`), and on GitHub | A sandbox reads and writes the work folders that its run names. Through the GitHub proxy an agent reaches each repository that its code accounts can reach. |
-| **Broker token, OpenSandbox API key** | `secrets/broker_token`, `secrets/opensandbox.env` | Plain files on the host. The broker container has the full `secrets/` folder, read-only. |
-| **The key of the secret store** | `secrets/store_key`: 32 random bytes as 64 hexadecimal characters (`scripts/setup.sh`) | A plain file on the host. The broker reads it at its start (`secretstore/builtin.go`, `ReadKey`). It opens each secret of the built-in store. |
+| **The tokens between the containers**: the broker token, the API key of OpenSandbox, the admin and runtime token of the connector, the token of each adapter, the token of Open Artifacts | Only in memory: one `tmpfs` volume for each reader. The container `key-holder` makes the first four when they are not there, so they are new after each start of the computer (`compose.yml`). Each adapter and Open Artifacts make their own. | Only the containers that mount the volume. The broker mounts all of them, read-only. |
+| **The control token of a sandbox** (execd) | Nowhere. The broker makes it from a key in the secret store (`sandbox-control-key`) and a random value in the label `gc.execd_nonce` (`innerkeys.go`). | The broker. The random value alone gives no access. |
+| **The key of the secret store** | System secure storage on the host (macOS Keychain via `/usr/bin/security` with `-T /usr/bin/security`, or Linux TPM2 via `systemd-creds --with-key=tpm2`), or an `age`-encrypted passphrase file (`store/.key.age`) on computers without secure storage. Held in RAM-only `tmpfs` (`noswap`, `/run/gc-keys/store_key`) across broker restarts by `key-holder`. Optional recovery code wraps the same key in `store/.recovery.age`. New installations never write `secrets/store_key`. | The broker (through `keys_mem`, not mounted in `connector` or sandboxes), and the host user / unlock service. After a computer or outer-container restart, RAM is empty and the broker starts locked until unlocked. |
 | **The sessions of the portal** | `/work/home/.settings/sessions.json` in the volume `groundcrew-key-homes` (`sessions.go`) | The broker. The file has the SHA-256 of the token of each session, the name of the browser, sign-in method/source/address, and times. It has no value that signs a browser in. |
 | **The tokens of the own agents** | On the computer of the owner: in the login keychain of macOS. In the broker: only the SHA-256, in `/work/home/.settings/own-agents.json` (`own_agents.go`). | Each program of the same user can ask the keychain for it (B9). The file of the broker has no value that gives access. |
 | **The passkeys of the portal** | `/work/home/.settings/passkeys.json` in the volume `groundcrew-key-homes` (`passkeys.go`) | The broker. Public keys, credential metadata, and per-host random user handles only. Never private keys. |
@@ -107,9 +110,9 @@ read all of this.
 
 | Thing | Detail |
 |---|---|
-| The model sign-in of the program of the run | See the table above. One run gets the sign-in of one program. But the home folder of a key stays between runs, so the sign-in file of an earlier run with a different program can be there too. |
+| The model sign-in of the program of the run | See the table above. One run gets the sign-in of one program, in the memory of the sandbox (`/dev/shm`). When two runs of the same key are active at the same time, each can read the sign-in of the other. The broker removes the sign-in at the end of the run. |
 | The work folders of the run | Read and write. Only the folders that the adapter named (`mounts.go`, `MountsFor`). The broker also reads and writes there: the skills of the program and the results of a job. An agent can put a link or a pipe there at any time, so the broker uses no path into a work folder. It opens the mount folder, which the agent cannot replace, and all other names are below it (`jobs_files.go`). |
-| The home folder of the key | Read and write, `/home/sandbox`. It stays between runs of the same key. |
+| The home folder of the key | Read and write, `/home/sandbox`. It stays between runs of the same key. It has no sign-in. |
 | The config folder of the program | A task of the broker (page, `groundcrew run`) has its own: `/work/ws/local/<task>/.claude-home` or `.codex-home`. Claude with `groundcrew run --direct`: `/work/claude/<agent>`. **All `--direct` tasks of the same agent name share it.** |
 | The token for the sandbox API | `GC_JOBS_TOKEN`. Each run gets one. Good until the run ends. The token of an agent that is not in the list of macOS job agents cannot send a macOS job (`jobs.go`, `JobGrant.NoMacOS`). |
 | The GitHub proxy token | In `GC_GH_PROXY` and `GIT_CONFIG_VALUE_0`. Good until the run ends. |
@@ -121,9 +124,9 @@ Not in the sandbox: the Docker socket, `secrets/`, the secret store, the
 local admin socket, the broker token, the OpenSandbox API key, connector tokens,
 the refresh tokens of Codex and Grok.
 
-The broker gives the environment in a file of mode 0600. The start command
-reads the file and deletes it before the program starts
-(`manager.go`, `programCommand`). The values are then in the environment of
+The broker gives the environment in a file of mode 0600 in the memory of the sandbox. The
+start command reads the file and deletes it before the program starts
+(`manager.go`, `programCommand`; `memlogin.go`, `runEnvFile`). The values are then in the environment of
 the program. This removes the file; it does not hide the values from the
 program or from its child processes.
 
@@ -557,9 +560,10 @@ What protects it:
 What does not protect it:
 
 - **The rule needs the admin token of the connector.** `main.go` gives the
-  `ConnectorAdmin` to the `ConnectorService` only when the file
-  `secrets/connector_admin_token` is there and not empty.
-  `scripts/setup.sh` writes it. With no such file the broker applies no
+  `ConnectorAdmin` to the `ConnectorService` only when the file of
+  `--connector-admin-token-file` is there and not empty. `key-holder` makes it in
+  memory. With your own OpenConnector (`GC_CONNECTOR_URL`), that is the file of
+  `GC_CONNECTOR_ADMIN_TOKEN_FILE`. With no such file the broker applies no
   rule, and an agent can run each action, also write and destructive
   actions, of each connected service. The broker log then has the line
   `connectors page: on false`.
@@ -627,8 +631,8 @@ What does not protect it:
 Code: `opensandbox.go` (`Client.do`), `compose.yml`.
 
 - The broker calls the lifecycle API of OpenSandbox with the header
-  `OPEN-SANDBOX-API-KEY`. The key is in `secrets/opensandbox.env`, as 32
-  random bytes. Port 8080 of OpenSandbox is not published.
+  `OPEN-SANDBOX-API-KEY`. The key is 32 random bytes, only in memory
+  (volume `opensandbox_mem`), and new after each start of the computer. Port 8080 of OpenSandbox is not published.
 - **OpenSandbox has the Docker socket.** It must start containers. A person
   who controls the OpenSandbox process controls the Docker engine: each
   container, each volume, and usually the host.
@@ -671,13 +675,24 @@ Code: `opensandbox.go` (`Client.do`), `compose.yml`.
     then shows commands for a terminal.
 - The broker container itself has no Docker socket. It runs as uid 1000 in
   an image with no shell (`broker.Dockerfile`, distroless).
+- **`key-holder` holds the volumes in memory** (`compose.yml`): a minimal
+  `alpine` container (`user: "1000:1000"`, `network_mode: none`, `read_only: true`,
+  `cap_drop: [ALL]`, `no-new-privileges:true`, `mem_limit: 16m`) that keeps the
+  `tmpfs` (`noswap`) volumes while the broker container is replaced during an
+  update. It also makes the tokens between the containers. Each other container mounts
+  only its own volume, read-only: `connector` has `connector_mem`,
+  `opensandbox-server` has `opensandbox_mem`, and the command groundcrew has `cli_mem`.
+  Only the broker mounts `keys_mem`, with the key of the secret store.
+  A start of the computer or of the outer container clears all of them.
+- **The Docker socket reaches the memory too.** A person who controls the Docker
+  engine can mount these volumes, or read the memory of the broker.
 - The broker talks to execd in each sandbox over plain HTTP, at the address
   that OpenSandbox gives for the sandbox, with the header
-  `X-EXECD-ACCESS-TOKEN`. The token of
-  each sandbox is also in the metadata of the sandbox in OpenSandbox
-  (`gc.execd_token`), so that a restarted broker finds it. A person with
-  the OpenSandbox API key reads these tokens and can run commands in each
-  sandbox.
+  `X-EXECD-ACCESS-TOKEN`. The broker makes the token of a sandbox from its key and
+  the random value in the label `gc.execd_nonce` (`innerkeys.go`), so a restarted
+  broker finds it again, and the label alone gives no access. While the secret store is
+  locked, the broker controls no sandbox. A sandbox of an older version has its token in the
+  label `gc.execd_token` until the sandbox is replaced.
 - The images of OpenSandbox are fixed by digest in `compose.yml` and
   `sandbox.toml`. The execd image is built from a fixed upstream commit plus our
   patches (`scripts/build-execd.sh`): on the computer of the owner, or by us for a
@@ -692,10 +707,20 @@ Code: `connector.go`, `connector_admin.go` (`ConnectorAdmin.do`,
 - OpenConnector has no published port. The broker is its only client.
 - The broker has two tokens of the connector: the runtime token (for agent
   requests) and the admin token (for the page Tools).
-  `scripts/setup.sh` makes both from 24 random bytes.
-- OpenConnector keeps the tokens of the outside services. The compose file
-  gives it an encryption key (`OOMOL_CONNECT_ENCRYPTION_KEY`). What the
-  connector encrypts with it: not verified here.
+  `key-holder` makes both, only in memory, and they are new after each start of the
+  computer.
+- OpenConnector keeps the tokens of the outside services. Its encryption key
+  (`connector-encryption-key`) is stored encrypted in the broker secret store
+  and delivered to `connector` through a RAM-only `tmpfs` (`noswap`) file
+  (`/run/gc-connector/encryption_key`, mounted read-only). The container wrapper
+  reads the file into `OOMOL_CONNECT_ENCRYPTION_KEY` in process memory before
+  `exec /usr/local/bin/open-connector serve`, so the key does not appear in
+  `secrets/connector.env` or `docker inspect`. On upgrade from a pre-GC-8
+  installation, `scripts/lib-unlock.sh` rotates the key via stdin using
+  `node scripts/runtime-data.ts rotate-key` before deleting
+  `secrets/connector_encryption_key` and `connector.env`. What the
+  connector encrypts internally with it: verified with key rotation in tests;
+  full internal audit of OpenConnector is outside this repository.
 - OpenConnector can reach the internet; it must call the outside services.
   It is a program of a different project, fixed by digest at version 1.12.1.
 - `GET /oauth/callback` of the portal has no owner check. It must not: the
@@ -727,6 +752,24 @@ model", has the full text. In short:
   and cannot find one. The join command has the pin of the public key of the
   broker, so the Mac takes the join script, the program and the token only from
   this broker.
+- **The token of a Mac is in its keychain** (`macos/install-host-agent.sh`,
+  `hostcmd/token.go`): the login keychain, or the system keychain when the host agent is
+  a system service. `/usr/bin/security` reads it, so each program that runs as this user
+  can read it too while the keychain is open, the same as the key of the secret store.
+- **The token of a Linux machine is not in a file** (`linux/join.sh`). With a TPM 2, the
+  token is encrypted for the TPM of this machine, and a system service puts it into
+  `/run` at the start. With no TPM, it is only in memory. After a restart the machine asks
+  the broker for a new one (`hostlink/ask.go`, `macask.go`), and the owner selects Allow in
+  the portal.
+- **What a question gives.** The file `~/.config/gc-host/ask` lets the machine ask. It
+  gives no access: with a copy of it, a person can only make the portal show one more
+  question. The page then says that more than one computer asks, and each question has a
+  code that is also in the log of the real machine. The broker keeps the SHA-256 of the
+  key, at most 4 questions for each machine, and an answer for at most 10 minutes. The page cannot
+  show a trusted address of the machine that asks, because Docker can hide it.
+- **An older host agent keeps its token in the file `~/.config/gc-host/token`.** It
+  works with this version. The page Machines says it, and a new join command moves the
+  token.
 - For the jobs, the host agent runs only `tart`, and only for VMs with the name form
   `gc-<16 hex>`. It also runs one script on the Mac itself: the one that makes the
   image of the build VM. The script comes from the broker (`docs/macos.md`).
@@ -967,54 +1010,59 @@ The broker still does some work with the sign-ins itself:
 
 Secrets at rest:
 
-- **`secrets/` is a folder of plain files on the host.** `scripts/setup.sh`
-  sets mode 0710 for the folder (owner uid 1000, group of the owner of the
-  repository folder) and 0600 for the files, owner uid 1000. The two files
-  `opensandbox.env` and `connector.env` belong to the owner of the repository
-  folder, because `docker compose` reads them as this user. So this user can
-  read the OpenSandbox API key and the three connector values.
-  Nothing encrypts them. `.gitignore` and `.dockerignore` keep them out of
-  git and out of image builds.
-- The broker container mounts the full folder read-only, also the files that
-  the broker does not need (`connector_encryption_key`, `mac_<name>.join`).
-- **The secret store** (`secretstore/store.go`, `Store`) is one interface
-  with five operations: get, put, delete, list and describe. The sign-ins of
-  the programs, the tokens and app keys of the code accounts, the Mobbin sign-in, the ElevenLabs
-  key, the key of the CA of the GitHub proxy and the certificate for the
-  Macs go through it (`broker/secrets.go`). The broker has one store. A
-  different store is a different implementation of the interface; only the
-  built-in store is built.
+- **A new installation writes no key and no token into `secrets/`.** The master keys are
+  in the secure storage of the computer, the certificate for the machines
+  (`machines-cert`) and the keys of the adapters are in the secret store, and the tokens
+  between the containers are only in memory. `scripts/add-mac.sh` prints the join block once
+  to stdout and never writes `secrets/mac_<name>.join`.
+- **An older installation keeps its files until the move ends**, because the older version
+  must be able to come back. After the new version passes its checks, the master and
+  connector keys are rotated and read back, and each secret opens (`unlock-finalize`), these
+  files go away: `store_key`, `connector_encryption_key`, `connector_admin_token`,
+  `connector_runtime_token`, `broker_token`, `opensandbox.env`, `connector.env`,
+  `adapter_*_token`, `hosts_cert.pem`, `hosts_key.pem`, `mac_*.join`, and the files that a
+  person put there and that are in the store (`claude_oauth_token`, `gh_pat`, `gh_pat_*`,
+  `*_auth.json`, `elevenlabs_api_key`). From then on, no older version can use this
+  installation.
+- **These files of a person stay**, because Groundcrew does not make them:
+  `multica_token` and `bot_multica_pat`, the files that `GC_CONNECTOR_TOKEN_FILE` and
+  `GC_CONNECTOR_ADMIN_TOKEN_FILE` name, and the values `GC_TEST_ACCOUNTS` and
+  `ELEVEN_LABS_APIKEY` in `.env`.
 - **The built-in store** (`secretstore/builtin.go`) is one file for each
   secret in the folder `store/` of the volume `groundcrew-login-store`,
-  mode 0600. It encrypts each value with AES-256-GCM and the key
-  `secrets/store_key`. The name, the version and the time of a secret are
-  not secret, and they are a part of what the encryption protects: a file
-  that was copied to a different name does not open. So a copy of the
-  volume alone has no secret that works, and a copy of `secrets/` alone has
-  the key and no secret of the store. A copy of the two has all.
-- **With no key file the store does not encrypt.** An installation from
-  before this version has no `secrets/store_key` until `scripts/setup.sh`
-  runs (an update runs it). Until then the broker keeps the secrets as plain
-  text, writes this in its log, and the page "Sign-ins and keys" says "Not encrypted". At
-  the first start with a key the broker encrypts them (`Seal`).
-- **The plain files of an older version stay for 24 hours** after the store
-  took them, and the broker writes a renewed sign-in into them in that time
-  (`TakeOldSecrets`, `oldFilesTime`). So a person can go back to the old
-  version. A start of the broker does not begin the 24 hours again, but after
-  each start the files stay for 1 hour or more, for an update that goes back
-  by itself. In that time the volume has the secrets as plain text, as
-  before. Then the broker removes the files. It does not remove a file whose
-  secret the store cannot open, for example when `secrets/store_key` was
-  lost: that file is the only copy that can be read.
-- **A file that a person made in `secrets/`** (`claude_oauth_token`,
-  `gh_pat`, a sign-in file, `elevenlabs_api_key`) stays a plain file. The
-  store takes its content, and the page "Sign-ins and keys" names the file so that the
-  person can delete it. The broker cannot delete it: it mounts the folder
-  read-only.
+  mode 0600. It encrypts each value with AES-256-GCM. The master key lives in
+  macOS Keychain (`-T /usr/bin/security`), Linux TPM2 (`systemd-creds --with-key=tpm2`),
+  or an `age` scrypt-wrapped file (`store/.key.age`, passphrase >= 12 chars,
+  3-fail exponential backoff 1 min to 15 min persisted across restarts in
+  `unlock-attempts.json`, refused over non-loopback plain HTTP). An optional
+  26-character recovery code wraps the same key in `store/.recovery.age`.
+  Key rotation writes an encrypted `.rotation` recovery file so a power loss
+  mid-rotation never loses a secret: the broker starts locked, and the new key opens
+  the secrets with the new and with the old key. OpenConnector gets its new key only
+  after the secret store has it (`connector-encryption-key-next`). The unlock service
+  does the last steps of a move that stopped. The name, the version and the time of a
+  secret are bound as AAD: a file copied to a different name does not open.
+  During runtime the master key stays in RAM-only `tmpfs` (`noswap`) so broker
+  updates stay unlocked while machine or outer-container reboots clear RAM. On a
+  kernel before 6.4, `noswap` does not exist: there the key can go to the swap space.
+- **Legacy 24-hour plain files in `groundcrew-login-store`** are removed
+  immediately by `unlock-finalize` (`st.DropOld()`) once the upgrade verifies
+  that every encrypted secret opens cleanly. If an upgrade rolls back before
+  Step 4, they stay intact so the older version still runs.
+- **A hand-placed file in `secrets/`** (`claude_oauth_token`, `gh_pat`,
+  `gh_pat_*`, `*_auth.json`, `elevenlabs_api_key`) is imported into the secret
+  store and deleted on `groundcrew update` / `groundcrew unlock --setup`. If
+  dropped manually later, the page "Sign-ins and keys" lists it for deletion.
 - **The home folders of the sandboxes are plain files** in the volume
-  `groundcrew-key-homes`. An agent program keeps its sign-in there between the runs of
-  a task. For Codex and Grok this is an access token. For Antigravity it is the full
-  sign-in. A home folder goes away when its sandbox is deleted.
+  `groundcrew-key-homes`, and they have no sign-in. A sign-in and the environment of a run are only
+  in the memory of the sandbox (`/dev/shm`), and the broker removes them at the end of the
+  run. When it cannot, for example because it stopped, it does so after its start and before it
+  pauses the sandbox (`memlogin.go`, `cleanMemory`). Antigravity renews its sign-in
+  itself, so its whole folder is in memory during a run, and the conversations are links to
+  the disk. An agent can still copy a sign-in into a file of its own (B3d).
+- **`/dev/shm` of a sandbox, and `/run` of a Linux machine, can go to the swap space.** Docker
+  has no setting against it for `/dev/shm`. Use an encrypted disk or encrypted swap when
+  this is important.
 - The memory of the broker has a copy of each secret that it used.
 - The broker removes secret values from error texts of OpenSandbox and execd
   before it logs them (`redact.go`, `redactBody`). This is a filter by
@@ -1030,8 +1078,8 @@ Secrets at rest:
 | **A person on the LAN**, default settings | Nothing. The portal is on `127.0.0.1`. The relay and the execd ports are on the gateway address of the Docker bridge. If that address answers from the LAN on the Docker engine in use: not verified. | The bind addresses. And for each port its own authentication: portal sessions/pairing/passkeys, run token, execd token. |
 | **A person on the LAN**, portal opened to the LAN (`GC_BIND_ADDR=0.0.0.0`) | The sign-in page (and can fill the 20 waiting pairing slots for 5 minutes, blocking 6-character code sign-in while other methods still work). With a view of the network traffic: the session cookie or pairing exchange, because there is no TLS; then full portal control (B1). With `--admin-open`: full portal control at once. | No fixed key to guess; explicit owner approval for pairing codes, one-time links, or passkeys, when the traffic is not visible to them. |
 | **A person on the LAN**, with a Mac or an open join code | Port 8093 (default bind `0.0.0.0`). With no token: the join script, the install script and the program `gc-host` (no secret), and tries of a join code. They can end the open codes with 10 bad ones. | TLS 1.3, and a token for each Mac; a wrong token gets "refused" and a log line. The limit for bad codes. At most 128 connections with no token, each with a time limit; one more ends the oldest one. A flood of new connections can still keep a new connection out, but not end the one of a Mac. |
-| **A person with a copy of `secrets/`** | `gh_pat`: the GitHub rights of the token, from each place, until the owner removes the token. `claude_oauth_token`, `codex_auth.json`, `grok_auth.json`, `agy_auth.json`, if the owner put them there: the model accounts. `broker_token` and the OpenSandbox key: the run API with the prompts and the output of all tasks, and the Docker engine, if they get on the compose network. The connector tokens and its encryption key: the connector, if they reach it; with a copy of the volume `groundcrew_connector_data` probably the tokens of the outside services (not verified). `hosts_key.pem` and `mac_<name>.join`: they can act as the broker to a Mac, or as a Mac to the broker. **Cannot open the portal:** there is no fixed owner key in `secrets/`. | Sign-ins and a GitHub token that were given in the portal are **not** in `secrets/`; they are in the secret store, in the volume `groundcrew-login-store`. `store_key` opens them only together with that volume. A backup that has the two together has all. |
-| **A person with a copy of the volume `groundcrew-login-store` alone** | The names of the secrets, their versions and times. No value, when the store is encrypted. The plain files of an older version, in the first 24 hours after the update. A session of the portal: nothing (the list is not in this volume, and it has only hashes). | AES-256-GCM with `secrets/store_key`, which is not in a volume. Not verified by a person outside the project. |
+| **A person with a copy of `secrets/` and the Docker volumes (or an offline disk backup)** | **Cannot open the secret store** or the encrypted data of OpenConnector and the adapters, except with the passphrase of the owner when the store has one (`.key.age`). Gets the code of the owner, the conversations of the agents, the settings, and the files of a person that stay (see "Secrets at rest"). Cannot open the portal: there is no fixed owner key. | The master key is in macOS Keychain, Linux TPM2, or an `age`-wrapped passphrase file. The tokens between the containers and the sign-ins of the runs are only in memory. The keys are new after an upgrade, so a backup from before it cannot open the store of today. A backup from before still opens its own old copy: make new sign-ins if a person got it. |
+| **A person with a copy of the volume `groundcrew-login-store` alone** | The names of the secrets, their versions and times. No value, when the store is encrypted. Legacy 24-hour plain files are removed immediately once `unlock-finalize` completes. A session of the portal: nothing (the list is not in this volume, and it has only hashes). | AES-256-GCM with the master key in system secure storage or `age`-wrapped passphrase; RAM-only `tmpfs` (`noswap`) during runtime. Not verified by a person outside the project. |
 | **A person who controls the broker container** | All of the two rows above together, with each secret of the secret store as plain text, plus control of the Docker engine through OpenSandbox. | Nothing in Groundcrew. |
 
 ## Not done yet
@@ -1069,10 +1117,11 @@ Each item was checked in the code.
   control cannot fill or that stays after the container is made again. The
   call log of connector actions is a file (the last 500 calls).
 - **No users and no roles.** One owner.
-- **Encryption at rest is only for the secret store.** The files of
-  `secrets/` are plain text, also `store_key` and each file that a person
-  made there. The tokens of a task platform are in the volume of its
-  adapter, and the keys of the tools are in OpenConnector.
+- **Not verified for the keys and tokens that left the disk.** A real TPM 2 chip
+  (the checks use one in software); a restart of a real Mac with the sign-in of the
+  person (the checks lock the keychain of a virtual Mac); Docker Desktop (`tmpfs` with
+  `noswap`); a Linux kernel before 6.4; and the move of the container `multica-agent` with a real
+  Multica server.
 - **The broker container still mounts the full folder `secrets/`.** The
   design of 27 December gives each container only its own files. That part
   is not built.
@@ -1095,11 +1144,11 @@ Each item was checked in the code.
 - **Not tested on each Docker engine.** `scripts/tested-engines.txt` has those that were
   tested. Docker Desktop is not one of them. The bind address of the relay and of the
   sandbox ports depends on the engine.
-- **First install trusts the website; `move-to-release` waits for GC-8** (B8).
+- **First install trusts the website; there is no `move-to-release`** (B8).
   Updates on any verifying installation check Sigstore `cosign` signatures, but
   a brand-new `curl ... | sh` install still trusts `ez2.dev` once. Moving a
   source-tree installation to releases (`groundcrew move-to-release`) and
-  pausing automatic updates while a GC-8 secret store is locked wait for GC-8.
+  pausing automatic updates while the secret store is locked are not built.
 - **The terms of each provider are yours to read.** Groundcrew runs the official
   programs with your own sign-in. It does not know the terms of your subscription.
 - **Some names of Multica are in the code** (see the table "Names" in
@@ -1123,8 +1172,9 @@ Each item was checked in the code.
   sign-in at the provider when a run did something that you did not expect.
 - Do not give a task to an agent together with data that must not leave the
   computer.
-- Keep backups of `secrets/` and of the volumes in different places. The
-  key of the secret store is in `secrets/`, and its secrets are in a volume.
+- Make a recovery code on the page "Sign-ins and keys", and keep it in a password
+  manager. A backup of the volumes does not open without the key of this computer, the
+  passphrase or this code.
 - Turn on jobs for an own agent only when you would also give it the GitHub token of the
   repository. Connect GitHub with a GitHub App: its token for a job ends after one hour. Remove the
   access of an agent that you do not use.

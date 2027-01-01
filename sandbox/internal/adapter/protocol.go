@@ -27,6 +27,16 @@ const (
 	FeatureTaskTool = "task-tool"
 )
 
+// SealKey is the answer of GET /v1/adapters/<platform>/key: the key for the files in
+// which the adapter keeps its tokens, 64 hex characters. With Seal, the adapter must
+// encrypt them from now on. Without it, an older version of the adapter can come back,
+// which reads plain files. The status is 423 while the secret store of the broker is
+// locked, and 404 for a broker with no such key.
+type SealKey struct {
+	Key  string `json:"key"`
+	Seal bool   `json:"seal"`
+}
+
 // ErrUnsupported tells the broker that the adapter does not support the call.
 var ErrUnsupported = errors.New("unsupported")
 
@@ -118,6 +128,7 @@ const (
 	JobsCompleted     = "jobs.completed"     // each job of the task that the agent waits for ended
 	LimitReset        = "limit.reset"        // the program of the task can run again
 	ArtifactCommented = "artifact.commented" // a person wrote on a page of the task
+	BrokerUnlocked    = "broker.unlocked"    // the broker is unlocked and waiting tasks can run
 )
 
 // The starts of Event.Text. A platform that keeps the text knows the cause of a run
@@ -127,6 +138,7 @@ const (
 	MacosWakeIntro = "macOS jobs finished ("
 	JobsWakeIntro  = "Jobs finished (" // with a Linux job
 	LimitWakeIntro = "The usage limit of "
+	LockWakeIntro  = "Groundcrew is unlocked. "
 	ArtifactIntro  = "The owner sent this from the page of an artifact that you made. Use the skill artifacts: change the files, then answer on the page."
 )
 

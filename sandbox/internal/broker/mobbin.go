@@ -25,6 +25,7 @@ import (
 	"github.com/can-can/groundcrew/sandbox/internal/filestore"
 	"github.com/can-can/groundcrew/sandbox/internal/key"
 	"github.com/can-can/groundcrew/sandbox/internal/safetext"
+	"github.com/can-can/groundcrew/sandbox/internal/secretstore"
 )
 
 // Mobbin values.
@@ -146,6 +147,8 @@ func (s *MobbinService) load() error {
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &s.login)
+	} else if errors.Is(err, secretstore.ErrLocked) {
+		return nil
 	} else if errors.Is(err, fs.ErrNotExist) {
 		err = nil
 	}
@@ -213,6 +216,20 @@ func (s *MobbinService) view() MobbinView {
 // Load reads the login now. The broker calls it at its start, so the first
 // runs see the sign-in.
 func (s *MobbinService) Load() { s.view() }
+
+// Reset forgets the cached Mobbin login when the owner empties the secret store.
+func (s *MobbinService) Reset() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.loaded = false
+	s.dirty = false
+	s.login = mobbinLogin{}
+	s.signIn = nil
+	s.show()
+	s.mu.Unlock()
+}
 
 // --- Sign-in ---
 

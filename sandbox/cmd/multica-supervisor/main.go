@@ -40,12 +40,16 @@ type settings struct {
 	// Token can be empty for file settings. See configure for the token that
 	// the daemon gets.
 	Token string `json:"token"`
+	// Memory tells that the token must not be on the disk (memory.go), and SealKey
+	// encrypts a token of the person there.
+	Memory  bool   `json:"memory"`
+	SealKey string `json:"seal_key"`
 }
 
 // same tells if the daemon can stay for old. A new adapter process has a
 // different generation for the same settings.
 func (set settings) same(old settings) bool {
-	set.Generation = old.Generation
+	set.Generation, set.Memory, set.SealKey = old.Generation, old.Memory, old.SealKey
 	return set == old
 }
 
@@ -88,7 +92,10 @@ type supervisor struct {
 	adapterURL, tokenFile, healthURL string
 	// home has the folder .multica of the daemon.
 	home, program, idFile string
-	env                   []string
+	// memDir is the folder in memory for the files of the daemon, and saved is the sum
+	// of what the disk has of them (memory.go).
+	memDir, saved string
+	env           []string
 	// binDir gets the shim (see updateShim); imageShim is the one of the image.
 	binDir, imageShim string
 	// out gets the output of the daemon.
@@ -119,6 +126,7 @@ func (s *supervisor) run(ctx context.Context) {
 		again   <-chan time.Time // the next start after a failure
 		check   <-chan time.Time // the next health check of d
 		misses  int
+		quiet   int // the checks one after the other in which the daemon has no task
 		state   = report{State: stateWaiting}
 	)
 	start := func() {
@@ -128,7 +136,7 @@ func (s *supervisor) run(ctx context.Context) {
 			state, again = report{State: stateFailed, Error: cut(err.Error())}, time.After(s.restart)
 			return
 		}
-		state, check, misses = report{State: stateStarting}, time.After(s.tick), 0
+		state, check, misses, quiet = report{State: stateStarting}, time.After(s.tick), 0, 0
 	}
 	for {
 		var ended <-chan struct{}
@@ -138,18 +146,27 @@ func (s *supervisor) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			s.stop(d)
+			if applied != nil {
+				s.keep(*applied)
+			}
 			return
 		case set := <-answers:
 			if applied != nil && set.same(*applied) {
-				break // the report goes again: a new adapter process has none
+				// The report goes again: a new adapter process has none. A daemon with a
+				// task keeps its files until it has none (see the check below).
+				applied = &set
+				break
+			}
+			s.stop(d)
+			if applied != nil {
+				s.keep(*applied)
 			}
 			applied = &set
-			s.stop(d)
 			d, again, check = nil, nil, nil
 			if set.On {
 				start()
 			} else {
-				if err := forgetPageToken(s.dir()); err != nil {
+				if err := s.forget(set); err != nil {
 					log.Printf("remove the token of the page: %v", err)
 				}
 				state = report{State: stateWaiting}
@@ -167,7 +184,21 @@ func (s *supervisor) run(ctx context.Context) {
 			again = nil
 			start()
 		case <-check:
-			id, ok := s.healthy(ctx)
+			id, idle, ok := s.healthy(ctx)
+			if ok {
+				s.keep(*applied)
+			}
+			if quiet++; !ok || !idle || !applied.Memory || s.inMemory() {
+				quiet = 0
+			}
+			// Two times in a row: a task can have a short time between two steps.
+			if quiet == 2 {
+				log.Print("the daemon has no task: it starts again, with its token only in memory")
+				s.stop(d)
+				d = nil
+				start()
+				break
+			}
 			next := s.watch
 			if !ok && state.State == stateStarting {
 				next = s.tick
@@ -256,27 +287,29 @@ func (s *supervisor) call(ctx context.Context, timeout time.Duration, method, qu
 }
 
 // healthy asks the health port of the daemon. It gives the daemon ID when the
-// daemon runs.
-func (s *supervisor) healthy(ctx context.Context) (string, bool) {
+// daemon runs. idle tells that it has no task and no result to report.
+func (s *supervisor) healthy(ctx context.Context) (id string, idle, ok bool) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.healthURL, nil)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	res, err := s.client.Do(req)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	defer res.Body.Close()
 	var h struct {
 		Status   string `json:"status"`
 		DaemonID string `json:"daemon_id"`
+		Tasks    *int   `json:"active_task_count"`
+		Reports  int    `json:"pending_terminal_report_count"`
 	}
 	if json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&h) != nil || h.Status != "running" {
-		return "", false
+		return "", false, false
 	}
-	return h.DaemonID, true
+	return h.DaemonID, h.Tasks != nil && *h.Tasks == 0 && h.Reports == 0, true
 }
 
 // dir is the folder of the files of the daemon.
@@ -285,14 +318,15 @@ func (s *supervisor) dir() string { return filepath.Join(s.home, ".multica") }
 // start writes the files of the daemon and starts it.
 func (s *supervisor) start(set settings) (*daemon, error) {
 	dir := s.dir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := s.prepare(set); err != nil {
 		return nil, err
 	}
-	s.setDaemonID(filepath.Join(dir, "daemon.id"))
+	s.setDaemonID(filepath.Join(dir, daemonIDName))
 	token, err := configure(dir, set)
 	if err != nil {
 		return nil, err
 	}
+	s.keep(set)
 	lines := &lineWriter{out: s.out, secrets: []string{token}}
 	cmd := exec.Command(s.program, "daemon", "start", "--foreground")
 	// The addresses of the environment have priority over the configuration.
@@ -438,7 +472,7 @@ func isPageToken(dir, token string) bool {
 // readConfig gives the configuration of the daemon, empty when there is none.
 func readConfig(dir string) (map[string]any, error) {
 	conf := map[string]any{}
-	path := filepath.Join(dir, "config.json")
+	path := filepath.Join(dir, configName)
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return conf, nil
@@ -460,7 +494,7 @@ func writeConfig(dir string, conf map[string]any) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(filepath.Join(dir, "config.json"), b)
+	return writeFile(filepath.Join(dir, configName), b)
 }
 
 // writeFile replaces path in one step with a file of mode 0600.
@@ -554,7 +588,7 @@ func main() {
 	s := &supervisor{
 		adapterURL: strings.TrimRight(adapterURL, "/"), tokenFile: tokenFile,
 		healthURL: "http://127.0.0.1:19514/health",
-		home:      home, program: "multica", idFile: os.Getenv("DAEMON_ID_FILE"),
+		home:      home, program: "multica", idFile: os.Getenv("DAEMON_ID_FILE"), memDir: "/dev/shm/gc-multica",
 		env: os.Environ(), out: os.Stdout, client: &http.Client{},
 		binDir: filepath.Join(home, ".groundcrew", "bin"), imageShim: "/usr/local/bin/claude-shim",
 		retry: 5 * time.Second, restart: 30 * time.Second, grace: 30 * time.Second,

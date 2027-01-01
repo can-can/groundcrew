@@ -77,6 +77,9 @@ type fixture struct {
 	mu      sync.Mutex
 	set     settings
 	health  string
+	tasks   int // of the daemon
+	outbox  int // the results that it did not report yet
+	looks   int // the health checks
 	down    bool
 	reports []report
 	stop    context.CancelFunc
@@ -124,7 +127,8 @@ func newFixture(t *testing.T) *fixture {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": f.health, "daemon_id": "daemon-1"})
+		f.looks++
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": f.health, "daemon_id": "daemon-1", "active_task_count": f.tasks, "pending_terminal_report_count": f.outbox})
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -144,6 +148,20 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.s.env = append(f.s.env, "HOME="+f.s.home)
 	return f
+}
+
+func (f *fixture) checks() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.looks
+}
+
+// again gives a fixture for the next process, with the same home and settings.
+func (f *fixture) again() *fixture {
+	g := newFixture(f.t)
+	g.s.env = append(g.s.env, "HOME="+f.s.home)
+	g.s.home, g.s.memDir, g.set, g.health = f.s.home, f.s.memDir, f.set, f.health
+	return g
 }
 
 func (f *fixture) allowed(w http.ResponseWriter, r *http.Request) bool {

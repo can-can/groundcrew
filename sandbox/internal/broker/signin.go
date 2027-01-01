@@ -350,7 +350,7 @@ func (s *SignInService) session(ctx context.Context, in *signIn) error {
 	defer s.M.deleteSignInSandbox(id)
 	log.Printf("sign-in %s: started in the sign-in sandbox %s", in.prog, id)
 
-	ec, err := s.M.startSession(ctx, s.HTTP, id, quietCommand(p.Command), p.TTY, s.startPause)
+	ec, err := s.M.startSession(ctx, s.HTTP, id, quietCommand(loginBoxCommand(in.prog, p.Command)), p.TTY, s.startPause)
 	if err != nil {
 		if e := signInEnd(ctx); e != nil {
 			return e
@@ -451,7 +451,7 @@ func (s *SignInService) waitLoginFile(in *signIn, conn *lockedConn) {
 		id := in.sandbox
 		s.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		login, err := s.M.download(ctx, id, spec.sandboxPath())
+		login, err := s.M.downloadLogin(ctx, id, spec)
 		cancel()
 		if err != nil || len(bytes.TrimSpace(login)) == 0 || !json.Valid(login) {
 			continue
@@ -502,7 +502,7 @@ func (s *SignInService) ended(in *signIn, sandboxID string, out *signInOutput, e
 	spec := loginSpecs[in.prog]
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	login, err := s.M.download(ctx, sandboxID, spec.sandboxPath())
+	login, err := s.M.downloadLogin(ctx, sandboxID, spec)
 	if err != nil {
 		return fmt.Errorf("the login file of the program was not read: %w", err)
 	}

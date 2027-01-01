@@ -45,7 +45,10 @@ type Server struct {
 	Updates *Helper
 	runs    RunService
 	token   string
-	HTTP    *http.Client
+	// OldToken is the token of the older version (secrets/broker_token), when this
+	// broker started with it. A command that runs over the update has it ("": none).
+	OldToken string
+	HTTP     *http.Client
 	// KillWait bounds how long the relay waits for execd's exit frame after
 	// it sent SIGTERM because the shim went away.
 	KillWait time.Duration
@@ -80,6 +83,10 @@ type Server struct {
 	// run until the reset (HTTP 429), and a run that stops at the limit
 	// tells its caller the reset time (a "limit" frame before "exit").
 	Limits *LimitService
+
+	// Lock is optional. When the secret store is locked after a restart, new
+	// runs wait (HTTP 503 code LOCKED) and wake up after unlock.
+	Lock *LockService
 
 	// Platforms is optional. When the platform of a run has CapCancel, a
 	// refused run of a task that waits for a reset is cancelled, not failed: a
@@ -152,7 +159,9 @@ func (s *Server) Handler() http.Handler {
 
 // master tells if r has the token of the broker, which is not the one of an adapter.
 func (s *Server) master(r *http.Request) bool {
-	return s.token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-GC-Token")), []byte(s.token)) == 1
+	got := []byte(r.Header.Get("X-GC-Token"))
+	return s.token != "" && subtle.ConstantTimeCompare(got, []byte(s.token)) == 1 ||
+		s.OldToken != "" && subtle.ConstantTimeCompare(got, []byte(s.OldToken)) == 1
 }
 
 func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
@@ -274,6 +283,22 @@ func (s *Server) postRun(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+	}
+	if s.Lock != nil && s.Lock.Locked() {
+		prog, _ := wire.ProgramOf(req.Program)
+		if !req.NoWait {
+			if s.Lock.Wait(req.Key, prog) {
+				s.cancelRefused(r.Context(), req)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "15")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code":  "LOCKED",
+			"error": "Groundcrew is locked. The task waits and continues after unlock.",
+		})
+		return
 	}
 	if prog, ok := wire.ProgramOf(req.Program); ok && s.Limits != nil {
 		if b, blocked := s.Limits.Blocked(prog); blocked {

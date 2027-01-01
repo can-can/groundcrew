@@ -11,3 +11,5 @@ images.env
 layers.txt
 release.env
 release/
+/.unlock-move
+/.unlock-failed

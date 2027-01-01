@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -328,9 +330,31 @@ func (c *Client) requestStream(ctx context.Context, method, fullPath, contentTyp
 	if resp.StatusCode/100 != 2 {
 		text, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		resp.Body.Close()
-		return nil, fmt.Errorf("the broker answered %s: %s", resp.Status, strings.TrimSpace(string(text)))
+		return nil, &StatusError{Status: resp.StatusCode, Text: fmt.Sprintf("the broker answered %s: %s", resp.Status, strings.TrimSpace(string(text)))}
 	}
 	return resp, nil
+}
+
+// StatusError is an answer of the broker that is not a success.
+type StatusError struct {
+	Status int
+	Text   string
+}
+
+func (e *StatusError) Error() string { return e.Text }
+
+// MakeToken writes a new token to file if there is none. The file is in memory, and the
+// broker reads it there (compose.yml of the adapter). A file that a person or an older
+// version made stays: it is not empty.
+func MakeToken(file string) error {
+	if b, err := os.ReadFile(file); err == nil && len(bytes.TrimSpace(b)) > 0 {
+		return nil
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	return filestore.Write(file, []byte(hex.EncodeToString(b)+"\n"))
 }
 
 // events does the work of the events. It stays while connections come and go.

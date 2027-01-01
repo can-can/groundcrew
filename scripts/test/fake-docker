@@ -204,13 +204,11 @@ case "$*" in
     rm -f "${6%:/s}/broker_admin_key" ;;
   "run --rm --network none -v "*"/secrets:/s alpine@sha256:"*" rm -f "*) [ ! -f "$f/rm_token_fails" ] || exit 1 ;;
   "run --rm --network none -v groundcrew-key-homes:/h "*) : ;;
-  "run --rm --network none "*) [ -f "$f/secrets_there" ] || exit 1 ;;
   "run --rm --network bridge -v "*":/gc -w /gc alpine@sha256:"*" sh scripts/setup.sh")
     case "${FAKE_SETUP-}" in
       real) cd "${6%:/gc}" && sh scripts/setup.sh ;;
       release)
         cd "${6%:/gc}" && mkdir -p secrets || exit 1
-        for name in broker_token opensandbox.env; do echo key > "secrets/$name"; done
         cp opensandbox/sandbox.toml opensandbox/sandbox.toml.local
         grep -q '^GC_GATEWAY=' .env 2>/dev/null || echo GC_GATEWAY=10.0.0.1 >> .env ;;
     esac ;;

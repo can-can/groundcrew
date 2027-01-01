@@ -76,6 +76,8 @@ broker_bin=/usr/local/bin/sandbox-broker
 . scripts/lib-update.sh
 # shellcheck source=scripts/lib-helper.sh
 . scripts/lib-helper.sh
+# shellcheck source=scripts/lib-unlock.sh
+[ ! -f scripts/lib-unlock.sh ] || . scripts/lib-unlock.sh
 # shellcheck source=scripts/lib-release.sh
 . scripts/lib-release.sh
 . scripts/lib-programs.sh
@@ -153,19 +155,8 @@ engine_tested() {
   return 1
 }
 
-# The checks read only the names and the sizes of the files in secrets/.
-secrets_there() {
-  # On plain Linux, secrets/ belongs to user 1000 with mode 0710. A different
-  # user cannot list it, so a container does the same tests.
-  if [ -d secrets ] && { [ ! -x secrets ] || [ ! -r secrets ]; }; then
-    docker run --rm --network none -v "$PWD":/gc:ro "$helper_image" sh -c 'test -s /gc/secrets/broker_token && test -s /gc/secrets/opensandbox.env' >/dev/null 2>&1
-  else
-    [ -s secrets/broker_token ] && [ -s secrets/opensandbox.env ]
-  fi
-}
-
 settings_done() {
-  [ -f .env ] && grep -q '^GC_GATEWAY=' .env && secrets_there &&
+  [ -f .env ] && grep -q '^GC_GATEWAY=' .env && [ -d secrets ] &&
     [ -s opensandbox/sandbox.toml.local ]
 }
 
@@ -514,6 +505,9 @@ install() {
   save_running
   [ "$waited" = 0 ] || tell_page '{"agent":"done"}'
   start_helper
+  if ! is_release && [ -z "${GC_PORTAL:-}" ] && [ -z "${GC_HELPER:-}" ] && [ ! -f "${GC_CONTAINER_MARK:-/.dockerenv}" ] && [ -f scripts/groundcrew ]; then
+    sh scripts/groundcrew unlock --setup --auto || true
+  fi
 
   # So the page shows the engine, the version and the download.
   host_checks
@@ -682,6 +676,10 @@ case "$cmd" in
   cli)
     [ $# -eq 0 ] || usage
     cli
+    ;;
+  unlock-finish)
+    [ $# -eq 0 ] || usage
+    unlock_finish
     ;;
   portal)
     is_release && [ "$#" = 2 ] || usage

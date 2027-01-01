@@ -3,6 +3,7 @@ import { count, moment, programLabel, sentence } from "../../lib/format.ts";
 import { backupFault, checkFault } from "../../lib/health.ts";
 import { href } from "../../lib/route.ts";
 import { personSteps, personTurn } from "../../lib/steps.ts";
+import { askDone, askPath } from "../machines/machines.ts";
 
 /** Need is one thing that only the person can do or know. */
 export interface Need {
@@ -14,11 +15,17 @@ export interface Need {
   to?: [href: string, button: string];
   /** The address that hides it: a fault of a run, or a push that no account can do. */
   hide?: string;
+  /** Command shown when expanding the "Move the key off the disk" need. */
+  moveKeyCommand?: string;
+  /** The request that does it, its button, and the text after it. */
+  post?: [path: string, button: string, done: string];
+  /** A passphrase is a different way to do it. */
+  choosePassphrase?: boolean;
 }
 
 type State = Pick<
   BrokerState,
-  "now" | "version" | "faults" | "code_needs" | "macs" | "queue" | "upgrades" | "update" | "backup" | "doctor"
+  "now" | "version" | "faults" | "code_needs" | "macs" | "queue" | "upgrades" | "update" | "backup" | "doctor" | "lock"
 >;
 
 /** A key or a sign-in that ends. The broker gives the sentences: the first one is the title. */
@@ -51,12 +58,27 @@ function codeNeed(n: CodeNeed): Need {
   };
 }
 
+/** A machine that started again with no token. Its jobs wait until the person permits it. */
+const askNeeds = (s: State): Need[] =>
+  s.macs
+    .filter((m) => m.asks?.length)
+    .map((m) => ({
+      id: `ask:${m.name}`,
+      kind: "wait",
+      title: `${m.name} waits for your permission`,
+      text: "It started again, and its token was only in its memory.",
+      // Two that ask is not normal: the page Machines explains it.
+      ...(m.asks?.length === 1
+        ? { post: [askPath(m.name, m.asks[0]), "Allow", askDone] as [string, string, string] }
+        : { to: [href("machines"), "Open Machines"] as [string, string] }),
+    }));
+
 /** Jobs that wait for a computer that is not connected. A computer that is off, with no job, is no problem. */
 function machineNeeds(s: State): Need[] {
   return ["", "linux"].flatMap((os) => {
     const waits = s.queue.filter((j) => (j.os || "") === os).length;
     const all = s.macs.filter((m) => (m.os || "") === os);
-    if (!waits || all.some((m) => m.online)) return [];
+    if (!waits || all.some((m) => m.online || m.asks?.length)) return [];
     const kind = os ? "Linux machine" : "Mac";
     return [
       {
@@ -129,7 +151,7 @@ export function needsOf(s: State, keys: KeyRow[], d: Onboarding | undefined): Ne
       hide: `api/faults/${encodeURIComponent(f.id)}/hide`,
     });
   out.push(...(s.code_needs || []).map(codeNeed));
-  out.push(...keys.filter((k) => k.warn).map(keyNeed), ...machineNeeds(s));
+  out.push(...keys.filter((k) => k.warn).map(keyNeed), ...machineNeeds(s), ...askNeeds(s));
   const backup = backupFault(s);
   if (backup)
     out.push({
@@ -147,6 +169,34 @@ export function needsOf(s: State, keys: KeyRow[], d: Onboarding | undefined): Ne
       title: "The health check found something",
       text: check,
       to: [health, "Open Health"],
+    });
+  const lock = s.lock;
+  const setup = lock?.setup_command || "groundcrew unlock --setup";
+  if (lock?.mode === "ephemeral")
+    out.push({
+      id: "save-key",
+      kind: "wait",
+      title: "Save the key of the secret store",
+      text: "It is only in memory. After a restart of the computer, you must sign in to everything again.",
+      moveKeyCommand: setup,
+      choosePassphrase: true,
+    });
+  else if (lock?.on_disk && lock.mode !== "disk")
+    out.push({
+      id: "old-keys",
+      kind: "wait",
+      title: "Delete the old key files",
+      text: "The new key is safe. One command changes the key of the tools and deletes the old files.",
+      moveKeyCommand: setup,
+    });
+  else if (lock?.on_disk)
+    out.push({
+      id: "move-key",
+      kind: "wait",
+      title: "Move the key off the disk",
+      text: "One command on this computer. Until then, the key stays in a file on the disk.",
+      moveKeyCommand: setup,
+      choosePassphrase: true,
     });
   if (d && personTurn(d)) {
     const n = personSteps(d);

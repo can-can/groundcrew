@@ -143,7 +143,7 @@ func (p *Platforms) split() (installed, addable []Platform) {
 			continue // not a thing that a person installs
 		}
 		pl := p.byName[name]
-		if r, ok := pl.(*remotePlatform); ok && r.a.token(name) == "" {
+		if r, ok := pl.(*remotePlatform); ok && !r.a.added(name) {
 			addable = append(addable, pl)
 		} else {
 			installed = append(installed, pl)

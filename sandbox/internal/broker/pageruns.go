@@ -690,6 +690,8 @@ func (p *PageRuns) brokerRun(parent, ctx context.Context, r *pageRun, body []byt
 func pageResult(res runclient.Result, err error) (int, string, error) {
 	var se *runclient.StatusError
 	switch {
+	case errors.As(err, &se) && se.Locked():
+		return -1, "Groundcrew is locked. Unlock it first, then try again.", nil
 	case errors.As(err, &se) && se.Limit() != nil:
 		// The run did not start.
 		return -1, pageLimitText(se.Limit()), nil

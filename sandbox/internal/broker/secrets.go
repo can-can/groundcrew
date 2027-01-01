@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -22,11 +23,15 @@ import (
 // The names of the secrets in the secret store. A name has lower-case
 // letters, digits and hyphens.
 const (
-	secretGitHubToken  = "github-token"
-	secretGitHubCA     = "github-proxy-ca"
-	secretMobbin       = "mobbin-signin"
-	secretAudioKey     = "elevenlabs-key"
-	secretMachinesCert = "machines-cert"
+	secretGitHubToken   = "github-token"
+	secretGitHubCA      = "github-proxy-ca"
+	secretMobbin        = "mobbin-signin"
+	secretAudioKey      = "elevenlabs-key"
+	secretMachinesCert  = "machines-cert"
+	secretConnectorKey  = "connector-encryption-key"
+	secretAgentGHTokens = "github-agent-tokens"
+	// The new key of OpenConnector while its rotation runs.
+	secretConnectorKeyNext = "connector-encryption-key-next"
 )
 
 // signInSecret is the name of the sign-in of an agent program in the store.
@@ -371,7 +376,111 @@ func (s *Secrets) HandCopies() []string {
 			out = append(out, h.File)
 		}
 	}
+	if _, ok := s.entries[secretAgentGHTokens]; ok {
+		files, _ := filepath.Glob(filepath.Join(s.HandDir, "gh_pat_*"))
+		for _, p := range files {
+			fi, err := os.Stat(p)
+			if err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			b, err := os.ReadFile(p)
+			if err != nil || len(bytes.TrimSpace(b)) == 0 {
+				continue
+			}
+			name := filepath.Base(p)
+			if s.mark(name) == sha256Hex(b) {
+				out = append(out, name)
+			}
+		}
+	}
+	sort.Strings(out)
 	return out
+}
+
+// AgentTokens gives the per-agent GitHub tokens imported from secrets/gh_pat_*
+// into the secret store. It returns nil when none are stored or the store is
+// locked.
+func (s *Secrets) AgentTokens() map[string]string {
+	b, err := s.Read(secretAgentGHTokens)
+	if err != nil || len(b) == 0 {
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+// ImportAgentTokens copies any non-empty secrets/gh_pat_* files into the secret
+// store under secretAgentGHTokens, records their SHA-256 marks, and returns the
+// file basenames that are verified in the store and safe to delete.
+func (s *Secrets) ImportAgentTokens() ([]string, error) {
+	if s == nil || s.Store == nil || s.HandDir == "" {
+		return nil, nil
+	}
+	files, _ := filepath.Glob(filepath.Join(s.HandDir, "gh_pat_*"))
+	if len(files) == 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	tokens := map[string]string{}
+	if b, err := s.read(secretAgentGHTokens); err == nil && len(b) > 0 {
+		_ = json.Unmarshal(b, &tokens)
+	}
+	changed := false
+	type seenFile struct {
+		base, sum string
+	}
+	var seen []seenFile
+	for _, p := range files {
+		fi, err := os.Stat(p)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		b, err := os.ReadFile(p)
+		if err != nil || len(bytes.TrimSpace(b)) == 0 {
+			continue
+		}
+		base := filepath.Base(p)
+		agent := strings.TrimPrefix(base, "gh_pat_")
+		tok := strings.TrimSpace(string(b))
+		if agent == "" || tok == "" {
+			continue
+		}
+		sum := sha256Hex(b)
+		if tokens[agent] != tok {
+			tokens[agent] = tok
+			changed = true
+		}
+		seen = append(seen, seenFile{base: base, sum: sum})
+	}
+	if len(seen) == 0 {
+		return nil, nil
+	}
+	if changed || s.entries[secretAgentGHTokens].Name == "" {
+		raw, err := json.Marshal(tokens)
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) > secretstore.MaxValue {
+			return nil, secretstore.ErrTooLarge
+		}
+		if err := s.write(secretAgentGHTokens, raw, time.Time{}); err != nil {
+			return nil, err
+		}
+	}
+	var imported []string
+	for _, f := range seen {
+		s.setMark(f.base, f.sum)
+		imported = append(imported, f.base)
+	}
+	sort.Strings(imported)
+	return imported, nil
 }
 
 func sha256Hex(b []byte) string {

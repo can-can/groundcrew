@@ -140,6 +140,18 @@ func (e *StatusError) Limit() *Limit {
 	return &Limit{Program: v.Program, Until: parseTime(v.Until), Reason: v.Reason, Guess: v.Guess}
 }
 
+// Locked reports if the answer is 503 with the code LOCKED (the broker waits
+// for its secret store key).
+func (e *StatusError) Locked() bool {
+	if e.Code != http.StatusServiceUnavailable {
+		return false
+	}
+	var v struct {
+		Code string `json:"code"`
+	}
+	return json.Unmarshal(e.Body, &v) == nil && v.Code == "LOCKED"
+}
+
 func parseTime(s string) time.Time {
 	t, err := time.Parse(time.RFC3339, strings.TrimSpace(s))
 	if err != nil {

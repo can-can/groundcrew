@@ -57,6 +57,38 @@ programs_there() {
   cat "$tmp/programs"
 }
 
+# set_passphrase does what a person does on a computer with no secure storage. In an
+# installation that is not new, all keys leave the disk then.
+set_passphrase() {
+  pass="fake passphrase $(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  printf '%s\n%s\n' "$pass" "$pass" | groundcrew unlock --setup --passphrase || bad "groundcrew does not take the passphrase"
+}
+
+# no_keys_on_disk: no key, token or sign-in is in a file of Groundcrew, in a log or in the
+# settings of a container. $more_text is one more text to look for.
+no_keys_on_disk() {
+  helper="$(sed -n 's/.*image:[[:space:]]*\(alpine@sha256:[0-9a-f]*\).*/\1/p' "$HOME/.groundcrew/compose.yml" | head -n 1)"
+  docker run --rm --network none -v "$HOME/.groundcrew/secrets:/s:ro" "$helper" ls -A /s > "$tmp/left"
+  [ ! -s "$tmp/left" ] || bad "secrets/ has a file still: $(tr '\n' ' ' < "$tmp/left")"
+  # The volumes in memory have the keys and the tokens. A new container gets them, and
+  # its own memory has the list, so this check writes no key to the disk either.
+  set --
+  for v in $(docker volume ls -q | grep '^groundcrew_.*_mem$'); do set -- "$@" -v "$v:/mem/$v:ro"; done
+  { docker ps -aq | xargs docker inspect; for c in $(docker ps -aq); do docker logs "$c" 2>&1; done; } | tr '\000' ' ' |
+    docker run --rm -i --network none --tmpfs /list "$@" -v "$HOME/.groundcrew:/disk/folder:ro" \
+      -v /var/lib/docker/volumes:/disk/volumes:ro -e "TEXT=${more_text:-}" -e "PASS=$pass" "$helper" sh -c '
+        umask 077
+        { for f in /mem/*/*; do [ ! -f "$f" ] || { cat "$f"; echo; }; done | tr "\",:{} " "\n" | grep -xE "[0-9A-Za-z_-]{20,}"; echo "$PASS"; echo "$TEXT"; } | grep . | sort -u > /list/texts
+        n="$(wc -l < /list/texts)"
+        [ "$n" -ge 7 ] || { echo "only $n texts to look for"; exit 1; }
+        ! grep -qF -f /list/texts || { echo "a log or a container setting"; exit 1; }
+        found="$(for d in /disk/folder /disk/volumes; do find "$d" -xdev -type f -exec grep -lF -f /list/texts {} +; done)"
+        [ -z "$found" ] || { echo "$found"; exit 1; }
+        echo "$n keys, tokens and sign-ins: none is in a file, a log or a container setting"' > "$tmp/scan" ||
+    bad "a key, a token or a sign-in is on the disk: $(head -n 5 "$tmp/scan" | tr '\n' ' ')"
+  cat "$tmp/scan"
+}
+
 sign_in_portal() {
   link="$(groundcrew open)"
   page="${link%%/#link=*}"
@@ -132,8 +164,9 @@ if [ "$way" = upgrade ]; then
   alpine_img="$(sed -n 's/.*image:[[:space:]]*\(alpine@sha256:[0-9a-f]*\).*/\1/p' "$HOME/.groundcrew/compose.yml" | head -n 1)"
   artifacts_img="$(sed -n 's/^GC_IMAGE_ARTIFACTS=//p' "$HOME/.groundcrew/images.env" | head -n 1)"
   [ -n "$alpine_img" ] && [ -n "$artifacts_img" ] || fail "missing alpine or artifacts image in installed files"
-  docker run --rm --network none -v "$HOME/.groundcrew/secrets:/s" -v groundcrew-work:/work "$alpine_img" sh -euc '
-    printf "%s\n" "test-upgrade-dummy-token" > /s/claude_oauth_token
+  claude_text="test-upgrade-dummy-token-$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  docker run --rm --network none -e "TEXT=$claude_text" -v "$HOME/.groundcrew/secrets:/s" -v groundcrew-work:/work "$alpine_img" sh -euc '
+    printf "%s\n" "$TEXT" > /s/claude_oauth_token
     chown 1000:1000 /s/claude_oauth_token
     chmod 0600 /s/claude_oauth_token
     mkdir -p /work/ws/local/upgrade-test
@@ -141,10 +174,15 @@ if [ "$way" = upgrade ]; then
   '
   mkdir -p "$tmp/client"
   chmod 0777 "$tmp/client"
+  # An older release has the token of the broker in a file, a newer one only in memory.
+  token_mount=groundcrew_cli_mem:/gc-cli:ro token_file=/gc-cli/broker_token
+  if docker run --rm --network none -v "$HOME/.groundcrew/secrets:/s:ro" "$alpine_img" test -s /s/broker_token; then
+    token_mount="$HOME/.groundcrew/secrets/broker_token:/tok:ro" token_file=/tok
+  fi
   client_cid="$(docker run -d --name groundcrew-upgrade-test-client --network groundcrew_default \
     --user 1000:1000 \
     -v "$repo/scripts/test/upgrade_run_client.mjs:/client.mjs:ro" \
-    -v "$HOME/.groundcrew/secrets/broker_token:/tok:ro" \
+    -v "$token_mount" -e "TOKEN_FILE=$token_file" \
     -v "$tmp/client:/state" \
     -e STATE_FILE=/state/client.json \
     -e RUN_PROGRAM=claude \
@@ -295,6 +333,12 @@ END
       bad "previous version $prev_version cannot read upgraded secrets and GC_MANUAL_BELOW is not set"
   fi
 
+  step "the keys leave the disk, and the run continues"
+  more_text="$claude_text"
+  set_passphrase
+  no_keys_on_disk
+  [ "$(docker inspect -f '{{.State.Running}}' "$client_cid" 2>/dev/null)" = true ] || bad "the run ended when the keys moved"
+
   step "stop active run and uninstall cleanly"
   docker kill -s TERM "$client_cid" >/dev/null 2>&1 || true
   tries=0
@@ -340,6 +384,17 @@ fi
 curl -fsSL "$site/install.sh" | sh
 PATH="$HOME/.local/bin:$HOME/bin:$PATH"
 
+pass=""
+if systemd-creds has-tpm2 -q >/dev/null 2>&1; then
+  step "this computer has a TPM, which has the key already"
+else
+  step "a new installation waits for the passphrase"
+  groundcrew info --json > "$tmp/info.json"
+  jq -e '.next == "sandbox_check" and (.steps[] | select(.id == "sandbox_check") | .state == "todo" and (.say | contains("passphrase")))' "$tmp/info.json" >/dev/null ||
+    bad "the next step is not the passphrase: $(jq -c '[.next, (.steps[] | select(.id == "sandbox_check"))]' "$tmp/info.json")"
+  set_passphrase
+fi
+
 step "the sandbox downloads, and Groundcrew checks it"
 wait_ready
 if [ "$way" = container ]; then programs_there groundcrew; else programs_there; fi
@@ -348,6 +403,11 @@ if [ "$way" = container ]; then programs_there groundcrew; else programs_there; 
 step "the one-time link opens the portal"
 sign_in_portal
 docker system df
+
+if [ "$way" = direct ]; then
+  step "no key is on the disk"
+  no_keys_on_disk
+fi
 
 step "the uninstall leaves nothing"
 echo groundcrew | groundcrew uninstall --delete-data

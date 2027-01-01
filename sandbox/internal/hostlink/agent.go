@@ -66,6 +66,7 @@ type Agent struct {
 	Version    string // of this program; the broker shows it
 	BrokerAddr string // host:port of the broker
 	Token      string
+	TokenStore string // where this machine keeps the token (Hello)
 	CertSHA256 string // hex SHA-256 of the broker certificate
 	Runner     Runner
 	// Dial, when set, makes the connection to BrokerAddr (a mesh network).
@@ -73,6 +74,7 @@ type Agent struct {
 	Dial func(ctx context.Context, addr string) (net.Conn, error)
 
 	PingEvery  time.Duration // default 20 s
+	AskEvery   time.Duration // between two questions of Ask; default 5 s
 	MinBackoff time.Duration // default 1 s
 	MaxBackoff time.Duration // default 30 s
 	Logf       func(format string, a ...any)
@@ -99,48 +101,52 @@ func or(d, def time.Duration) time.Duration {
 	return def
 }
 
-// dial opens a WebSocket to the broker over TLS. The certificate must be the
-// configured one; no CA and no host name are part of the check.
-func (a *Agent) dial(ctx context.Context, path string, q url.Values) (*ws.Conn, error) {
+// dialTLS connects to the broker over TLS. The certificate must be the configured
+// one; no CA and no host name are part of the check. It sets wrongCert when the
+// certificate is a different one.
+func (a *Agent) dialTLS(ctx context.Context, wrongCert *atomic.Bool) (net.Conn, error) {
 	want, err := hex.DecodeString(strings.ToLower(strings.ReplaceAll(a.CertSHA256, ":", "")))
 	if err != nil || len(want) != sha256.Size {
+		wrongCert.Store(true)
 		return nil, fmt.Errorf("%w: cert_sha256 is not 64 hex characters", ErrWrongCert)
 	}
+	var raw net.Conn
+	if a.Dial != nil {
+		dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		raw, err = a.Dial(dctx, a.BrokerAddr)
+		cancel()
+	} else {
+		nd := net.Dialer{Timeout: 10 * time.Second}
+		// tcp4: a .local name also gives a link-local IPv6 address, and
+		// the broker port is published for IPv4 only.
+		raw, err = nd.DialContext(ctx, "tcp4", a.BrokerAddr)
+	}
+	if err != nil {
+		return nil, err
+	}
+	tc := tls.Client(raw, &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true, // the fingerprint check below is the verification
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 || !sameCert(cs.PeerCertificates[0], want) {
+				wrongCert.Store(true)
+				return ErrWrongCert
+			}
+			return nil
+		},
+	})
+	if err := tc.HandshakeContext(ctx); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	return tc, nil
+}
+
+// dial opens a WebSocket to the broker over TLS (dialTLS).
+func (a *Agent) dial(ctx context.Context, path string, q url.Values) (*ws.Conn, error) {
 	var wrongCert atomic.Bool
 	d := ws.Dialer{HandshakeTimeout: 20 * time.Second,
-		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var raw net.Conn
-			var err error
-			if a.Dial != nil {
-				dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-				raw, err = a.Dial(dctx, a.BrokerAddr)
-				cancel()
-			} else {
-				nd := net.Dialer{Timeout: 10 * time.Second}
-				// tcp4: a .local name also gives a link-local IPv6 address, and
-				// the broker port is published for IPv4 only.
-				raw, err = nd.DialContext(ctx, "tcp4", a.BrokerAddr)
-			}
-			if err != nil {
-				return nil, err
-			}
-			tc := tls.Client(raw, &tls.Config{
-				MinVersion:         tls.VersionTLS13,
-				InsecureSkipVerify: true, // the fingerprint check below is the verification
-				VerifyConnection: func(cs tls.ConnectionState) error {
-					if len(cs.PeerCertificates) == 0 || !sameCert(cs.PeerCertificates[0], want) {
-						wrongCert.Store(true)
-						return ErrWrongCert
-					}
-					return nil
-				},
-			})
-			if err := tc.HandshakeContext(ctx); err != nil {
-				raw.Close()
-				return nil, err
-			}
-			return tc, nil
-		}}
+		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return a.dialTLS(ctx, &wrongCert) }}
 	h := http.Header{"Authorization": {"Bearer " + a.Token}}
 	q.Set("name", a.Name)
 	// TLS is in the dial function, so the URL has the plain scheme.
@@ -213,7 +219,7 @@ func (a *Agent) session(ctx context.Context) (connected bool, err error) {
 	}
 	defer c.Close()
 	a.logf("host agent: connected to the broker at %s as %s", a.BrokerAddr, a.Name)
-	hello, _ := json.Marshal(Hello{Op: "hello", Version: a.Version, Verbs: a.verbs()})
+	hello, _ := json.Marshal(Hello{Op: "hello", Version: a.Version, Verbs: a.verbs(), TokenStore: a.TokenStore})
 	if err := c.WriteMessage(ws.TextMessage, hello); err != nil {
 		return true, err
 	}
