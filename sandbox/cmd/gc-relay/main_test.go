@@ -5,9 +5,10 @@ import (
 	"io"
 	"net"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 )
 
 func echoServer(t *testing.T, prefix string) string {
@@ -27,37 +28,6 @@ func echoServer(t *testing.T, prefix string) string {
 		}
 	}()
 	return ln.Addr().String()
-}
-
-var (
-	usedAddrMu sync.Mutex
-	usedAddr   = map[string]bool{}
-)
-
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	usedAddrMu.Lock()
-	defer usedAddrMu.Unlock()
-	var hold []net.Listener
-	defer func() {
-		for _, ln := range hold {
-			_ = ln.Close()
-		}
-	}()
-	for range 64 {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		hold = append(hold, ln)
-		addr := ln.Addr().String()
-		if !usedAddr[addr] {
-			usedAddr[addr] = true
-			return addr
-		}
-	}
-	t.Fatal("no unused loopback port")
-	return ""
 }
 
 func ask(t *testing.T, addr string) string {
@@ -83,7 +53,7 @@ func ask(t *testing.T, addr string) string {
 // One relay process does the two routes of the sandboxes.
 func TestRelayTwoRoutes(t *testing.T) {
 	a, b := echoServer(t, "A:"), echoServer(t, "B:")
-	la, lb := freeAddr(t), freeAddr(t)
+	la, lb := testaddr.New(t), testaddr.New(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, []string{"--route", la + "=" + a, "--route", lb + "=" + b}) }()
@@ -106,7 +76,7 @@ func TestRelayTwoRoutes(t *testing.T) {
 
 func TestBadRoutes(t *testing.T) {
 	a := echoServer(t, "A:")
-	la := freeAddr(t)
+	la := testaddr.New(t)
 	ln, err := net.Listen("tcp", la)
 	if err != nil {
 		t.Fatal(err)

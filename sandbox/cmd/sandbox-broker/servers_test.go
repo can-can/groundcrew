@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 )
 
 // At the stop of the broker, a request in progress gets its answer, and a new
@@ -17,7 +19,7 @@ func TestServersEndTheirRequests(t *testing.T) {
 	web := &servers{ctx: ctx}
 	arrived, finish := make(chan bool), make(chan bool)
 	then := false
-	addr := freeAddr(t)
+	addr := testaddr.New(t)
 	web.side(&http.Server{Addr: addr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/slow" {
 			arrived <- true

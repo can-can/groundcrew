@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 )
 
 // skillSrv stands in for a Multica backend with agents and skills. The roles,
@@ -63,7 +65,8 @@ func newSkillSrv(t *testing.T) (*skillSrv, *skillSrvSpace) {
 		runtimes: []Runtime{{ID: "r1", DaemonID: "d1"}, {ID: "r2", DaemonID: "d2"}},
 		agents:   []*skillSrvAgent{{id: "ada", name: "Ada", runtime: "r1", owner: "ua"}}}
 	s := &skillSrv{users: map[string]string{tokA: "ua", tokB: "ub"}, spaces: []*skillSrvSpace{sp}}
-	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
+	s.Server = testaddr.Server(t, http.HandlerFunc(s.serve))
+	s.Start()
 	t.Cleanup(s.Close)
 	return s, sp
 }

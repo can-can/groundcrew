@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 	"github.com/can-can/groundcrew/sandbox/internal/ws"
 )
 
@@ -416,7 +417,7 @@ func TestNotConnected(t *testing.T) {
 
 func TestAgentConnectsAgainAfterServerRestart(t *testing.T) {
 	srv := &Server{Tokens: map[string][sha256.Size]byte{"mini": TokenHash("secret-token")}, PingEvery: 100 * time.Millisecond}
-	ts := httptest.NewUnstartedServer(srv.Handler())
+	ts := testaddr.Server(t, srv.Handler())
 	ts.StartTLS()
 	addr := ts.Listener.Addr().String()
 	cert := ts.TLS.Certificates

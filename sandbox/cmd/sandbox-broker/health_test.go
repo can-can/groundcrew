@@ -7,12 +7,14 @@ import (
 	"testing"
 
 	"github.com/can-can/groundcrew/sandbox/internal/broker"
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 )
 
 // The health command passes on the run API with no token, and fails when the
 // broker gives no answer or a fault.
 func TestHealth(t *testing.T) {
-	srv := httptest.NewServer(broker.NewServer(nil, "token").Handler())
+	srv := testaddr.Server(t, broker.NewServer(nil, "token").Handler())
+	srv.Start()
 	if err := health(context.Background(), []string{"--url", srv.URL}); err != nil {
 		t.Fatalf("a broker that answers: %v", err)
 	}

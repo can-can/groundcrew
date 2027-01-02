@@ -13,6 +13,7 @@ import (
 
 	"github.com/can-can/groundcrew/sandbox/internal/filestore"
 	"github.com/can-can/groundcrew/sandbox/internal/multica"
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 )
 
 // tree gives the texts of all files below dir.
@@ -127,9 +128,10 @@ func TestImportFaults(t *testing.T) {
 }
 
 func TestCheckFaults(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := testaddr.Server(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "Multica does not answer.", http.StatusBadGateway)
 	}))
+	srv.Start()
 	if err := check(srv.URL, io.Discard); err == nil || !strings.Contains(err.Error(), "HTTP 502") {
 		t.Errorf("%v", err)
 	}

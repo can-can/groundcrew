@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 )
 
 // nextJob is for a job that must come. Next writes files before it looks at the time, so a
@@ -355,9 +357,7 @@ func TestUpdateCheckPreservesOffersOnFailure(t *testing.T) {
 // Scenario 3: Accurate error messages for network failure, 404, GitHub HTTP
 // errors, and malformed program lists.
 func TestUpdateCheckErrorReasons(t *testing.T) {
-	closed := httptest.NewServer(http.NotFoundHandler())
-	deadURL := closed.URL
-	closed.Close()
+	deadURL := "http://" + testaddr.New(t)
 
 	for _, tc := range []struct {
 		name     string

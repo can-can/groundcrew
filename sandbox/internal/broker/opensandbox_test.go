@@ -16,14 +16,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 )
 
 // The server starts again while a run starts: the run waits for it.
 func TestCreateWaitsForTheServer(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	must(t, err)
-	addr := l.Addr().String()
-	l.Close()
+	addr := testaddr.New(t)
 	n := 0
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { n++; fmt.Fprint(w, `{"id":"s1"}`) })}
 	defer srv.Close()

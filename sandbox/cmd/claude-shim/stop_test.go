@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 	"github.com/can-can/groundcrew/sandbox/internal/wire"
 	"github.com/can-can/groundcrew/sandbox/internal/ws"
 )
@@ -37,7 +38,7 @@ func TestShimLeavesAStop(t *testing.T) {
 		stopped <- r.PathValue("id") + " " + r.Header.Get("X-GC-Token")
 		w.WriteHeader(http.StatusNoContent)
 	})
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", testaddr.New(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,13 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/can-can/groundcrew/sandbox/internal/adapter"
 	"github.com/can-can/groundcrew/sandbox/internal/key"
 	"github.com/can-can/groundcrew/sandbox/internal/multica"
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 )
 
 func must(t *testing.T, err error) {
@@ -35,35 +35,6 @@ func files(t *testing.T, texts map[string]string) string {
 		must(t, os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600))
 	}
 	return dir
-}
-
-var (
-	usedAddrMu sync.Mutex
-	usedAddr   = map[string]bool{}
-)
-
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	usedAddrMu.Lock()
-	defer usedAddrMu.Unlock()
-	var hold []net.Listener
-	defer func() {
-		for _, ln := range hold {
-			_ = ln.Close()
-		}
-	}()
-	for range 64 {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		must(t, err)
-		hold = append(hold, ln)
-		addr := ln.Addr().String()
-		if !usedAddr[addr] {
-			usedAddr[addr] = true
-			return addr
-		}
-	}
-	t.Fatal("no unused loopback port")
-	return ""
 }
 
 func TestFileSettings(t *testing.T) {
@@ -163,7 +134,7 @@ func TestRun(t *testing.T) {
 	secrets := files(t, map[string]string{"adapter_token": "TOK\n", "bot_multica_pat": "", "multica_token": "DAEMON"})
 	c := config{
 		data: t.TempDir(), secrets: secrets, brokerURL: broker.URL + "/", tokenFile: filepath.Join(secrets, "adapter_token"),
-		proxyAddr: freeAddr(t), daemonAddr: freeAddr(t), shimFile: filepath.Join(files(t, map[string]string{"shim": "program"}), "shim"),
+		proxyAddr: testaddr.New(t), daemonAddr: testaddr.New(t), shimFile: filepath.Join(files(t, map[string]string{"shim": "program"}), "shim"),
 		backend: backend.URL, app: "https://m.example",
 	}
 	ask := adapterOf(t, c)
@@ -206,7 +177,7 @@ func TestRun(t *testing.T) {
 func TestRunWithNoMultica(t *testing.T) {
 	c := config{
 		data: t.TempDir(), secrets: files(t, map[string]string{"bot_multica_pat": "", "multica_token": ""}), brokerURL: "http://127.0.0.1:1",
-		tokenFile: "/no-token", proxyAddr: freeAddr(t), daemonAddr: freeAddr(t),
+		tokenFile: "/no-token", proxyAddr: testaddr.New(t), daemonAddr: testaddr.New(t),
 	}
 	ask := adapterOf(t, c)
 	if code, body := ask("http://"+c.proxyAddr+"/api/me", ""); code != 503 || !strings.Contains(body, multica.NoSettings) {
@@ -265,7 +236,7 @@ func TestAPortThatIsNotFree(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
 	defer ln.Close()
-	err = run(context.Background(), config{data: t.TempDir(), secrets: t.TempDir(), brokerURL: "http://127.0.0.1:1", tokenFile: "/no-token", proxyAddr: ln.Addr().String(), daemonAddr: freeAddr(t)})
+	err = run(context.Background(), config{data: t.TempDir(), secrets: t.TempDir(), brokerURL: "http://127.0.0.1:1", tokenFile: "/no-token", proxyAddr: ln.Addr().String(), daemonAddr: testaddr.New(t)})
 	if err == nil || !strings.Contains(err.Error(), "address already in use") {
 		t.Errorf("%v", err)
 	}
@@ -278,7 +249,7 @@ func TestRunCopiesToolsBeforeStarting(t *testing.T) {
 	must(t, os.WriteFile(blocked, []byte("x"), 0o600))
 	err := run(context.Background(), config{
 		data: t.TempDir(), secrets: t.TempDir(), brokerURL: "http://127.0.0.1:1",
-		tokenFile: "/no-token", proxyAddr: freeAddr(t), daemonAddr: freeAddr(t),
+		tokenFile: "/no-token", proxyAddr: testaddr.New(t), daemonAddr: testaddr.New(t),
 		toolsFrom: src, toolsTo: filepath.Join(blocked, "bin"),
 	})
 	if err == nil {

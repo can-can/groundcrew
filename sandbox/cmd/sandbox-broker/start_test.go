@@ -11,55 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/can-can/groundcrew/sandbox/internal/broker"
 	"github.com/can-can/groundcrew/sandbox/internal/key"
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 )
-
-var (
-	usedAddrMu sync.Mutex
-	usedAddr   = map[string]bool{}
-)
-
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	usedAddrMu.Lock()
-	defer usedAddrMu.Unlock()
-	var hold []net.Listener
-	defer func() {
-		for _, ln := range hold {
-			_ = ln.Close()
-		}
-	}()
-	for range 64 {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		hold = append(hold, ln)
-		addr := ln.Addr().String()
-		if !usedAddr[addr] {
-			usedAddr[addr] = true
-			return addr
-		}
-	}
-	t.Fatal("no unused loopback port")
-	return ""
-}
-
-func TestFreeAddrDistinct(t *testing.T) {
-	seen := map[string]bool{}
-	for range 32 {
-		addr := freeAddr(t)
-		if seen[addr] {
-			t.Fatalf("duplicate address %s", addr)
-		}
-		seen[addr] = true
-	}
-}
 
 // testBroker is a broker (serve) in this process, with all its files in one
 // folder.
@@ -86,12 +44,12 @@ func newTestBroker(t *testing.T, boxURL string) *testBroker {
 	t.Setenv("OPENSANDBOX_SERVER_API_KEY", "key")
 	b := &testBroker{
 		dir:  dir,
-		run:  freeAddr(t),
-		page: freeAddr(t),
+		run:  testaddr.New(t),
+		page: testaddr.New(t),
 		sock: filepath.Join(dir, "admin", "admin.sock"),
 		done: make(chan error, 1),
 	}
-	jobs := freeAddr(t)
+	jobs := testaddr.New(t)
 	b.args = []string{"--listen", b.run, "--admin-listen", b.page, "--admin-socket", b.sock, "--adapters-dir", filepath.Join(dir, "adapters"),
 		"--opensandbox-url", boxURL, "--secrets-dir", secrets, "--token-file", filepath.Join(secrets, "broker_token"),
 		"--login-store", filepath.Join(dir, "logins"), "--managed-logins", "",
@@ -185,7 +143,7 @@ var emptyBox = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 // listens. It waits for OpenSandbox, and it is not healthy until its start is
 // complete.
 func TestServeWaitsForOpenSandbox(t *testing.T) {
-	box := freeAddr(t)
+	box := testaddr.New(t)
 	b := newTestBroker(t, "http://"+box)
 	b.start(t)
 	time.Sleep(1500 * time.Millisecond)

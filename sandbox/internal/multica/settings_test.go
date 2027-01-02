@@ -19,6 +19,7 @@ import (
 	"github.com/can-can/groundcrew/sandbox/internal/adapter"
 	"github.com/can-can/groundcrew/sandbox/internal/filestore"
 	"github.com/can-can/groundcrew/sandbox/internal/key"
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 	"github.com/can-can/groundcrew/sandbox/internal/ws"
 )
 
@@ -423,11 +424,9 @@ func TestMulticaCheckOfTheAddress(t *testing.T) {
 	slow := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-free }))
 	t.Cleanup(slow.Close)
 	t.Cleanup(func() { close(free) })
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
 
 	for name, c := range map[string]struct{ url, cause string }{
-		"no server":    {closed.URL, "connection refused."},
+		"no server":    {"http://" + testaddr.New(t), "connection refused."},
 		"slow server":  {slow.URL, "no answer in 50ms."},
 		"redirect":     {answer(301, "https://multica.example.com/api/me", ""), "it sends the request to https://multica.example.com."},
 		"the web page": {answer(200, "", "<html>"), "this is not the Multica backend (HTTP 200)."},

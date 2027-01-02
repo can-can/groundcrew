@@ -22,6 +22,7 @@ import (
 	"github.com/can-can/groundcrew/sandbox/internal/ws"
 
 	"github.com/can-can/groundcrew/sandbox/internal/runclient"
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 	"github.com/can-can/groundcrew/sandbox/internal/wire"
 )
 
@@ -262,12 +263,7 @@ func TestShimWaitsForABrokerThatRestarts(t *testing.T) {
 	oldWait, oldPause := runclient.BrokerWait, runclient.BrokerRetryPause
 	runclient.BrokerWait, runclient.BrokerRetryPause = 10*time.Second, 20*time.Millisecond
 	defer func() { runclient.BrokerWait, runclient.BrokerRetryPause = oldWait, oldPause }()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close() // nothing listens now
+	addr := testaddr.New(t) // nothing listens now
 
 	fb := newBroker(t, func(c *ws.Conn) { _ = c.WriteMessage(ws.TextMessage, exitFrame(7)) })
 	real := fb.srv.URL // the fake broker; a forwarder on addr comes up later

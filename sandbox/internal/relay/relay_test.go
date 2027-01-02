@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/can-can/groundcrew/sandbox/internal/testaddr"
 )
 
 func listen(t *testing.T, addr string) net.Listener {
@@ -87,13 +89,13 @@ func TestRelay(t *testing.T) {
 // A request that comes while the broker has no container waits for the new one.
 func TestRelayWaitsForTheTarget(t *testing.T) {
 	t.Parallel()
-	target := reserve(t)
-	addr := serve(t, Relay{Target: target.Addr})
+	target := testaddr.New(t)
+	addr := serve(t, Relay{Target: target})
 	stays, leaves := ping(t, addr), ping(t, addr)
 	time.Sleep(700 * time.Millisecond)
 	leaves.Close()
 	time.Sleep(2 * retryEvery)
-	n := echo(target.open(t))
+	n := echo(listen(t, target))
 	if got := answer(t, stays); got != "echo:ping\n" {
 		t.Fatalf("%q", got)
 	}
@@ -105,7 +107,7 @@ func TestRelayWaitsForTheTarget(t *testing.T) {
 
 func TestRelayStopsToWait(t *testing.T) {
 	t.Parallel()
-	addr := serve(t, Relay{Target: reserve(t).Addr, Wait: 500 * time.Millisecond})
+	addr := serve(t, Relay{Target: testaddr.New(t), Wait: 500 * time.Millisecond})
 	start := time.Now()
 	c := ping(t, addr)
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
