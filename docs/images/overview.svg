@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="240" viewBox="0 0 1120 240" role="img" aria-labelledby="title desc">
+  <title id="title">Two tasks, two sandboxes, one Groundcrew broker</title>
+  <desc id="desc">Claude Code and Codex each work in a task sandbox. The broker connects them to GitHub, tools and an optional Mac for tests.</desc>
+  <rect width="1120" height="240" rx="22" fill="#0f3a2c"/>
+  <g fill="none" stroke="#ffc917" stroke-width="4">
+    <path d="M364 67h34q19 0 19 19v68q0 19-19 19h-34m53-53h66"/>
+    <path d="M680 120h71m55-70h-36q-19 0-19 19v102q0 19 19 19h36m-55-70h55"/>
+  </g>
+  <g fill="#f3f5f1">
+    <rect x="30" y="26" width="340" height="82" rx="13"/>
+    <rect x="30" y="132" width="340" height="82" rx="13"/>
+    <rect x="469" y="61" width="230" height="118" rx="16" fill="#ffc917"/>
+  </g>
+  <g fill="#16201b" font-family="Noto Sans, sans-serif" font-size="28" font-weight="700">
+    <path fill="#bf5028" d="M60 51h12l-8 32H52z"/>
+    <path fill="#12694a" d="M60 157h12l-8 32H52z"/>
+    <text x="86" y="60">Claude Code</text>
+    <text x="86" y="166">Codex</text>
+    <g font-size="23" font-weight="400" fill="#43564c">
+      <text x="86" y="89">Task 1 · Linux sandbox</text>
+      <text x="86" y="195">Task 2 · Linux sandbox</text>
+    </g>
+    <g text-anchor="middle">
+      <text x="584" y="112" font-size="32">Groundcrew</text>
+      <text x="584" y="147" font-weight="400">broker</text>
+    </g>
+    <g fill="#fff">
+      <text x="837" y="59">GitHub</text>
+      <text x="837" y="129">Tools</text>
+      <text x="837" y="199">Mac <tspan font-size="23" font-weight="400">(optional)</tspan></text>
+    </g>
+  </g>
+  <g fill="#ffc917">
+    <circle cx="806" cy="50" r="8"/><circle cx="806" cy="120" r="8"/><circle cx="806" cy="190" r="8"/>
+  </g>
+</svg>
