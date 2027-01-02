@@ -90,6 +90,36 @@ func alive(home, id string) bool {
 	return exec.Command("kill", "-0", pid).Run() == nil
 }
 
+// onStart calls f when the command of the job runs: it wrote "start", and the script wrote its
+// process ID. On a slow computer some seconds can go by before that. wait waits for the
+// end of f.
+func onStart(home, id string, f func()) (wait func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			log, _ := os.ReadFile(filepath.Join(home, "gc-jobs", "run", id, "log"))
+			pid, _ := os.ReadFile(filepath.Join(home, "gc-jobs", "tmp", id+".pid"))
+			if strings.Contains(string(log), "\nstart\n") && strings.HasSuffix(string(pid), "\n") {
+				break
+			}
+		}
+		f()
+	}()
+	return func() { <-done }
+}
+
+// sleepers gives the processes of the command "sleep 6173", which three tests use, or "".
+// The age and the parent of a process tell which test left it.
+func sleepers() string {
+	pids, _ := exec.Command("pgrep", "-d", ",", "-f", "sleep 6173").Output()
+	if len(pids) == 0 {
+		return ""
+	}
+	list, _ := exec.Command("ps", "-o", "pid,ppid,pgid,stat,etimes,args", "-p", strings.TrimSpace(string(pids))).CombinedOutput()
+	return string(pids) + string(list)
+}
+
 func TestAJobContinuesWhenTheConnectionBreaks(t *testing.T) {
 	home, mk := vmJobFixture(t)
 	jr := mk("0123456789abcdef", "i1", `echo one; sleep 3; echo two; exit 7`)
@@ -165,31 +195,30 @@ func TestAJobStaysWhenTheBrokerStopsAndIsFollowedAgain(t *testing.T) {
 
 func TestCancelStopsTheCommandInTheVM(t *testing.T) {
 	home, mk := vmJobFixture(t)
-	for name, set := range map[string]func(jr *jobRun) (context.Context, context.CancelFunc){
-		"cancel": func(jr *jobRun) (context.Context, context.CancelFunc) {
-			ctx, cancel := context.WithCancel(context.Background())
-			time.AfterFunc(1200*time.Millisecond, func() { jr.cancelled.Store(true); cancel() })
-			return ctx, cancel
-		},
-		"time limit": func(*jobRun) (context.Context, context.CancelFunc) {
-			return context.WithTimeout(context.Background(), 1200*time.Millisecond)
-		},
-	} {
+	for _, name := range []string{"cancel", "time limit"} {
 		jr := mk("0123456789abcdef", "i1", `echo start; sleep 6173; echo not-here`)
 		jr.keep = true
-		ctx, cancel := set(jr)
+		ctx, cancel := context.WithCancel(context.Background())
+		if name == "time limit" {
+			ctx = timeUp{ctx}
+		}
 		var log strings.Builder
-		start := time.Now()
+		var stopped time.Time
+		wait := onStart(home, jr.job.ID, func() {
+			stopped = time.Now()
+			jr.cancelled.Store(name == "cancel")
+			cancel()
+		})
 		code, err := runJobOnConn(ctx, localConn{home}, jr, &log)
-		cancel()
+		wait()
 		if err != nil || code != 143 || strings.Contains(log.String(), "not-here") || !strings.Contains(log.String(), "exit 143") {
 			t.Fatalf("%s: exit %d, error %v, log:\n%s", name, code, err, log.String())
 		}
-		if d := time.Since(start); d > 20*time.Second {
+		if d := time.Since(stopped); d > 20*time.Second {
 			t.Fatalf("%s: the stop took %s", name, d)
 		}
-		if out, _ := exec.Command("pgrep", "-f", "sleep 6173").Output(); len(out) > 0 {
-			t.Fatalf("%s: the command runs after the stop: %s", name, out)
+		if left := sleepers(); left != "" {
+			t.Fatalf("%s: the command runs after the stop: %s", name, left)
 		}
 	}
 }
@@ -197,18 +226,16 @@ func TestCancelStopsTheCommandInTheVM(t *testing.T) {
 func TestAJobThatDiedIsLost(t *testing.T) {
 	home, mk := vmJobFixture(t)
 	jr := mk("0123456789abcdef", "i1", `echo start; sleep 6173`)
-	go func() {
+	wait := onStart(home, jr.job.ID, func() {
 		// "The VM stopped": the script and its command go away with no exit code.
-		for i := 0; i < 100 && !alive(home, jr.job.ID); i++ {
-			time.Sleep(50 * time.Millisecond)
-		}
-		time.Sleep(time.Second)
 		b, _ := os.ReadFile(filepath.Join(home, "gc-jobs", "run", jr.job.ID, "pid"))
-		_ = exec.Command("kill", "-KILL", "--", "-"+strings.Fields(string(b))[0]).Run()
+		pid, _, _ := strings.Cut(string(b), " ")
+		_ = exec.Command("kill", "-KILL", "--", "-"+pid).Run()
 		_ = exec.Command("pkill", "-KILL", "-f", "sleep 6173").Run()
-	}()
+	})
 	var log strings.Builder
 	_, err := runJobOnConn(context.Background(), localConn{home}, jr, &log)
+	wait()
 	if !errors.Is(err, errJobLost) {
 		t.Fatalf("error %v, log:\n%s", err, log.String())
 	}
@@ -261,9 +288,11 @@ func TestAJobWithNoBrokerIsRemoved(t *testing.T) {
 	old := mk("0123456789abcdef", "i1", `echo start; sleep 6173`)
 	old.keep = true
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(1200*time.Millisecond, cancel)
+	wait := onStart(home, old.job.ID, cancel)
 	var log strings.Builder
-	if _, err := runJobOnConn(ctx, localConn{home}, old, &log); !errors.Is(err, errJobLeft) {
+	_, err := runJobOnConn(ctx, localConn{home}, old, &log)
+	wait()
+	if !errors.Is(err, errJobLeft) {
 		t.Fatalf("error %v, log:\n%s", err, log.String())
 	}
 	// A job that is not alone in the VM leaves the other job.
@@ -284,8 +313,8 @@ func TestAJobWithNoBrokerIsRemoved(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, "gc-jobs", "run", old.job.ID)); !os.IsNotExist(err) {
 		t.Fatalf("the folder of the old job stays: %v", err)
 	}
-	if out, _ := exec.Command("pgrep", "-f", "sleep 6173").Output(); len(out) > 0 {
-		t.Fatalf("the command of the old job runs: %s", out)
+	if left := sleepers(); left != "" {
+		t.Fatalf("the command of the old job runs: %s", left)
 	}
 }
 
