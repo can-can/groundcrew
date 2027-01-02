@@ -3,7 +3,7 @@ import { post } from "../api/client.ts";
 import { useCodeAccounts } from "../api/queries.ts";
 import type { Step } from "../api/types.ts";
 import { act, useBusy, useError } from "../lib/actions.ts";
-import { isOwnerName, tokenPage } from "../lib/code.ts";
+import { checksText, isOwnerName, tokenPage } from "../lib/code.ts";
 import { cap, programName, seconds } from "../lib/format.ts";
 import { endText, moreRepos, reposText } from "../lib/github.ts";
 import { say } from "../lib/message.ts";
@@ -488,6 +488,7 @@ export function GitHub() {
       <ErrorLine id={start} />
       <ErrorLine id="onb-skip" />
       {accounts.data?.problem && <p className="error">The last try did not succeed: {accounts.data.problem}</p>}
+      <Note>{checksText}</Note>
       <Note>
         If you skip this step, it can read only public repositories, and it cannot push. You can connect GitHub later on
         the page Sign-ins and keys.

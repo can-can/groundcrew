@@ -4,7 +4,7 @@ import { useCodeAccounts } from "../../api/queries.ts";
 import { reload } from "../../api/query.ts";
 import type { CodeAccount } from "../../api/types.ts";
 import { act, clearError, useError } from "../../lib/actions.ts";
-import { accountName, isOwnerName, pushText, stateOf, tokenPage } from "../../lib/code.ts";
+import { accountName, checksText, isOwnerName, pushText, stateOf, tokenPage } from "../../lib/code.ts";
 import { href } from "../../lib/route.ts";
 import { ActButton, ErrorLine } from "../../ui/actions.tsx";
 import { Empty, Fault, OutLink } from "../../ui/basics.tsx";
@@ -84,6 +84,9 @@ export function ConnectAccount({ owner, onClose }: { owner: string; onClose: () 
             <p className="sub">
               GitHub makes an app that only you own. You copy nothing, and it has no end date.
               {isOrg && " You must be an owner of the organization."}
+            </p>
+            <p className="sub" id="code-checks">
+              {checksText}
             </p>
           </div>
           <div className="bar">
@@ -200,6 +203,10 @@ export function TokenForm({ path, owner, onGood, onOther }: TokenFormProps) {
             Open GitHub to make a token
           </OutLink>
         </div>
+        <p className="sub" id="code-token-checks">
+          To show the agents the results of GitHub Actions in private repositories, also set Actions and Commit statuses
+          to “Read-only”.
+        </p>
       </div>
       <div className="set">
         <label htmlFor="code-token-in">2. Paste it here</label>

@@ -30,4 +30,10 @@ if [ -n "${GC_GH_PROXY:-}" ] && [ -n "${GC_GH_CA:-}" ]; then
   esac
   export HTTPS_PROXY="$proxy" https_proxy="$proxy" SSL_CERT_FILE="$GC_GH_CA" NO_PROXY= no_proxy=
 fi
+# A GitHub token cannot read checks (a GitHub App can). For the commands that read them,
+# gh-checks runs the real gh, and helps only when GitHub refuses the token.
+case " $* " in
+  *" pr checks "* | *" pr view "* | *" pr status "* | *statusCheckRollup* | *" api "*/check-runs* | *" api "*/check-suites*)
+    exec "${GC_GH_CHECKS:-/usr/local/libexec/gh-checks}" "$@" ;;
+esac
 exec "${GC_GH_REAL:-/usr/local/libexec/gh}" "$@"

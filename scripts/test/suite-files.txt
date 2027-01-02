@@ -34,10 +34,15 @@ scripts/sandbox-image sandbox/go.mod
 scripts/sandbox-image sandbox/go.sum
 scripts/sandbox-image sandbox/cmd/audio-mcp
 scripts/sandbox-image sandbox/cmd/gc-task
+scripts/sandbox-image sandbox/cmd/gh-checks
 scripts/sandbox-image sandbox/cmd/macos-run
 scripts/sandbox-image sandbox/cmd/mobbin-mcp
 scripts/sandbox-image sandbox/cmd/usage
 scripts/sandbox-image sandbox/cmd/web-fetch
+scripts/sandbox-image sandbox/internal/ghchecks
+scripts/sandbox-image sandbox/internal/key
 scripts/sandbox-image sandbox/internal/mcpserver
+scripts/sandbox-image sandbox/internal/safetext
 scripts/sandbox-image sandbox/internal/tasktool
 scripts/sandbox-image sandbox/internal/testplan
+scripts/sandbox-image sandbox/internal/wire

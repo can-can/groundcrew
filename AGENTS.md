@@ -150,6 +150,9 @@ that a test can catch belongs in a test, not here.
 
 - A new environment name of the broker must also be in `brokerShellEnv`
   (`claude-shim`). Without it, Codex removes the name from its commands with no error.
+- GitHub has no permission "Checks" for a fine-grained token, and one field that it refuses
+  ends the full command: `gh pr view` with no `--json` and `gh pr status` read checks too.
+  Use `internal/ghchecks`, and never report a check that the token cannot see as passed.
 
 **macOS jobs**
 

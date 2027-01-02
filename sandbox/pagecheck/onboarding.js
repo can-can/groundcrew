@@ -70,7 +70,7 @@ async function checks({ world, check, expect, reload, focusId, focusSet, flat, p
     "signin-fault": ["signin/claude", signs("claude", { state: "missing", sign_in_error: "the code is not correct" }), null, "The sign-in did not work", ["The code is not correct. Nothing is changed: try it again.", "Try again"]],
     "signin-kept": ["signin/claude", x => { agent()(x); x.logins = { claude: { state: "ending", sign_in_error: "the program ended with exit code 1" } }; }, null, "The last sign-in did not work", ["The program ended with exit code 1. Claude Code works with the sign-in from before.", "Continue", "Sign in again"]],
     "signin-done": ["signin/claude", agent(), null, "Claude Code is signed in", ["Continue", "Sign in again"]],
-    github: ["github", agent(), null, T, ["Connect GitHub", "For an organization", "Use a token", "Skip for now", "it can read only public repositories, and it cannot push"]],
+    github: ["github", agent(), null, T, ["Connect GitHub", "For an organization", "Use a token", "Skip for now", "a token shows only GitHub Actions and commit statuses", "it can read only public repositories, and it cannot push"]],
     "github-field": ["github", agent(), click("onb-have"), T, ["GitHub token", "The broker keeps the token. The sandbox of a task cannot see it."]],
     "github-refused": ["github", agent({ github: "failed" }), null, T, ["GitHub refused the token (HTTP 401).", "Create a new token on GitHub"]],
     "github-check": ["github", agent({ github: "running" }), null, T, ["Groundcrew asks GitHub"]],
