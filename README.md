@@ -196,7 +196,7 @@ make -C sandbox portal-check
 # Portal browser checks and screenshots
 make -C sandbox page-check
 
-# All suites (lint, scripts, broker, others, portal, pages, race, mesh)
+# The full tests of a branch (lint, scripts, broker, others, portal, pages, race, mesh)
 bash scripts/test/suites.sh
 ```
 

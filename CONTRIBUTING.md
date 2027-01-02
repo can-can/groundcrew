@@ -45,9 +45,18 @@ make -C sandbox portal-check
 # Portal Playwright browser checks and screenshots
 make -C sandbox page-check
 
-# All suites (lint, scripts, broker, others, portal, pages, race, mesh)
+# The full tests of a branch (lint, scripts, broker, others, portal, pages, race, mesh)
 bash scripts/test/suites.sh
+
+# The same, and skip nothing
+bash scripts/test/suites.sh all
 ```
+
+The full tests of a branch skip `portal`, `pages`, `mesh` or the build of the sandbox
+image when no commit of the branch changed their files
+(`scripts/test/suite-files.txt`). The output then has a line such as
+`pages skipped: no change in its files since <commit>`. Commit your changes first: with a
+change that has no commit, all suites run. CI runs all eight suites.
 
 If you change the portal (`portal/`), run both `portal-check` and `page-check`
 and inspect the generated screenshots at computer width and phone width.

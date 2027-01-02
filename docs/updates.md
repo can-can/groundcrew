@@ -88,7 +88,8 @@ warnings.
 
 CI (`.github/workflows/ci.yml`) runs all eight suites on GitHub-hosted Linux
 runners for the public repository (`lint`, `scripts`, `broker`, `others`,
-`portal`, `pages`, `race`, `mesh`). The `lint` suite also runs
+`portal`, `pages`, `race`, `mesh`). It gives their names to `suites.sh`, and so do the
+release and the update gate: a suite with its name is never skipped. The `lint` suite also runs
 `sandbox/cmd/workflow-lint` over `.github/workflows/` to catch dynamic
 `${{ ... }}` interpolation in `run:`, disallowed contexts such as `runner.temp`
 in job or workflow `env:`, caller jobs missing permissions required by local
