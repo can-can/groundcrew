@@ -282,7 +282,7 @@ All are optional, but `GC_GATEWAY`. The scripts write `GC_GATEWAY`,
 |---|---|---|
 | `GC_GATEWAY` | Written by `setup.sh` | The gateway address of the default bridge |
 | `GC_SANDBOX_REV` | Written by `build-sandbox.sh` | The ID of the sandbox image, `-`, and the ID of the execd image. The broker gets it as `--image-rev`. Do not change it by hand. |
-| `GC_PAGE_PORT` | `3200` | The port of the portal on the host |
+| `GC_PAGE_PORT` | `3200` | The port of the portal on the host. After a change, run `groundcrew skill install` again. |
 | `COMPOSE_FILE` | `compose.yml` | The compose files, with `:` between them. `platform add` and `platform remove` write it. |
 | `GC_COMMAND` | Written by the install and the update | How you call the command `groundcrew` from each terminal and folder, for example `docker exec groundcrew groundcrew` or `sh ~/groundcrew/scripts/groundcrew`. The portal shows its commands with it. A value that you set stays. When you return to a version that does not have this setting, it can stay in `.env`. |
 | `GC_MULTICA_RELAY_PORT` | `18080` | Only with the adapter for Multica: the port of `multica-relay` on the gateway address. Set it when a different program uses this port. |

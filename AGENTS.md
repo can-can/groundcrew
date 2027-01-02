@@ -127,6 +127,9 @@ that a test can catch belongs in a test, not here.
   inside the container even when `docker run` only publishes `127.0.0.1`. Do not
   infer home-network exposure from `GC_BIND_ADDR` alone; check `GC_ONE_CONTAINER`
   or the `docker exec` command prefix.
+- On Docker Desktop all of Groundcrew is in one container, and the folder of the command on
+  the computer has no `.env`. `env_value` is empty there, and a default looks like the real
+  value. Ask the container (`page_port` in `lib.sh`).
 - A repository can be in a container with its own Docker engine ("Docker in Docker"). Its
   scripts run there, but the keychain, the TPM and the unlock service are on the computer,
   which has the same folder and no broker in its Docker. A command that needs the computer

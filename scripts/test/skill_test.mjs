@@ -198,6 +198,137 @@ test("api.sh: the token goes to no other computer", async t => {
   assert.equal(gone.code, 1); // no token for this address too
 });
 
+// installed runs the real "groundcrew skill install" for an installation at the port of $url.
+// It returns run, which starts a script of the installed skill with no GC_URL.
+function installed(w, url, program = ".claude") {
+  const gc = path.join(w.dir, "ground crew");
+  for (const d of ["scripts", "skills"]) fs.cpSync(path.resolve(import.meta.dirname, "../..", d), path.join(gc, d), { recursive: true });
+  fs.writeFileSync(path.join(bin, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const { GC_URL, ...env } = w.env;
+  const groundcrew = (...args) => execFileSync("sh", [path.join(gc, "scripts/groundcrew"), ...args], { cwd: w.repo, env: { ...env, GC_CONTAINER_MARK: "/none" }, encoding: "utf8" });
+  const port = to => fs.writeFileSync(path.join(gc, ".env"), to ? `GC_PAGE_PORT=${new URL(to).port}\n` : "");
+  port(url);
+  groundcrew("skill", "install");
+  const folder = path.join(w.dir, program, "skills/groundcrew");
+  const run = (script, args, more = {}) => new Promise(done => {
+    const p = spawn("sh", [path.join(folder, script), ...args], { cwd: w.repo, env: { ...env, ...more } });
+    let out = "", err = "";
+    p.stdout.on("data", d => { out += d; });
+    p.stderr.on("data", d => { err += d; });
+    p.on("close", code => done({ code, out, err }));
+  });
+  return { folder, groundcrew, port, run };
+}
+const allow = (q, page) => {
+  if (q.url !== "/v1/access") return { body: { ok: true } };
+  return { body: JSON.parse(q.body).agent ? { code: "K7M 4QX", secret: "s", page } : { state: "allowed", token: TOKEN } };
+};
+
+test("address: the installed skill of Claude Code and of Codex connects to the port of its installation, with no GC_URL", async t => {
+  for (const program of [".claude", ".codex"]) {
+    const w = await world(t, (q, x) => allow(q, `${x.url}/#connect`));
+    fs.mkdirSync(path.join(w.dir, ".codex"));
+    const s = installed(w, w.url, program);
+    const r = await s.run("api.sh", ["connect"]);
+    assert.equal(r.code, 0, r.err);
+    assert.ok(r.out.includes(`${w.url}/#connect`), r.out);
+    assert.match(r.out, /Claude Code is connected\./);
+    const me = await s.run("api.sh", ["GET", "/v1/me"]);
+    assert.equal(me.code, 0, me.err);
+    assert.equal(w.seen.at(-1).head.authorization, `Bearer ${TOKEN}`);
+    // send.sh has the same address.
+    w.answer = () => job();
+    const sent = await s.run("send.sh", ["linux", "--", "true"]);
+    assert.equal(sent.out, `${JOB}\n`, sent.err);
+    noToken(w, r, me, sent);
+  }
+});
+
+test("address: GC_URL comes before the address of the installation", async t => {
+  const w = await world(t);
+  const other = await world(t);
+  w.keychain(TOKEN);
+  const s = installed(w, w.url);
+  const r = await s.run("api.sh", ["GET", "/v1/me"], { GC_URL: other.url });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([w.seen.length, other.seen.length], [0, 1]);
+  assert.equal((await s.run("api.sh", ["GET", "/v1/me"], { GC_URL: "" })).code, 0); // empty is the same as not set
+  assert.equal(w.seen.length, 1);
+});
+
+test("address: after a change of the port the skill is old, and a second install corrects it", async t => {
+  const w = await world(t);
+  const next = await world(t);
+  w.keychain(TOKEN);
+  const s = installed(w, w.url);
+  assert.match(s.groundcrew("skill", "status"), /^Claude Code: installed$/m);
+  s.port(next.url);
+  assert.match(s.groundcrew("skill", "status"), /^Claude Code: old$/m);
+  s.groundcrew("skill", "install");
+  assert.match(s.groundcrew("skill", "status"), /^Claude Code: installed$/m);
+  assert.equal((await s.run("api.sh", ["GET", "/v1/me"])).code, 0);
+  assert.deepEqual([w.seen.length, next.seen.length], [0, 1]);
+});
+
+test("address: a saved address of a different computer, or a broken one, gets no request and no token", async t => {
+  const w = await world(t);
+  w.keychain(TOKEN);
+  const s = installed(w, w.url);
+  const port = new URL(w.url).port;
+  for (const text of ["", "\n", "3300", "http://evil.example:3200", `https://localhost:${port}`, `http://localhost:${port}@evil.example:80`, `http://localhost.evil.example:${port}`, "http://localhost:", "http://localhost:32x0", `${w.url}\nhttp://evil.example:80`, `http://evil.example:80\n${w.url}`, `${w.url}\r\n`, "\x00\xff$(touch ran)"]) {
+    fs.writeFileSync(path.join(s.folder, "address"), text);
+    fs.rmSync(path.join(w.dir, "args"), { force: true });
+    for (const args of [["GET", "/v1/me"], ["connect"]]) {
+      const r = await s.run("api.sh", args);
+      assert.equal(r.code, 2, JSON.stringify(text));
+      assert.match(r.err, /address must be http:\/\/localhost:PORT.*groundcrew skill install/, JSON.stringify(text));
+      assert.ok(!r.err.includes("evil"), "the text of the file is in the output");
+    }
+    assert.ok(!fs.existsSync(path.join(w.dir, "args")), "the keychain or curl started");
+  }
+  assert.equal(w.seen.length, 0);
+});
+
+test("address: the texts for no answer and for no connection have the address, and the way to a different port", async t => {
+  const w = await world(t, () => null);
+  const way = /groundcrew skill install.*GC_URL=http:\/\/localhost:PORT/;
+  // A skill that a person copied has no address: 3200.
+  const copy = path.join(w.dir, "copy");
+  fs.cpSync(skill, copy, { recursive: true });
+  const { GC_URL, ...env } = w.env;
+  const copied = (...args) => new Promise(done => { const p = spawn("sh", [path.join(copy, "api.sh"), ...args], { cwd: w.repo, env }); let err = ""; p.stderr.on("data", d => { err += d; }); p.on("close", code => done({ code, err })); });
+  // A curl that gives no answer: a real Groundcrew could be at 3200.
+  const deaf = path.join(w.dir, "deaf");
+  fs.mkdirSync(deaf);
+  fs.writeFileSync(path.join(deaf, "curl"), "#!/bin/sh\nexit 7\n", { mode: 0o755 });
+  env.PATH = `${deaf}:${env.PATH}`;
+  let r = await copied("connect");
+  assert.equal(r.code, 3);
+  assert.ok(r.err.includes("does not answer at http://localhost:3200."), r.err);
+  assert.match(r.err, way);
+  r = await copied("GET", "/v1/me");
+  assert.equal(r.code, 1);
+  assert.ok(r.err.includes("not connected to Groundcrew at http://localhost:3200."), r.err);
+  assert.match(r.err, way);
+  // The same with the address of the installation, and when a connected agent gets no answer.
+  const s = installed(w, w.url);
+  r = await s.run("api.sh", ["GET", "/v1/me"]);
+  assert.ok(r.err.includes(`not connected to Groundcrew at ${w.url}.`), r.err);
+  w.keychain(TOKEN);
+  for (const args of [["connect"], ["GET", "/v1/me"]]) {
+    r = await s.run("api.sh", args);
+    assert.equal(r.code, 3);
+    assert.ok(r.err.includes(`not answer at ${w.url}.`), r.err);
+    assert.match(r.err, way);
+  }
+  r = await s.run("send.sh", ["wait", JOB], { GC_LOST: "0" });
+  assert.equal(r.code, 3);
+  assert.ok(r.err.includes(`not answer at ${w.url}.`), r.err);
+  // With GC_URL, a new install would not help.
+  r = await s.run("api.sh", ["connect"], { GC_URL: "http://localhost:1" });
+  assert.ok(r.err.includes("not answer at http://localhost:1.") && /correct GC_URL/.test(r.err) && !r.err.includes("skill install"), r.err);
+});
+
 // state has all that a job must not change.
 const state = w => {
   const files = execFileSync("sh", ["-c", "find .git -type f -exec cksum {} + | sort; ls -lA; git --no-optional-locks status --porcelain"], { cwd: w.repo, encoding: "utf8", env: { ...w.env, PATH: process.env.PATH } });

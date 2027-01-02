@@ -118,9 +118,15 @@ open_browser() {
   fi
 }
 
-# page_port prints the port of the portal.
+# page_port prints the port of the portal. The folder of the command for $container has no
+# .env: there the port is a setting of the container, and with no answer of Docker it fails.
 page_port() {
-  port="$(env_value GC_PAGE_PORT)"
+  if [ -n "$container" ] && [ -z "$container_folder" ]; then
+    port="$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container" 2>/dev/null)" || return 1
+    port="$(printf '%s\n' "$port" | sed -n 's/^GC_PAGE_PORT=//p' | tail -n 1)"
+  else
+    port="$(env_value GC_PAGE_PORT)"
+  fi
   case "$port" in ""|*[!0-9]*) port=3200 ;; esac
   echo "$port"
 }
