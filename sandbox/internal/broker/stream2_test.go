@@ -477,7 +477,8 @@ func TestStream2OwnerStops(t *testing.T) {
 				lr := b.server.live[id]
 				lr.mu.Lock()
 				defer lr.mu.Unlock()
-				return lr.shim != nil
+				// The client sends the end of its input after the first frame of the broker.
+				return lr.shim != nil && strings.Contains(b.ex.Session(t).String(), "(closed true)")
 			})
 		} else {
 			id = b.post()
