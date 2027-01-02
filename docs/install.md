@@ -507,6 +507,12 @@ write". The broker asks GitHub if the token can push before it saves it. When it
 push, the page tells you which permission to change; you can also connect it to read only.
 In the last 14 days before its end, the page Now says so in "Needs you".
 
+**The difference for checks.** In a private repository, the app lets an agent read all checks
+of a pull request; a token shows only GitHub Actions and commit statuses, because GitHub has no
+permission "Checks" for a fine-grained token. For these two, also set **Actions** and **Commit
+statuses** of the token to "Read-only". `gh pr checks` in a sandbox then gives their results and
+says that other checks can be missing. Without these permissions it names the missing one.
+
 **Who can use an account.** The first account is for all agents. For each other account,
 select the agents or the workspaces on its page; before that, nobody can use it.
 

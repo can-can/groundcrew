@@ -1169,6 +1169,22 @@ above (`WithGitHubProxy`).
 | CA certificate in the sandbox | `GC_GH_CA`: `/home/sandbox/.gc/github-ca.pem` |
 | Who uses it in the sandbox | `gh`, through a wrapper in the sandbox image; and `git` for `https://github.com/` only, through the `GIT_CONFIG_*` values. No other program uses it. |
 
+**Checks with a token.** GitHub has no permission "Checks" for a fine-grained token, so in a
+private repository it refuses `gh pr checks` and each command that reads `statusCheckRollup`
+(also `gh pr view` with no `--json`, and `gh pr status`). For these commands the wrapper starts
+`gh-checks` (`sandbox/cmd/gh-checks`), which runs the real `gh`. Only when GitHub answers
+`Resource not accessible by personal access token`, it does more:
+
+- `gh pr checks` gives the jobs of GitHub Actions and the commit statuses of the newest commit,
+  with the lines, the exit codes (`0` passed, `8` not finished, `1` all others), `--watch`,
+  `--json` and `--jq` of `gh`. After the lines come the result and the scope of the list. With
+  `--json` the scope goes to stderr. No check, or a permission that the token does not have,
+  is exit code `1`, never a pass. `--required` and `--template` are not possible.
+- Each other command fails as before, and one more line on stderr says what to run.
+
+With a GitHub App, and in a public repository, the answer of `gh` does not change. The package
+`sandbox/internal/ghchecks` reads the results.
+
 The proxy ends the TLS connection with its own certificate, reads the HTTP
 request, sets the `Authorization` header and sends the request to GitHub.
 

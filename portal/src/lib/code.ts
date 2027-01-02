@@ -64,3 +64,7 @@ export const tokenPage = (owner = "") =>
     pull_requests: "write",
     ...(owner && { target_name: owner }),
   })}`;
+
+/** checksText is the difference between the two ways that an agent notices. GitHub has no permission "Checks" for a token. */
+export const checksText =
+  "In private repositories, a GitHub App lets an agent read all checks of a pull request; a token shows only GitHub Actions and commit statuses.";

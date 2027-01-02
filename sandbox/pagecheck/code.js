@@ -75,6 +75,7 @@ async function checks({ world, check, expect, reload, full, focusId, flat, sizes
     await p.click("#code-add");
     await drawer(p).waitFor();
     expect((await flat(drawer(p))).includes("You copy nothing, and it has no end date."), n + ": the form: " + await flat(drawer(p)));
+    expect((await flat(drawer(p))).includes("a token shows only GitHub Actions and commit statuses."), n + ": the difference for checks: " + await flat(drawer(p)));
     await p.waitForTimeout(400);
     await p.screenshot({ path: OUT + "/" + n + ".png" });
     await p.click("#code-org");
@@ -94,6 +95,9 @@ async function checks({ world, check, expect, reload, full, focusId, flat, sizes
     await p.click("#code-token");
     const page = new URL(await p.locator("#code-token-page").getAttribute("href")).searchParams;
     expect(page.get("contents") === "write" && page.get("pull_requests") === "write", n + ": the page of GitHub has the two permissions: " + page);
+    expect((await flat(drawer(p))).includes("also set Actions and Commit statuses to “Read-only”."), n + ": the permissions for checks: " + await flat(drawer(p)));
+    await p.waitForTimeout(300);
+    await p.screenshot({ path: OUT + "/" + n + "-form.png" });
     const box = p.locator("#code-token-in");
     expect(await box.getAttribute("type") === "password" && await box.getAttribute("autocomplete") === "off", n + ": the field");
     await box.fill("bad");

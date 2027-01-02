@@ -67,7 +67,7 @@ RUN set -eu; \
 
 # ---- Stage 2: runtime ----
 # node:22-bookworm-slim
-# ---- macos-run (CLI for macOS jobs and, as linux-run, for Linux jobs), web-fetch (CLI for public web pages), usage (CLI for the usage limits), gc-task (CLI for the task platform), audio-mcp and mobbin-mcp (MCP servers), static Go binaries ----
+# ---- macos-run (CLI for macOS jobs and, as linux-run, for Linux jobs), web-fetch (CLI for public web pages), usage (CLI for the usage limits), gc-task (CLI for the task platform), gh-checks (for the wrapper of gh), audio-mcp and mobbin-mcp (MCP servers), static Go binaries ----
 # golang:1.26.12. TARGETARCH is the type of the computer for the image.
 FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS macosrun
 ARG TARGETARCH
@@ -75,9 +75,9 @@ WORKDIR /src
 COPY sandbox/go.mod sandbox/go.sum ./
 RUN go mod download
 COPY sandbox/ ./
-RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o /out/ ./cmd/macos-run ./cmd/web-fetch ./cmd/usage ./cmd/gc-task ./cmd/audio-mcp ./cmd/mobbin-mcp
+RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o /out/ ./cmd/macos-run ./cmd/web-fetch ./cmd/usage ./cmd/gc-task ./cmd/gh-checks ./cmd/audio-mcp ./cmd/mobbin-mcp
 COPY scripts/licenses.sh /
-RUN sh /licenses.sh go /licenses/groundcrew/go.txt ./cmd/macos-run ./cmd/web-fetch ./cmd/usage ./cmd/gc-task ./cmd/audio-mcp ./cmd/mobbin-mcp
+RUN sh /licenses.sh go /licenses/groundcrew/go.txt ./cmd/macos-run ./cmd/web-fetch ./cmd/usage ./cmd/gc-task ./cmd/gh-checks ./cmd/audio-mcp ./cmd/mobbin-mcp
 
 FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS public
 # renovate: datasource=npm depName=playwright-core
@@ -139,12 +139,14 @@ RUN npm install -g "playwright-core@${PLAYWRIGHT_VERSION}" \
 # run env has GC_GH_PROXY and GC_GH_CA), the wrapper sends gh through the
 # GitHub proxy of the broker and makes it trust the CA of that proxy. Only gh
 # gets these settings, no other program in the sandbox. It also tells the proxy
-# the repository, because some requests of gh have no name of it.
+# the repository, because some requests of gh have no name of it. gh-checks
+# answers "gh pr checks" when GitHub refuses it to a token.
 COPY --from=gh /usr/local/bin/gh /usr/local/libexec/gh
 COPY sandbox/gh-wrapper.sh /usr/local/bin/gh
 RUN chmod 0755 /usr/local/bin/gh
 COPY --from=swiftlint /usr/local/bin/swiftlint /usr/local/bin/swiftlint
 COPY --from=macosrun /out/macos-run /out/web-fetch /out/usage /out/gc-task /out/audio-mcp /out/mobbin-mcp /usr/local/bin/
+COPY --from=macosrun /out/gh-checks /usr/local/libexec/gh-checks
 COPY LICENSE NOTICE /usr/share/licenses/groundcrew/
 COPY --from=macosrun /licenses/ /usr/share/licenses/
 COPY --from=gh /licenses/ /usr/share/licenses/

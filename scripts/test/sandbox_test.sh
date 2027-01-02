@@ -11,7 +11,7 @@
 # The test files are here as text: a check needs no other program of the list.
 set -u
 
-programs="python3 file unzip xxd ss"
+programs="python3 file unzip xxd ss gh"
 png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC"
 zip="UEsDBBQAAAAIAAAAIQBFs53uCgAAABkAAAAFAAAAYS50eHRLLkotV0jGJLgAUEsBAhQAFAAAAAgAAAAhAEWzne4KAAAAGQAAAAUAAAAAAAAAAAAAAAAAAAAAAGEudHh0UEsFBgAAAAABAAEAMwAAAC0AAAAAAA=="
 
@@ -52,6 +52,15 @@ const server = require("net").createServer().listen(0, "127.0.0.1", () => {
   if (!out.includes(port)) { console.log(out || "no open port"); process.exitCode = 1; }
   server.close();
 });'
+}
+
+# The wrapper of gh gives the commands that read checks to gh-checks, which runs the real gh.
+check_gh() {
+  printf '#!/bin/sh\necho "the real gh: $*"\nexit 8\n' > real && chmod +x real
+  GC_GH_REAL="$PWD/real" gh pr checks 7 > out 2>&1
+  code=$?
+  cat out
+  [ "$code" = 8 ] && grep -q "^the real gh: pr checks 7$" out && gh --version | grep -q "^gh version"
 }
 
 # one PROGRAM: runs its check in an empty folder, and prints one line.
