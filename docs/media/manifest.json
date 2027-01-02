@@ -1,6 +1,6 @@
 {
   "ref": "v0.3.1",
-  "generated_at": "2027-01-02T06:17:05.291Z",
+  "generated_at": "2027-01-02T06:40:22.256Z",
   "stage_errors": [],
   "measured_captures": {
     "install_v0_3_1_command_s": 293,
@@ -12,88 +12,88 @@
   "files": [
     {
       "file": "01-demo-full.mp4",
-      "bytes": 4224746,
-      "duration_s": 76.3,
+      "bytes": 4284974,
+      "duration_s": 76.32,
       "resolution": "1920x1080",
-      "sha256": "15377ee258f710ed23f9b8c4bad9fd6654e34cfd1329e80654d8faf06dce2b31"
+      "sha256": "649fd11144b8a5a69dbaded5a451c5c9fd520d9bee5b9492161d3b5af55a8eef"
     },
     {
       "file": "02-readme-loop.gif",
-      "bytes": 560964,
-      "duration_s": 17.6,
+      "bytes": 574975,
+      "duration_s": 19,
       "resolution": "800x450",
-      "sha256": "b8f9582c1d9951a187239c0fbc89c4aa3b89ec821c6312cfbd2d10de19a99848"
+      "sha256": "1b4af3db126ba8cccbdb2b1e8ac3726f17896518d51fda30427115052e580516"
     },
     {
       "file": "02-readme-loop.mp4",
-      "bytes": 408402,
-      "duration_s": 17.63,
+      "bytes": 494546,
+      "duration_s": 19.04,
       "resolution": "1280x720",
-      "sha256": "df8d4883c1e4d39d337ecf67be55cbe59b604f565e2633c127916a23fdab3463"
+      "sha256": "07d702b8a5000680b2f610598cb801aa14393233c123b72e231572c2a23f9449"
     },
     {
       "file": "03-clip-side-by-side.mp4",
-      "bytes": 734559,
-      "duration_s": 14.54,
+      "bytes": 750540,
+      "duration_s": 14.51,
       "resolution": "1920x1080",
-      "sha256": "a49c68e4b04ab445d22e2c09bc9c4740450d9a04eb797fffba6533759870cabb"
+      "sha256": "87ea38e773bbde2a22a675c658b736161dfbfa91b5d09966b1a710fe53964266"
     },
     {
       "file": "04-clip-keys-out.mp4",
-      "bytes": 754448,
-      "duration_s": 14.51,
+      "bytes": 776944,
+      "duration_s": 14.54,
       "resolution": "1920x1080",
-      "sha256": "7ada1d4cc9e609586b54afcff54ee83ade8aa3e821182573f4c3abc15348f496"
+      "sha256": "944f54b8a7b38fec662aa03d659006830161ba57e6c8d0ae1eb61b54484c3582"
     },
     {
       "file": "05-clip-ios-simulator.mp4",
-      "bytes": 956363,
+      "bytes": 961949,
       "duration_s": 17.02,
       "resolution": "1920x1080",
-      "sha256": "38601a29af12fa7d5937edba58a7a084879e63f3b5a3eb9721eedfef988b2f09"
+      "sha256": "bea0e5f43361959c1c4f3bf1c468db0b1f790de211b6e31b65b887a5a0acc036"
     },
     {
       "file": "06-clip-live-update.mp4",
-      "bytes": 618799,
+      "bytes": 642923,
       "duration_s": 13.77,
       "resolution": "1920x1080",
-      "sha256": "4d0c884eb251a6c6a320754990b3d3054470ebb93cd7b9b023c1f1ef52249146"
+      "sha256": "7d9d63bd91e071cce4c853d9f36fc0c5836b57399d29b803ce11cd0cfa4c48f1"
     },
     {
       "file": "covers/01-demo-full.png",
-      "bytes": 412833,
+      "bytes": 415466,
       "resolution": "1280x720",
-      "sha256": "be18ad71e18407b5176e150ff6102ace36c336ea3af0d0c7bd306c76ca3625e9"
+      "sha256": "58411194ad99eebf7e82ca20367d20e4936e7f53a39063ba8a6b7a0ded117ed4"
     },
     {
       "file": "covers/02-readme-loop.png",
-      "bytes": 400794,
+      "bytes": 405418,
       "resolution": "1280x720",
-      "sha256": "70e11126ffaf83c3aed6b28079122054e1340f5a28672c2181a25ba208f20e03"
+      "sha256": "2af526d0c858db1831e2c7e09a5202b0f11e71ed0ca3198c6ea21e6d9ee4f3fd"
     },
     {
       "file": "covers/03-clip-side-by-side.png",
-      "bytes": 410901,
+      "bytes": 413013,
       "resolution": "1280x720",
-      "sha256": "2c94451fdb1aec5fdecb6c9179c5199901dc55c468bf2449bc834a7116af496a"
+      "sha256": "4062f6138db684e7a5c5772a7d898134aad1fc24e74ed60859ba777e0910e491"
     },
     {
       "file": "covers/04-clip-keys-out.png",
-      "bytes": 408234,
+      "bytes": 409969,
       "resolution": "1280x720",
-      "sha256": "db3dc12722f68145baecae1e6b4c95608c25a04519dbe2fd6aaae6840bbcc4bf"
+      "sha256": "1fe6f4e2aadbe6ff022351fb95e7e673f443ece256042826654aebb922ca5c63"
     },
     {
       "file": "covers/05-clip-ios-simulator.png",
-      "bytes": 444978,
+      "bytes": 448203,
       "resolution": "1280x720",
-      "sha256": "0a70945ba75ab40b42b8ca6210ddd7b6c49fdaa6234c65dc2ea293c070dd42d8"
+      "sha256": "6d8fb1e4fe3919ea52245e2702af86e0bf421a6f03b47c355fb9075c58b41b53"
     },
     {
       "file": "covers/06-clip-live-update.png",
-      "bytes": 405623,
+      "bytes": 407700,
       "resolution": "1280x720",
-      "sha256": "6cf6a49a1d85181ac2689c53b0f94d3d116a1982b1d31b968db5cbb1024f6e20"
+      "sha256": "ba862a462df23a818186cd7c0233ad213dbb903d18b4152a1957854f519a186c"
     }
   ]
 }

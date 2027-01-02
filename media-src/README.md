@@ -46,13 +46,20 @@ Scripts that record the Groundcrew demo film, the README silent loop, the four s
 
    Pass `--only 02-readme-loop` (comma-separated IDs) to re-render only specific items.
 
+   To render the films at the same time, start one process for each ID, each with its own `--out-dir`: a process reads all the films in its folder for `manifest.json`, and stops at a film that another process still writes. Then copy the files into one folder and run the script there with `--only none`. This writes `manifest.json` for all of them.
+
+## The README loop
+
+The GIF is 800 px wide and the stage is 1920 px wide, so text below 30 px on the stage is not readable in the README. The loop has its own layout for this (`mode-loop` in `stage-ui.mjs`): one title and one large panel for each scene. For a portal page, `portalArea` in `record.mjs` opens it in a narrow window and shows only one area. The loop starts with what Groundcrew does, because GitHub shows the first frame first, and it ends with the install command.
+
 ## Privacy check before publishing
 
 Before committing outputs or sharing a draft pull request:
 
 1. Extract contact sheets across every second of every video (`ffmpeg -vf fps=1,tile=...`) and visually inspect every frame.
 2. Confirm no private person name, computer hostname, IP/LAN address, private repository, workspace ID, or email address appears anywhere.
-3. Confirm all shortened waits display a `Shortened` label with the real measured duration from `captures/summary.json` and `results.json`.
+3. Confirm each portal window has the tag `Sample data` (the portal runs on `sample-broker.mjs`), and that no text calls it a recording of real work. A Simulator is not a real device: do not write that it is.
+4. Confirm all shortened waits display a `Shortened` label with the real measured duration from `captures/summary.json` and `results.json`.
 
 ## Sources and licenses of assets
 

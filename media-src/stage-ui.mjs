@@ -8,7 +8,9 @@ export const STAGE_H = 1080;
 
 // Exact integer pixel box of the iPhone screen inside Mode D (split-mac-iphone)
 // Aspect ratio matches real Mac Simulator video 588x1280 (0.459375) -> 356x774.
-export const PHONE_BOX = { x: 1422, y: 146, w: 356, h: 774 };
+export const PHONE_BOX = { x: 1422, y: 146, w: 356, h: 774, r: 39 };
+// The same screen in the large panel of the README loop.
+export const LOOP_PHONE_BOX = { x: 1500, y: 302, w: 330, h: 718, r: 36 };
 
 export function buildStageHTML({ portalOrigin, fontUrl, macShotDataUrl }) {
   return `<!DOCTYPE html>
@@ -59,9 +61,6 @@ html, body {
   font-size: 27px; font-weight: 700; color: #f5fbf7;
   letter-spacing: -0.01em; white-space: nowrap;
 }
-#stage.loop-mode #hud { height: 92px; padding: 0 42px; }
-#stage.loop-mode .step-pill { font-size: 22px; padding: 8px 18px; }
-#stage.loop-mode #headline { font-size: 34px; font-weight: 800; }
 
 #hud-right { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 .shortened-badge {
@@ -71,7 +70,6 @@ html, body {
   font-size: 17px; font-weight: 700;
   box-shadow: 0 4px 16px rgba(0,0,0,0.28);
 }
-#stage.loop-mode .shortened-badge { font-size: 21px; padding: 8px 18px; }
 .shortened-badge.hidden { display: none; }
 .ver-pill {
   padding: 6px 13px; border-radius: 999px;
@@ -84,7 +82,6 @@ html, body {
 #body {
   position: absolute; top: 82px; left: 46px; right: 46px; bottom: 86px;
 }
-#stage.loop-mode #body { top: 96px; left: 36px; right: 36px; bottom: 26px; }
 
 .panel { display: none; width: 100%; height: 100%; }
 .panel.active { display: flex; }
@@ -97,7 +94,7 @@ html, body {
   display: flex; flex-direction: column;
 }
 .win-bar {
-  height: 36px; background: #162620; color: #a9cbbb;
+  position: relative; height: 36px; background: #162620; color: #a9cbbb;
   display: flex; align-items: center; padding: 0 14px; gap: 10px;
   flex-shrink: 0; border-bottom: 1px solid rgba(255,255,255,0.08);
 }
@@ -110,6 +107,11 @@ html, body {
   margin: 0 auto; padding: 3px 16px; border-radius: 6px;
   background: rgba(255,255,255,0.07); color: #d6e7dd;
   font-family: "DejaVu Sans Mono", ui-monospace, monospace; font-size: 13px;
+}
+/* The portal runs on sample-broker.mjs: each portal window says so. */
+.sample-tag {
+  position: absolute; right: 10px; padding: 0 14px; border-radius: 999px;
+  background: #cfe6ff; color: #0d2f52; font-size: 20px; line-height: 28px; font-weight: 800;
 }
 .win-body { position: relative; flex: 1; overflow: hidden; background: #edf0ea; }
 .portal-frame {
@@ -157,9 +159,6 @@ html, body {
 /* Mode B: Terminal Center */
 #mode-terminal { align-items: center; justify-content: center; }
 #mode-terminal .term { width: 1580px; height: 840px; }
-#stage.loop-mode #mode-terminal .term { width: 1760px; height: 900px; }
-#stage.loop-mode #mode-terminal .term-pre { font-size: 32px; line-height: 1.62; padding: 48px 56px; }
-#stage.loop-mode .term.compact .term-pre { font-size: 19px; line-height: 1.5; }
 
 /* Mode C: Split Portal + Terminal / Proof */
 #mode-split { gap: 24px; align-items: stretch; }
@@ -205,10 +204,6 @@ html, body {
   box-shadow: 0 28px 70px rgba(0,0,0,0.62);
   padding: 11px;
 }
-#stage.loop-mode #mac-phone-wrap {
-  left: ${PHONE_BOX.x - 36 - 14}px;
-  top: ${PHONE_BOX.y - 96 - 14}px;
-}
 #mac-phone-screen {
   width: ${PHONE_BOX.w}px; height: ${PHONE_BOX.h}px;
   border-radius: 39px; background: #000000;
@@ -220,11 +215,6 @@ html, body {
   top: ${PHONE_BOX.y - 82 + PHONE_BOX.h + 22}px;
   width: ${PHONE_BOX.w + 28}px;
   text-align: center; font-size: 16px; font-weight: 700; color: #bfe0cf;
-}
-#stage.loop-mode #mac-phone-label {
-  left: ${PHONE_BOX.x - 36 - 14}px;
-  top: ${PHONE_BOX.y - 96 + PHONE_BOX.h + 18}px;
-  font-size: 18px;
 }
 
 /* Mode E: Split Task Portal (left) + PR with real screenshot (right) */
@@ -289,18 +279,86 @@ html, body {
 }
 .outro-foot { font-size: 20px; color: #9fc2b1; font-weight: 600; margin-top: 6px; }
 
+/* Mode G: README loop. One title and one large panel for each scene. The GIF is
+   800 px wide, so 1 px there is 2.4 px here: no text below 30 px on this stage. */
+#mode-loop { position: relative; }
+#loop-title {
+  position: absolute; top: 28px; left: 36px; right: 36px; height: 164px;
+  display: flex; align-items: center; justify-content: center; white-space: pre-line;
+  text-align: center; font-size: 66px; line-height: 80px; font-weight: 800;
+  letter-spacing: -0.02em; color: #ffffff;
+}
+#loop-panel {
+  position: absolute; top: 212px; left: 36px; width: 1848px; height: 838px;
+  border-radius: 20px; overflow: hidden; background: #0d1613;
+  box-shadow: 0 0 0 2px rgba(255,255,255,0.18), 0 24px 60px rgba(0,0,0,0.45);
+}
+#loop-bar {
+  height: 60px; padding: 0 12px 0 28px; background: #162620; color: #cfe5d9;
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 30px; font-weight: 700;
+}
+#loop-tag { padding: 0 22px; border-radius: 999px; font-size: 30px; line-height: 44px; font-weight: 800; }
+#loop-tag.sample { background: #cfe6ff; color: #0d2f52; }
+#loop-tag.real { background: #fbeabd; color: #634000; }
+#loop-body { position: relative; height: 778px; overflow: hidden; }
+.loop-view { display: none; position: absolute; inset: 0; }
+.loop-view.active { display: block; }
+#loop-portal { background: #edf0ea; }
+#frame-loop { position: absolute; top: 0; left: 0; }
+#loop-term {
+  padding: 0 52px; flex-direction: column; justify-content: space-evenly;
+  font-family: "DejaVu Sans Mono", ui-monospace, monospace; color: #e2f0e8;
+}
+#loop-term.active { display: flex; }
+#loop-term.phone { right: 406px; padding: 0 0 0 40px; }
+#loop-term div { font-size: 37px; line-height: 50px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#loop-term.phone div { font-size: 32px; line-height: 44px; padding-left: 9ch; text-indent: -9ch; }
+#loop-term.install div { font-size: 34px; }
+#loop-term.install .loop-cmd {
+  padding: 32px 0; border: 4px solid #ffc917; border-radius: 18px; background: #14231d;
+  color: #ffc917; font-size: 52px; line-height: 64px; font-weight: 700; text-align: center;
+}
+#loop-phone {
+  display: none; position: absolute; border-radius: 50px; background: #141817;
+  left: ${LOOP_PHONE_BOX.x - 36 - 14}px; top: ${LOOP_PHONE_BOX.y - 272 - 14}px;
+  width: ${LOOP_PHONE_BOX.w + 28}px; height: ${LOOP_PHONE_BOX.h + 28}px;
+}
+#loop-phone.active { display: block; }
+#loop-pr { background: #ffffff; color: #1f2328; }
+#loop-pr .left {
+  position: absolute; top: 0; bottom: 0; left: 52px; width: 1230px;
+  display: flex; flex-direction: column; justify-content: space-evenly;
+}
+#loop-pr h2 { font-size: 76px; line-height: 1.1; font-weight: 800; letter-spacing: -0.02em; }
+#loop-pr .meta { display: flex; align-items: center; gap: 22px; font-size: 34px; color: #57606a; }
+#loop-pr .open { background: #1f883d; color: #fff; font-weight: 800; padding: 6px 28px; border-radius: 999px; }
+#loop-pr .check {
+  background: #dafbe1; border: 2px solid #82e596; color: #116329; border-radius: 16px;
+  padding: 18px 28px; font-size: 38px; line-height: 58px; font-weight: 700;
+}
+#loop-pr .files { font-size: 34px; line-height: 52px; color: #2a3730; }
+#loop-pr .files b { color: #12694a; }
+#loop-pr .shot {
+  position: absolute; top: 0; bottom: 0; right: 0; width: 510px; background: #e4ebe5;
+  display: flex; flex-direction: column; align-items: center; justify-content: space-evenly;
+  font-size: 30px; line-height: 36px; font-weight: 700; color: #0f3a2c; text-align: center;
+}
+#loop-pr .shot img { height: 650px; border: 9px solid #16201b; border-radius: 42px; }
+
 /* ---- Subtitle Bar ---- */
 #sub-wrap {
   position: absolute; left: 46px; right: 46px; bottom: 16px; height: 58px;
   display: flex; align-items: center; justify-content: center; z-index: 25;
 }
-#stage.loop-mode #sub-wrap { display: none; }
+#stage.loop-mode #sub-wrap, #stage.loop-mode #hud { display: none; }
+#stage.loop-mode #body { top: 0; left: 0; right: 0; bottom: 0; }
 #subtitle {
   padding: 10px 26px; border-radius: 12px;
   background: rgba(8, 22, 17, 0.88);
   border: 1px solid rgba(255,255,255,0.16);
   color: #f4faf6; font-size: 23px; font-weight: 600; line-height: 1.3;
-  text-align: center; max-width: 1660px;
+  text-align: center; max-width: 1660px; white-space: pre-line;
   box-shadow: 0 8px 24px rgba(0,0,0,0.35);
 }
 #subtitle.hidden { opacity: 0; }
@@ -355,6 +413,7 @@ html, body {
         <div class="win-bar">
           <div class="dots"><i></i><i></i><i></i></div>
           <div id="portal-url" class="win-url">http://localhost:3200/#now</div>
+          <span class="sample-tag">Sample data</span>
         </div>
         <div class="win-body">
           <iframe id="frame-full" class="portal-frame" src="${portalOrigin}/#now" style="width:1426px;height:684px;transform:scale(1.281);"></iframe>
@@ -379,6 +438,7 @@ html, body {
         <div class="win-bar">
           <div class="dots"><i></i><i></i><i></i></div>
           <div id="split-url" class="win-url">http://localhost:3200/#tools</div>
+          <span class="sample-tag">Sample data</span>
         </div>
         <div class="win-body">
           <iframe id="frame-split" class="portal-frame" src="about:blank" style="width:1240px;height:1005px;transform:scale(0.871);"></iframe>
@@ -404,6 +464,7 @@ html, body {
           <div class="win-bar">
             <div class="dots"><i></i><i></i><i></i></div>
             <div class="win-url">http://localhost:3200/#machines</div>
+          <span class="sample-tag">Sample data</span>
           </div>
           <div class="win-body">
             <iframe id="frame-mac" class="portal-frame" src="about:blank" style="width:1360px;height:518px;transform:scale(0.952);"></iframe>
@@ -420,7 +481,7 @@ html, body {
       <div id="mac-phone-wrap">
         <div id="mac-phone-screen"></div>
       </div>
-      <div id="mac-phone-label">Real iPhone 17 Simulator · iOS 27.2 · Maestro film</div>
+      <div id="mac-phone-label">Real iPhone 17 Simulator<br/>iOS 27.2 · Maestro film</div>
     </div>
 
     <!-- Mode E: Task Detail + Pull Request with real screenshot -->
@@ -429,6 +490,7 @@ html, body {
         <div class="win-bar">
           <div class="dots"><i></i><i></i><i></i></div>
           <div class="win-url">http://localhost:3200/#tasks</div>
+          <span class="sample-tag">Sample data</span>
         </div>
         <div class="win-body">
           <iframe id="frame-pr" class="portal-frame" src="about:blank" style="width:1320px;height:990px;transform:scale(0.886);"></iframe>
@@ -478,6 +540,28 @@ html, body {
       <div class="outro-cmd">curl -fsSL https://ez2.dev/groundcrew/install.sh | sh</div>
       <div class="outro-foot">github.com/can-can/groundcrew · Apache-2.0 · Release v0.3.1</div>
     </div>
+
+    <!-- Mode G: README loop -->
+    <div id="mode-loop" class="panel">
+      <div id="loop-title"></div>
+      <div id="loop-panel">
+        <div id="loop-bar"><span id="loop-label"></span><span id="loop-tag"></span></div>
+        <div id="loop-body">
+          <div id="loop-portal" class="loop-view"><iframe id="frame-loop" class="portal-frame" src="about:blank"></iframe></div>
+          <div id="loop-term" class="loop-view"></div>
+          <div id="loop-phone"></div>
+          <div id="loop-pr" class="loop-view">
+            <div class="left">
+              <h2>Add the export button</h2>
+              <div class="meta"><span class="open">Open</span><span>Ben opened from sandbox</span></div>
+              <div class="check">✓ XCUITest passed (11 s)<br/>✓ Maestro passed (18 s)</div>
+              <div class="files"><b>Returned to the task:</b><br/>test report · screenshots · video</div>
+            </div>
+            <div class="shot"><img src="${macShotDataUrl}" alt="Real iPhone Simulator screenshot: Tapped 1" />Real Simulator screenshot</div>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div id="callout"></div>
@@ -490,6 +574,26 @@ html, body {
 </div>
 
 <script>
+// A text that needs two lines breaks where the lines are about equally long, and
+// if possible after a punctuation mark. Without this, one word can stay alone.
+function balanceLines(text, el, maxWidth) {
+  const cs = getComputedStyle(el);
+  const ctx = document.createElement("canvas").getContext("2d");
+  ctx.font = cs.fontWeight + " " + cs.fontSize + " " + cs.fontFamily;
+  const width = (s) => ctx.measureText(s).width;
+  const total = width(text);
+  if (total <= maxWidth) return text;
+  const words = text.split(" ");
+  let best = null;
+  for (let i = 1; i < words.length; i++) {
+    const a = words.slice(0, i).join(" ");
+    const b = words.slice(i).join(" ");
+    if (Math.max(width(a), width(b)) > maxWidth) continue;
+    const cost = Math.abs(width(a) - width(b)) - (/[.,:]$/.test(a) ? total * 0.15 : 0);
+    if (!best || cost < best.cost) best = { cost, text: a + "\\n" + b };
+  }
+  return best ? best.text : text;
+}
 window.stageAPI = {
   setLoopMode(on) {
     document.getElementById("stage").classList.toggle("loop-mode", !!on);
@@ -510,7 +614,33 @@ window.stageAPI = {
   setSubtitle(text) {
     const el = document.getElementById("subtitle");
     if (!text) { el.classList.add("hidden"); el.textContent = ""; }
-    else { el.textContent = text; el.classList.remove("hidden"); }
+    else { el.textContent = balanceLines(text, el, 1606); el.classList.remove("hidden"); }
+  },
+  // One scene of the README loop. view: portal | term | pr.
+  setLoopScene({ title, label, tag, real, view, termClass = "", phone = false }) {
+    document.getElementById("loop-title").textContent = title;
+    document.getElementById("loop-label").textContent = label;
+    const t = document.getElementById("loop-tag");
+    t.textContent = tag;
+    t.className = real ? "real" : "sample";
+    for (const el of document.querySelectorAll(".loop-view")) el.classList.remove("active", "phone", "install");
+    const v = document.getElementById("loop-" + view);
+    v.classList.add("active");
+    if (termClass) v.classList.add(termClass);
+    document.getElementById("loop-phone").classList.toggle("active", phone);
+  },
+  setLoopTerm(htmlLines) {
+    document.getElementById("loop-term").innerHTML = htmlLines.join("");
+  },
+  // Show the area (x, y, w) of the portal page as wide as the panel.
+  setLoopClip({ x, y, w }) {
+    const k = 1848 / w;
+    document.getElementById("frame-loop").style.transform = "scale(" + k + ") translate(" + -x + "px," + -y + "px)";
+  },
+  setLoopFrameSize(w, h) {
+    const f = document.getElementById("frame-loop");
+    f.style.width = w + "px";
+    f.style.height = h + "px";
   },
   setCallout(text) {
     const el = document.getElementById("callout");
@@ -550,9 +680,9 @@ window.stageAPI = {
 }
 
 // Transparent PNG overlay with ONLY the rounded corner bezel frame around
-// PHONE_BOX so FFmpeg can place real video cleanly underneath with smooth
+// its box so FFmpeg can place real video cleanly underneath with smooth
 // anti-aliased rounded corners.
-export function buildBezelMaskHTML() {
+export function buildBezelMaskHTML(box = PHONE_BOX) {
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
 * { margin:0; padding:0; box-sizing:border-box; }
@@ -563,11 +693,11 @@ svg { display:block; width:1920px; height:1080px; }
   <defs>
     <mask id="cutout">
       <rect width="1920" height="1080" fill="white" />
-      <rect x="${PHONE_BOX.x}" y="${PHONE_BOX.y}" width="${PHONE_BOX.w}" height="${PHONE_BOX.h}" rx="39" ry="39" fill="black" />
+      <rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="${box.r}" ry="${box.r}" fill="black" />
     </mask>
   </defs>
   <!-- Bezel surround painted only over the outer phone frame region -->
-  <rect x="${PHONE_BOX.x - 14}" y="${PHONE_BOX.y - 14}" width="${PHONE_BOX.w + 28}" height="${PHONE_BOX.h + 28}" rx="50" ry="50" fill="#141817" stroke="#44534c" stroke-width="3" mask="url(#cutout)" />
+  <rect x="${box.x - 14}" y="${box.y - 14}" width="${box.w + 28}" height="${box.h + 28}" rx="50" ry="50" fill="#141817" stroke="#44534c" stroke-width="3" mask="url(#cutout)" />
 </svg>
 </body></html>`;
 }

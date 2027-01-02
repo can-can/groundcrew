@@ -9,8 +9,8 @@
       "kind": "full_demo",
       "title_en": "Groundcrew v0.3.1 — Connect Your Coding Agents to Everything They Need",
       "title_zh": "Groundcrew v0.3.1 完整演示：一条命令装好，连接你的编码代理与全部工具",
-      "caption_en": "Groundcrew connects your coding agents to everything they need. Set it up once, and just use it.\n\nIn this 76-second walkthrough on Groundcrew v0.3.1 (Apache-2.0, self-hosted):\n- One-command install with Docker (`curl -fsSL https://ez2.dev/groundcrew/install.sh | sh`)\n- Connect official agent programs you already subscribe to (Claude Code, Codex, Antigravity, Grok)\n- Run tasks in isolated Docker sandboxes with deny-by-default networking while GitHub and connector keys stay in the broker\n- Queue Xcode, XCUITest, and Maestro test plans on your own Mac build VM with slim iPhone Simulators\n- Get back a pull request, screenshots, test video, and interactive artifacts\n\nRepo: https://github.com/can-can/groundcrew",
-      "caption_zh": "Groundcrew 把你的编码代理连接到它们需要的一切。配置一次，直接用就行。\n\n这段 76 秒实录基于已发布的 Groundcrew v0.3.1（Apache-2.0 开源、本地自托管）：\n- 一条命令安装（仅需 Docker：`curl -fsSL https://ez2.dev/groundcrew/install.sh | sh`）\n- 连接你已付费订阅的官方编码代理程序（Claude Code、Codex、Antigravity、Grok）\n- 任务在隔离的 Docker 沙箱内运行，默认拒绝外网访问，GitHub 与连接器密钥留在 broker 不进沙箱\n- 通过 test plan 把 Xcode、XCUITest 与 Maestro 交给自己的 Mac build VM，在精简版 iPhone Simulator 中测试并录屏\n- 完成后自动返回 PR、截图、测试视频和可批注的交互式 artifact\n\n仓库：https://github.com/can-can/groundcrew",
+      "caption_en": "Groundcrew connects your coding agents to everything they need. Set it up once, and just use it.\n\nA 76-second walkthrough of Groundcrew v0.3.1 (Apache-2.0, self-hosted). The terminal and the iPhone Simulator are real recordings, shortened. The tasks in the portal are sample data.\n- One-command install with Docker (`curl -fsSL https://ez2.dev/groundcrew/install.sh | sh`)\n- Connect official agent programs you already subscribe to (Claude Code, Codex, Antigravity, Grok)\n- Run tasks in isolated Docker sandboxes with deny-by-default networking while GitHub and connector keys stay in the broker\n- Queue Xcode, XCUITest, and Maestro test plans on your own Mac build VM with slim iPhone Simulators\n- Get back a pull request, screenshots, test video, and interactive artifacts\n\nRepo: https://github.com/can-can/groundcrew",
+      "caption_zh": "Groundcrew 把你的编码代理连接到它们需要的一切。配置一次，直接用就行。\n\n这段 76 秒短片演示已发布的 Groundcrew v0.3.1（Apache-2.0 开源、本地自托管）。终端和 iPhone 模拟器画面是真实录制（等待时间已剪短），门户里的任务是示例数据。\n- 一条命令安装（仅需 Docker：`curl -fsSL https://ez2.dev/groundcrew/install.sh | sh`）\n- 连接你已付费订阅的官方编码代理程序（Claude Code、Codex、Antigravity、Grok）\n- 任务在隔离的 Docker 沙箱内运行，默认拒绝外网访问，GitHub 与连接器密钥留在 broker 不进沙箱\n- 通过 test plan 把 Xcode、XCUITest 与 Maestro 交给自己的 Mac build VM，在精简版 iPhone Simulator 中测试并录屏\n- 完成后自动返回 PR、截图、测试视频和可批注的交互式 artifact\n\n仓库：https://github.com/can-can/groundcrew",
       "placement": "GitHub Releases / 官网首页完整演示视频 / YouTube / 社交媒体置顶帖（16:9，1920×1080）",
       "scenes": [
         {
@@ -56,10 +56,10 @@
       "alt_file": "02-readme-loop.mp4",
       "cover": "covers/02-readme-loop.png",
       "kind": "readme_loop",
-      "title_en": "Groundcrew in 18 Seconds — One Command to Sandbox, Tools, Mac Tests, and PR",
-      "title_zh": "18 秒看懂 Groundcrew（README 首屏与官网无声循环动图）",
-      "caption_en": "Groundcrew connects your coding agents to everything they need. Set it up once, and just use it. (Silent loop: one-command install → official agent subscriptions → isolated sandbox + broker-held keys → Mac iPhone Simulator tests → pull request with screenshots.)",
-      "caption_zh": "Groundcrew 把你的编码代理连接到它们需要的一切。配置一次，直接用就行。（无声循环：一条命令安装 → 连接已订阅的官方代理 → 隔离沙箱且密钥留在 broker → Mac iPhone Simulator 实测 → 返回带截图的 PR。）",
+      "title_en": "Groundcrew in 19 Seconds — Agents, Sandbox, Tools, Mac Tests, PR, and One Install Command",
+      "title_zh": "19 秒看懂 Groundcrew（README 首屏与官网无声循环动图）",
+      "caption_en": "Groundcrew connects your coding agents to everything they need. Set it up once, and just use it. (Silent loop: four agents at work → isolated sandbox → tools → iPhone Simulator test on a Mac → pull request with screenshots → one install command. The terminal and the Simulator are real recordings; the portal and the pull request show sample data.)",
+      "caption_zh": "Groundcrew 把你的编码代理连接到它们需要的一切。配置一次，直接用就行。（无声循环：四个代理同时工作 → 隔离沙箱 → 工具 → 在 Mac 的 iPhone 模拟器里测试 → 返回带截图的 PR → 一条安装命令。终端和模拟器画面是真实录制，门户和 PR 是示例数据。）",
       "placement": "GitHub README 首屏（GIF，≤ 5 MB，800 px 宽度清晰可读）与官网首屏（MP4/GIF 自动循环播放，无声）",
       "scenes": []
     },
@@ -106,8 +106,8 @@
       "kind": "short_clip",
       "title_en": "Let a Linux Coding Agent Test iPhone Apps on Your Own Mac",
       "title_zh": "片段 3：Linux 沙箱里的代理调用你 Mac 上的 iPhone Simulator 跑测试",
-      "caption_en": "An agent in a Linux sandbox sends one test plan (`macos-run test macos/sample/plan.yml`) to your Apple silicon Mac build VM. Groundcrew boots a slim iPhone Simulator (132 background services off), runs XCUITest and Maestro, and sends back the recorded video and report.",
-      "caption_zh": "Linux 沙箱里的代理只需一条命令（`macos-run test macos/sample/plan.yml`），就能把测试计划排到你自己的 Apple silicon Mac build VM。Groundcrew 自动启动精简版 iPhone Simulator（关闭 132 个后台服务），跑完 XCUITest 与 Maestro，并把真机录屏与报告传回沙箱。",
+      "caption_en": "An agent in a Linux sandbox sends one test plan (`macos-run test macos/sample/plan.yml`) to your Apple silicon Mac build VM. Groundcrew boots a slim iPhone Simulator (132 background services off), runs XCUITest and Maestro, and sends back the Simulator recording and the report. The terminal and the Simulator are real recordings; the tasks in the portal are sample data.",
+      "caption_zh": "Linux 沙箱里的代理只需一条命令（`macos-run test macos/sample/plan.yml`），就能把测试计划排到你自己的 Apple silicon Mac build VM。Groundcrew 自动启动精简版 iPhone Simulator（关闭 132 个后台服务），跑完 XCUITest 与 Maestro，并把模拟器录屏与报告传回沙箱。终端和模拟器画面是真实录制，门户里的任务是示例数据。",
       "placement": "社交媒体短帖与文档 `docs/macos.md` / iOS 测试用法页（16:9，1920×1080）",
       "scenes": [
         {
@@ -124,8 +124,8 @@
       "kind": "short_clip",
       "title_en": "Update Groundcrew Without Stopping Running Agents",
       "title_zh": "片段 4：不停机更新——升级 Groundcrew 不中断正在跑的任务",
-      "caption_en": "Real captured upgrade from Groundcrew 0.3.0 to 0.3.1 while an active sandbox run stayed open. Groundcrew verifies the Sigstore signature, swaps the broker container (9s), and reconnects the running sandbox with zero lost work.",
-      "caption_zh": "真实录制的 Groundcrew 0.3.0 → 0.3.1 升级过程：沙箱任务持续运行中，Groundcrew 先用 Sigstore 校验签名，仅耗时 9 秒切换 broker 容器，原沙箱容器未重启，活跃运行无缝续接、零中断。",
+      "caption_en": "Real terminal recording of an upgrade from Groundcrew 0.3.0 to 0.3.1 while an active sandbox run stayed open (the portal shows sample data). Groundcrew verifies the Sigstore signature, swaps the broker container (9s), and reconnects the running sandbox with zero lost work.",
+      "caption_zh": "终端真实录制的 Groundcrew 0.3.0 → 0.3.1 升级过程（门户画面是示例数据）：沙箱任务持续运行中，Groundcrew 先用 Sigstore 校验签名，仅耗时 9 秒切换 broker 容器，原沙箱容器未重启，活跃运行无缝续接、零中断。",
       "placement": "社交媒体短帖与文档 `docs/updates.md` / 更新说明页（16:9，1920×1080）",
       "scenes": [
         {

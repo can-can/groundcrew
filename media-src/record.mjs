@@ -21,7 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startSampleBroker } from "./sample-broker.mjs";
-import { buildBezelMaskHTML, buildCoverHTML, buildStageHTML, PHONE_BOX } from "./stage-ui.mjs";
+import { buildBezelMaskHTML, buildCoverHTML, buildStageHTML, LOOP_PHONE_BOX, PHONE_BOX } from "./stage-ui.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -266,7 +266,7 @@ async function animateTerminalLines(page, pipe, targetId, titleId, title, lines,
 }
 
 // Overlay trimmed real Mac iPhone Simulator video + transparent bezel onto a rendered video
-function overlayPhoneVideo({ baseVideo, phoneVideo, bezelPng, outVideo, startSec, endSec }) {
+function overlayPhoneVideo({ baseVideo, phoneVideo, bezelPng, outVideo, startSec, endSec, box = PHONE_BOX }) {
   const phoneDur = ffprobeDuration(phoneVideo);
   const segDur = endSec - startSec;
   // Hold the last frame ("Tapped 1") generously so the screen never flashes black before cut
@@ -274,8 +274,8 @@ function overlayPhoneVideo({ baseVideo, phoneVideo, bezelPng, outVideo, startSec
   // Overlay starts 1 frame early (max 0) so GIF fps resampling never catches a black boundary frame.
   const enStart = Math.max(0, startSec - 0.04);
   const filter = [
-    `[1:v]scale=${PHONE_BOX.w}:${PHONE_BOX.h}:flags=lanczos,fps=${FPS},tpad=stop_mode=clone:stop_duration=${tpadDur.toFixed(2)},setpts=PTS-STARTPTS+${enStart.toFixed(3)}/TB[ph]`,
-    `[0:v][ph]overlay=${PHONE_BOX.x}:${PHONE_BOX.y}:enable='between(t,${enStart.toFixed(3)},${endSec.toFixed(3)})':eof_action=pass[withph]`,
+    `[1:v]scale=${box.w}:${box.h}:flags=lanczos,fps=${FPS},tpad=stop_mode=clone:stop_duration=${tpadDur.toFixed(2)},setpts=PTS-STARTPTS+${enStart.toFixed(3)}/TB[ph]`,
+    `[0:v][ph]overlay=${box.x}:${box.y}:enable='between(t,${enStart.toFixed(3)},${endSec.toFixed(3)})':eof_action=pass[withph]`,
     `[withph][2:v]overlay=0:0:enable='between(t,${enStart.toFixed(3)},${endSec.toFixed(3)})'[vout]`,
   ].join(";");
   execFileSync(
@@ -495,10 +495,11 @@ async function main() {
 
   // Render transparent rounded bezel mask PNG once for FFmpeg compositing
   const bezelPng = path.join(workTmp, "bezel-mask.png");
-  {
+  const loopBezelPng = path.join(workTmp, "bezel-mask-loop.png");
+  for (const [file, box] of [[bezelPng, PHONE_BOX], [loopBezelPng, LOOP_PHONE_BOX]]) {
     const bp = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
-    await bp.setContent(buildBezelMaskHTML());
-    await bp.screenshot({ path: bezelPng, omitBackground: true });
+    await bp.setContent(buildBezelMaskHTML(box));
+    await bp.screenshot({ path: file, omitBackground: true });
     await bp.close();
   }
 
@@ -775,7 +776,8 @@ async function main() {
   }
 
   // =========================================================================
-  // 2. SILENT README & WEBSITE LOOP: 02-readme-loop.gif + .mp4 (~17.5s, <=5MB)
+  // 2. SILENT README & WEBSITE LOOP: 02-readme-loop.gif + .mp4 (19s, <=5MB)
+  // One title and one large panel for each scene, readable at 800 px.
   // =========================================================================
   if (shouldRun("02-readme-loop")) {
     console.log("[render] 02-readme-loop (mp4 + gif) ...");
@@ -784,109 +786,117 @@ async function main() {
     const mp4Out = path.join(opts.outDir, "02-readme-loop.mp4");
     const gifOut = path.join(opts.outDir, "02-readme-loop.gif");
     const pipe = new FramePipe(rawPath, FPS);
+    const scene = (o) => page.evaluate((x) => window.stageAPI.setLoopScene(x), o);
+    const term = (lines) => page.evaluate((x) => window.stageAPI.setLoopTerm(x), lines);
+    const termLine = (l) => {
+      const html = l.startsWith("$ ") ? `<span class="t-prompt">$</span> <span class="t-cmd">${escHtml(l.slice(2))}</span>` : colorizeTermLine(l);
+      return `<div>${html}</div>`;
+    };
+    // Load a portal page in a window of this width, then show only the area of one element.
+    const portalArea = async (route, waitSelector, width, area) => {
+      await page.evaluate((w) => window.stageAPI.setLoopFrameSize(w, 900), width);
+      const frame = await loadIframe(page, "frame-loop", `${broker.origin}/#${route}`, waitSelector);
+      const box = await frame.locator(area.selector).first().evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width };
+      });
+      const pad = area.pad || 0;
+      await page.evaluate((c) => window.stageAPI.setLoopClip(c), { x: box.x - pad, y: box.y - (area.padTop || 0), w: box.w + 2 * pad });
+      await page.waitForTimeout(150);
+    };
 
     await page.evaluate(() => {
       window.stageAPI.setLoopMode(true);
+      window.stageAPI.setMode("loop");
       window.stageAPI.setSubtitle("");
       window.stageAPI.setCursor(0, 0, false, 0);
     });
-
-    // Step 1 (3.4s): One-command install
-    await page.evaluate(() => {
-      window.stageAPI.setMode("terminal");
-      window.stageAPI.setHud({
-        pill: "1 / 5",
-        headline: "One command installs Groundcrew (Docker only)",
-        shortened: "Shortened · 71s",
-        version: "v0.3.1",
-      });
-    });
-    await animateTerminalLines(
-      page,
-      pipe,
-      "term-pre",
-      "term-title",
-      "dev@demo-host — Groundcrew v0.3.1",
-      [
-        "$ curl -fsSL https://ez2.dev/groundcrew/install.sh | sh",
-        "Groundcrew 0.3.1 downloads.",
-        "== 2/4 Images ==   The services download: 100%",
-        "== 4/4 Portal link ==",
-        "http://localhost:3200/#link=7f4c9a12…",
-        "The sandbox is ready.",
-      ],
-      3.4,
-    );
-
-    // Step 2 (3.5s): 4 official agents side by side
     await setBrokerState(broker.origin, { scenario: "now-four", version: "0.3.1" });
-    await page.evaluate(() => {
-      window.stageAPI.setMode("portal");
-      window.stageAPI.setUrl("portal-url", "http://localhost:3200/#now");
-      window.stageAPI.setHud({
-        pill: "2 / 5",
-        headline: "Connect Claude, Codex, Antigravity & Grok side by side",
-        shortened: "",
-        version: "v0.3.1",
-      });
-    });
-    await loadIframe(page, "frame-full", `${broker.origin}/#now`, ".apron");
-    const loopCover = await holdFrames(page, pipe, 3.5);
-    coverFrames["02-readme-loop"] = loopCover;
 
-    // Step 3 (3.5s): Keys stay out of sandbox
-    await page.evaluate(() => {
-      window.stageAPI.setMode("split");
-      window.stageAPI.setUrl("split-url", "http://localhost:3200/#calls");
-      window.stageAPI.setHud({
-        pill: "3 / 5",
-        headline: "Isolated sandbox · GitHub & tool keys stay in broker",
-        shortened: "",
-        version: "v0.3.1",
-      });
-      window.stageAPI.setProof("", "");
+    // Scene 1 (3.4s): what Groundcrew does, and four agents at work
+    await scene({
+      title: "Groundcrew connects your coding agents\nto everything they need",
+      label: "Claude Code · Codex · Antigravity · Grok",
+      tag: "Sample data",
+      view: "portal",
     });
-    await loadIframe(page, "frame-split", `${broker.origin}/#calls`, ".calls li");
-    await page.evaluate((lines) => {
-      window.stageAPI.setTerminal("split-term-pre", "split-term-title", "Inside real v0.3.1 sandbox", lines);
-    }, sandboxKeysDisplay.slice(0, 9).map(colorizeTermLine));
-    await holdFrames(page, pipe, 3.5);
-
-    // Step 4 (3.8s): Real iPhone Simulator test on Mac
-    const phStart = pipe.seconds();
-    await setBrokerState(broker.origin, { scenario: "machines-running", version: "0.3.1" });
-    await page.evaluate(() => {
-      window.stageAPI.setMode("mac");
-      window.stageAPI.setHud({
-        pill: "4 / 5",
-        headline: "Queue real iPhone Simulator tests on your Mac",
-        shortened: "Shortened · 92s",
-        version: "v0.3.1",
-      });
-    });
-    await loadIframe(page, "frame-mac", `${broker.origin}/#machines`, "#page h1");
-    await page.evaluate((lines) => {
-      window.stageAPI.setTerminal("mac-log-pre", null, undefined, lines);
-    }, macLogDisplay.map(colorizeTermLine));
-    await holdFrames(page, pipe, 3.8);
-    const phEnd = pipe.seconds();
-
-    // Step 5 (3.4s): PR + screenshots return
-    await setBrokerState(broker.origin, { scenario: "now-four", version: "0.3.1" });
-    await page.evaluate(() => {
-      window.stageAPI.setMode("pr");
-      window.stageAPI.setHud({
-        pill: "5 / 5",
-        headline: "Pull request, real screenshots & live artifacts return",
-        shortened: "",
-        version: "v0.3.1",
-      });
-    });
-    await loadIframe(page, "frame-pr", `${broker.origin}/#tasks/multica/${broker.wsId}/${broker.issueId}`, ".turn .say");
+    await portalArea("now", ".apron .stand", 1370, { selector: ".apron .ground", pad: -6, padTop: -6 });
     coverFrames["02-readme-loop"] = await holdFrames(page, pipe, 3.4);
 
+    // Scene 2 (3.1s): the real sandbox
+    await scene({
+      title: "Each task runs in its own sandbox.\nGitHub and tool keys stay outside.",
+      label: "Inside a Groundcrew sandbox",
+      tag: "Real recording · v0.3.1",
+      real: true,
+      view: "term",
+    });
+    await term(sandboxKeysDisplay.filter((l) => !/^(http:\/\/x:|\$ git config )/.test(l)).map(termLine));
+    await holdFrames(page, pipe, 3.1);
+
+    // Scene 3 (2.8s): the tools
+    await scene({
+      title: "Connect your tools once.\nChoose which agents can use them.",
+      label: "Tools",
+      tag: "Sample data",
+      view: "portal",
+    });
+    await portalArea("tools", ".tool", 1000, { selector: ".tool", pad: 14, padTop: 4 });
+    await holdFrames(page, pipe, 2.8);
+
+    // Scene 4 (3.5s): real iPhone Simulator test on a Mac
+    const phStart = pipe.seconds();
+    await scene({
+      title: "Agents test your app\nin an iPhone Simulator on your Mac",
+      label: "Mac build VM",
+      tag: "Shortened · Real Mac build VM: 92s total",
+      real: true,
+      view: "term",
+      termClass: "phone",
+      phone: true,
+    });
+    await term(macLogDisplay.filter((l) => !/ PLAN | PASSED prepare /.test(l)).map(termLine));
+    await holdFrames(page, pipe, 3.5);
+    const phEnd = pipe.seconds();
+
+    // Scene 5 (2.8s): the pull request
+    await scene({
+      title: "You get a pull request\nwith test results and screenshots",
+      label: "demo/export-app · Pull Request #12",
+      tag: "Sample data",
+      view: "pr",
+    });
+    await holdFrames(page, pipe, 2.8);
+
+    // Scene 6 (3.4s): the install command, so that the loop ends with the thing to do
+    await scene({
+      title: "Install it with one command.\nDocker is the only requirement.",
+      label: "github.com/can-can/groundcrew",
+      tag: "Shortened · Real run: 71s to portal, 4m 53s ready",
+      real: true,
+      view: "term",
+      termClass: "install",
+    });
+    const [installCmd, ...installOut] = installDisplay;
+    const installLines = [
+      `<div class="loop-cmd">${escHtml(installCmd.slice(2))}</div>`,
+      ...pickKeyLines(installOut, [
+        "Groundcrew 0.3.1 downloads.",
+        "The services download: 100%",
+        "Groundcrew runs. Open this link",
+        "http://localhost:3200/#link=",
+        "The programs go into the sandbox.",
+        "The sandbox is ready.",
+      ]).map(termLine),
+    ];
+    for (let n = 1; n < installLines.length; n++) {
+      await term(installLines.map((l, i) => (i <= n ? l : l.replace("<div", '<div style="visibility:hidden"'))));
+      await holdFrames(page, pipe, 0.2);
+    }
+    await holdFrames(page, pipe, 3.4 - 0.2 * (installLines.length - 1));
+
     await pipe.finish();
-    // Use a snappy 3.7s slice of the real iPhone video starting right before the tap (12.8s..16.5s)
+    // A slice of the real Simulator film that starts shortly before the tap
     const phoneTapTrim = path.join(workTmp, "phone-tap-trim.mp4");
     execFileSync(
       "ffmpeg",
@@ -902,10 +912,11 @@ async function main() {
     overlayPhoneVideo({
       baseVideo: rawPath,
       phoneVideo: phoneTapTrim,
-      bezelPng,
+      bezelPng: loopBezelPng,
       outVideo: withPhonePath,
       startSec: phStart,
       endSec: phEnd,
+      box: LOOP_PHONE_BOX,
     });
 
     // Export 1280x720 silent MP4 (well under 5 MB)
@@ -1259,9 +1270,9 @@ async function main() {
     },
     {
       id: "02-readme-loop",
-      badge: "README SILENT LOOP · 18s",
+      badge: "README SILENT LOOP · 19s",
       title: "Set it up once, and just use it.",
-      subtitle: "18-second silent overview built for README and landing pages — crisp at 800 px width and under 5 MB.",
+      subtitle: "19-second silent overview built for README and landing pages — crisp at 800 px width and under 5 MB.",
       tag1: "No sound needed",
       tag2: "GIF + MP4 ≤ 5 MB",
     },
@@ -1286,7 +1297,7 @@ async function main() {
       badge: "SHORT CLIP 3 · 17s",
       title: "iPhone Simulators on your own Mac.",
       subtitle: "Linux sandboxes queue Xcode, XCUITest & Maestro test plans on your Apple silicon Mac build VM.",
-      tag1: "Real iOS Recording",
+      tag1: "Real Simulator Recording",
       tag2: "132 Services Off",
     },
     {
