@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,44 +84,56 @@ esac
 	}
 	run(1, "api.sh", "POST", "/v1/connector/v1/actions/linear.create_issue", "-d", `{"input":{}}`)
 
+	// The job and the test both use these three. The programs between them give no order that
+	// the race detector knows.
+	var mu sync.Mutex
 	results := testplan.Results{Plan: "tests/plan.yml", Exit: 1, Items: []testplan.ItemResult{item("App/Login", testplan.Failed, "test_open failed"), item("App/Pay", testplan.Passed)}}
 	var patch string
 	var selected []testplan.Sel
 	f.jobs.mu.Lock()
 	f.jobs.Exec = func(_ context.Context, _ *TartManager, jr *jobRun, logw *os.File) (int, error) {
+		mu.Lock()
 		patch, selected = string(jr.patch), jr.spec.Test.Select
+		exit := results.Exit
+		b, _ := json.Marshal(results)
+		mu.Unlock()
 		_, _ = logw.WriteString("test_open: the button is not there\n")
 		dir := filepath.Join(jr.dir, "artifacts", "test", "videos")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return -1, err
 		}
-		b, _ := json.Marshal(results)
 		if err := os.WriteFile(filepath.Join(dir, "iphone 17.mp4"), []byte("film"), 0o644); err != nil {
 			return -1, err
 		}
 		time.Sleep(300 * time.Millisecond) // longer than the read limit of the page
-		return results.Exit, os.WriteFile(filepath.Join(dir, "..", "results.json"), b, 0o644)
+		return exit, os.WriteFile(filepath.Join(dir, "..", "results.json"), b, 0o644)
 	}
 	f.jobs.mu.Unlock()
 	first := strings.TrimSpace(run(0, "send.sh", "test", "tests/plan.yml"))
 	if out := run(1, "send.sh", "wait", first); !strings.Contains(out, "failed") || !strings.Contains(out, "--failed-of "+first) {
 		t.Fatalf("wait: %s", out)
 	}
+	mu.Lock()
 	if !strings.Contains(patch, "+let fixed = true") || len(selected) != 0 {
-		t.Fatalf("the patch: %s, selection %v", patch, selected)
+		t.Errorf("the patch: %s, selection %v", patch, selected)
 	}
+	mu.Unlock()
 	if out := run(0, "send.sh", "files", first, filepath.Join(home, "got")); !strings.Contains(out, "iphone 17.mp4") {
 		t.Fatalf("files: %s", out)
 	}
 	if b, _ := os.ReadFile(filepath.Join(home, "got", "artifacts", "test", "videos", "iphone 17.mp4")); string(b) != "film" {
 		t.Fatalf("the film has %q", b)
 	}
+	mu.Lock()
 	results.Exit, results.Partial, results.Items = 0, true, []testplan.ItemResult{item("App/Login", testplan.Passed, "test_open passed")}
+	mu.Unlock()
 	second := strings.TrimSpace(run(0, "send.sh", "test", "tests/plan.yml", "--failed-of", first))
 	run(0, "send.sh", "wait", second)
+	mu.Lock()
 	if len(selected) != 1 || selected[0].Entry != "App/Login" {
-		t.Fatalf("the second job ran %+v", selected)
+		t.Errorf("the second job ran %+v", selected)
 	}
+	mu.Unlock()
 	// The access ends at once.
 	f.owner(204, "POST", "/api/own-agents/"+f.view().Agents[0].ID+"/remove", "")
 	run(1, "api.sh", "GET", "/v1/me")
