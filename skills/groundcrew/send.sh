@@ -221,7 +221,7 @@ wait_job() {
     api GET "/v1/jobs/$1?wait=300" > "$tmp/job" 2> "$tmp/err" || code=$?
     if [ "$code" = 3 ]; then
       [ "$lost" != 0 ] || lost="$asked"
-      [ $(($(date +%s) - lost)) -lt "${GC_LOST:-900}" ] || die 3 "Groundcrew did not answer for 15 minutes. The job can still run. Try again later: send.sh wait $1"
+      [ $(($(date +%s) - lost)) -lt "${GC_LOST:-900}" ] || { cat "$tmp/err" >&2; die 3 "Groundcrew did not answer for 15 minutes. The job can still run. Try again later: send.sh wait $1"; }
       sleep "${GC_POLL:-5}"
       continue
     fi

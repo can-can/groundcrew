@@ -80,6 +80,10 @@ case "$*" in
     engine
     [ -f "$f/one_$last" ] || { echo "Error response from daemon: No such container: $last" >&2; exit 1; }
     cat "$f/label_$last" 2>/dev/null || echo setup ;;
+  "container inspect -f {{range .Config.Env}}{{println .}}{{end}} "*)
+    engine
+    [ -f "$f/one_$last" ] || { echo "Error response from daemon: No such container: $last" >&2; exit 1; }
+    printf 'PATH=/bin\n'; cat "$f/env_$last" 2>/dev/null || true ;;
   "inspect -f {{.State.Running}} "*) cat "$f/one_$last" ;;
   "inspect -f "*"/data"*) echo "volume-$last" ;;
   "inspect -f {{.Config.Image}} "*) echo "$image@sha256:$(printf '%064d' 1)" ;;
@@ -581,6 +585,21 @@ has "The container did not give the scripts of the skill"
 gc skill status
 has "Claude Code: installed"
 rm "$FAKE/no_files"
+# The port is a setting of the container: this folder has no .env.
+saved="$HOME/.claude/skills/groundcrew/address"
+eq "$(cat "$saved")" "http://localhost:3200" "the address with no setting"
+echo GC_PAGE_PORT=3300 > "$FAKE/env_gc2"
+gc skill status
+has "Claude Code: old"
+gc skill install
+eq "$(cat "$saved")" "http://localhost:3300" "the address with the port of the container"
+gc skill status
+has "Claude Code: installed"
+# With no answer of Docker the port is not known, and the skill is not "old" for that.
+echo "Cannot connect to the Docker daemon" > "$FAKE/no_engine"
+gc skill status
+has "Claude Code: installed"
+rm "$FAKE/no_engine"
 
 new_case "install.sh: the container does not run"
 echo false > "$FAKE/one_gc2"

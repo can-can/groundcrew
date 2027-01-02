@@ -273,6 +273,9 @@ run_task() {
   run_program run "$@"
 }
 
+# skill_address prints the address of this installation for the scripts of the skill.
+skill_address() { port="$(page_port)" && echo "http://localhost:$port"; }
+
 install_skill() {
   mkdir -p "$(dirname "$1")"
   for name in $skill_scripts; do
@@ -280,6 +283,7 @@ install_skill() {
     chmod 755 "$(dirname "$1")/$name"
   done
   cp "$skill_file" "$1"
+  echo "$address" > "$(dirname "$1")/address"
   echo "The skill groundcrew is installed: $1"
 }
 
@@ -291,6 +295,8 @@ skill_state() {
   for name in "${skill_file##*/}" $skill_scripts; do
     cmp -s "$(dirname "$skill_file")/$name" "$(dirname "$1")/$name" || { echo "old"; return; }
   done
+  # With no answer of Docker, the address of the installation is not known.
+  [ -z "$address" ] || [ "$(cat "$(dirname "$1")/address" 2>/dev/null)" = "$address" ] || { echo "old"; return; }
   echo "installed"
 }
 
@@ -299,12 +305,14 @@ skill() {
   case "$1" in
     install)
       get_skill_scripts
+      address="$(skill_address)" || die "Docker does not tell the port of the container $container. Nothing was changed."
       install_skill "$claude_skill"
       [ ! -d "$HOME/.codex" ] || install_skill "$codex_skill"
       report_client
       ;;
     status)
       (get_skill_scripts) 2>/dev/null || true # a container that does not run now has no new scripts
+      address="$(skill_address)" || address=""
       echo "Claude Code: $(skill_state "$claude_skill")"
       echo "Codex: $(skill_state "$codex_skill")"
       ;;

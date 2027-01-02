@@ -289,8 +289,8 @@ Flags come before the prompt.
 
 | Command | What it does |
 |---|---|
-| `groundcrew skill install` | Copies the skill `groundcrew` (its text and the scripts `api.sh` and `send.sh`) to `~/.claude/skills/`, and to `~/.codex/skills/` when `~/.codex` is there. Run it again after an update of Groundcrew. |
-| `groundcrew skill status` | Prints `installed`, `old` or `not installed` for Claude Code and for Codex. |
+| `groundcrew skill install` | Copies the skill `groundcrew` (its text and the scripts `api.sh` and `send.sh`) to `~/.claude/skills/`, and to `~/.codex/skills/` when `~/.codex` is there. It saves the address of this installation there too, in the file `address`. Run it again after an update of Groundcrew, and after a change of its port. |
+| `groundcrew skill status` | Prints `installed`, `old` or `not installed` for Claude Code and for Codex. `old` means that the files or the port of this installation are different: run `groundcrew skill install`. |
 | `groundcrew skill show` | Prints the text of the skill. |
 
 Then say to your agent: "Give this task to Groundcrew."
@@ -310,9 +310,13 @@ Such an agent is an *own agent* (see `CONTEXT.md`). Now this needs macOS: the to
 | `send.sh wait JOB` | Waits for the end of a job, also during an update of Groundcrew. The exit code is 0 when it passed. |
 | `send.sh files JOB [FOLDER]` | Downloads the log, the reports and the films. |
 
-`GC_URL` is the address of the portal, when it is not `http://localhost:3200`. It can be only an
-address of this computer. `GC_TASK` is the name of the task, when it is not the repository and the
-branch. The scripts change nothing in the repository. A job gets all files that git does not ignore.
+The scripts use the address of the installation that ran `groundcrew skill install`, so you set
+nothing. `GC_URL` comes before it, for example `GC_URL=http://localhost:3300` for a second
+installation. Without the two (a skill that you copied by hand), it is `http://localhost:3200`. It
+can be only an address of this computer: with a different one the scripts stop, and send nothing.
+The keychain has one token for each address, so after a change of the port, connect again. `GC_TASK`
+is the name of the task, when it is not the repository and the branch. The scripts change nothing in
+the repository. A job gets all files that git does not ignore.
 
 `onboard.sh cli` and `skill install` tell the broker which versions are
 installed. The Start page of the portal shows them.

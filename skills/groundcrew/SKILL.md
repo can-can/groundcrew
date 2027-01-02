@@ -1,7 +1,7 @@
 ---
 name: groundcrew
 description: Use this skill when you want to use the connected services (Linear, Gmail and others), the Macs, the Linux machines or the artifacts of Groundcrew from this computer, for example to test uncommitted changes on iPhone and iPad Simulators, and when the person asks you to give a task to Groundcrew, to continue one, or to see its state or result.
-version: 2
+version: 3
 ---
 # Groundcrew
 
@@ -31,6 +31,11 @@ Run it in a background command: it waits for the person. Show the person the
 page and the code that it prints. The person compares the code, selects what you
 can use, and clicks Allow. If it says that the owner refused, tell the person
 that you are not connected, and do not try again before the person asks for it.
+
+`groundcrew skill install` saved the address of Groundcrew on this computer. When
+a script says that Groundcrew does not answer, or that you are not connected,
+look at the address in its text. If Groundcrew uses a different port now, run
+`groundcrew skill install` again, and then connect again.
 
 See what you can use now:
 

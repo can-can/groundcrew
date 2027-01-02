@@ -394,7 +394,7 @@ gc status
 gc skill install
 unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_ENV_FILES
 called "COMPOSE_FILE=$repo/compose.yml:$repo/compose.macos.yml for: $real status"
-called "COMPOSE_FILE=$repo/compose.yml:$repo/compose.macos.yml for: $real report-client --cli dev --skill 2 --skill-current 2"
+called "COMPOSE_FILE=$repo/compose.yml:$repo/compose.macos.yml for: $real report-client --cli dev --skill 3 --skill-current 3"
 not_called "=other"
 
 new_case "a compose file of the broker is not there"
@@ -420,7 +420,7 @@ for name in api.sh send.sh; do
   [ -x "$HOME/.claude/skills/groundcrew/$name" ] || fail "$name does not start"
 done
 [ ! -e "$HOME/.codex" ] || fail "the install made .codex"
-called "$real report-client --cli dev --skill 2 --skill-current 2"
+called "$real report-client --cli dev --skill 3 --skill-current 3"
 gc skill status
 eq "$out" "Claude Code: installed
 Codex: not installed" "status after the install"
@@ -455,18 +455,42 @@ gc skill status
 eq "$out" "Claude Code: installed
 Codex: installed" "status"
 
+new_case "skill: the address of the installation"
+mkdir "$HOME/.codex"
+gc skill install
+for program in .claude .codex; do
+  eq "$(cat "$HOME/$program/skills/groundcrew/address")" "http://localhost:3200" "the address for $program with no setting"
+done
+echo GC_PAGE_PORT=3300 >> "$repo/.env"
+gc skill status
+eq "$out" "Claude Code: old
+Codex: old" "status after a change of the port"
+gc skill install
+for program in .claude .codex; do
+  eq "$(cat "$HOME/$program/skills/groundcrew/address")" "http://localhost:3300" "the address for $program"
+done
+gc skill status
+eq "$out" "Claude Code: installed
+Codex: installed" "status after a second install"
+# The skill of a version before the address.
+rm "$HOME/.codex/skills/groundcrew/address"
+gc skill status
+eq "$out" "Claude Code: installed
+Codex: old" "status with no address"
+[ ! -e "$repo/skills/groundcrew/address" ] || fail "the address is in the repository"
+
 new_case "skill: the report has the version of the installed skill"
 gc skill install
 sed 's/^version: .*/version: 7/' "$src/skills/groundcrew/SKILL.md" > "$repo/skills/groundcrew/SKILL.md"
 in_work onboard.sh cli
-called "$real report-client --cli dev --skill 2 --skill-current 7"
+called "$real report-client --cli dev --skill 3 --skill-current 7"
 
 new_case "skill: the broker does not answer the report"
 echo 1 > "$FAKE_DOCKER/report_exit"
 gc skill install
 eq "$code" 0 "exit code of skill install"
 eq "$(cat "$tmp/err")" "" "stderr of skill install"
-called "$real report-client --cli dev --skill 2 --skill-current 2"
+called "$real report-client --cli dev --skill 3 --skill-current 3"
 in_work onboard.sh cli
 eq "$code" 0 "exit code of cli"
 eq "$(cat "$tmp/err")" "" "stderr of cli"
@@ -482,7 +506,7 @@ done
 
 new_case "skill: the front matter of the file"
 eq "$(sed -n '1p;/^---$/=' "$repo/skills/groundcrew/SKILL.md" | head -n 2 | tr '\n' ' ')" "--- 1 " "the first line"
-for line in "name: groundcrew" "description: " "version: 2"; do
+for line in "name: groundcrew" "description: " "version: 3"; do
   sed -n '2,/^---$/p' "$repo/skills/groundcrew/SKILL.md" | grep -q "^$line" || fail "no line \"$line\""
 done
 
@@ -496,7 +520,7 @@ eq "$out" "The command groundcrew is installed: $bin/groundcrew" "the output"
 eq "$(stat -c %a "$bin/groundcrew")" 755 "the mode"
 eq "$(cat "$bin/groundcrew")" "#!/bin/sh
 exec sh \"$repo/scripts/groundcrew\" \"\$@\"" "the launcher"
-called "$real report-client --cli dev --skill  --skill-current 2"
+called "$real report-client --cli dev --skill  --skill-current 3"
 touch -d "2001-02-03 04:05:06" "$bin/groundcrew"
 time_before="$(stat -c %Y "$bin/groundcrew")"
 in_work onboard.sh cli
@@ -520,7 +544,7 @@ new_case "cli: the report has the commit of Groundcrew"
 git -C "$repo" init -q
 git -C "$repo" commit -q --allow-empty -m one
 in_work onboard.sh cli
-called "$real report-client --cli $(git -C "$repo" rev-parse --short HEAD) --skill  --skill-current 2"
+called "$real report-client --cli $(git -C "$repo" rev-parse --short HEAD) --skill  --skill-current 3"
 
 new_case "cli: only \$HOME/bin is in the PATH"
 mkdir -p "$HOME/.local/bin" "$HOME/bin"

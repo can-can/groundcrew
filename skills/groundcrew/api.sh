@@ -13,8 +13,9 @@
 # The token is only in the keychain of macOS. It goes to the other programs on their
 # stdin: it is in no argument, no file and no output of this script.
 #
-# Settings: GC_URL (http://localhost:3200), GC_TASK (the name of the task; the default
-# is the repository and the branch of this folder).
+# Settings: GC_URL (the address of Groundcrew; the default is the one in the file "address"
+# of this folder, from "groundcrew skill install", or http://localhost:3200), GC_TASK (the
+# name of the task; the default is the repository and the branch of this folder).
 #
 # Exit codes: 1 Groundcrew refused the request, 2 wrong usage, 3 Groundcrew did not answer.
 { set +x; } 2>/dev/null # no trace with the token
@@ -23,14 +24,26 @@ set -u
 die() { echo "api.sh: $2" >&2; exit "$1"; }
 usage() { sed -n '3,/^$/p' "$0" | sed '/^set\|^{/,$d; s/^# \{0,1\}//' >&2; exit 2; }
 
-base="${GC_URL:-http://localhost:3200}"
+saved="$(dirname "$0")/address"
+wrong="GC_URL must be http://localhost:PORT"
+port_hint="If Groundcrew uses a different port, run: groundcrew skill install. Or set GC_URL=http://localhost:PORT."
+if [ -n "${GC_URL:-}" ]; then
+  base="$GC_URL"
+  port_hint="The address is from GC_URL. If Groundcrew uses a different port, correct GC_URL."
+elif [ -e "$saved" ]; then
+  base="$(cat "$saved")"
+  wrong="the address in $saved must be http://localhost:PORT. To correct it, run: groundcrew skill install"
+else
+  base=http://localhost:3200
+fi
 base="${base%/}"
 # The token goes only to this computer.
 port="${base##*:}"
 case "$base" in
-  "http://localhost:$port" | "http://127.0.0.1:$port") case "$port" in "" | *[!0-9]*) die 2 "GC_URL must be http://localhost:PORT" ;; esac ;;
-  *) die 2 "GC_URL must be http://localhost:PORT" ;;
+  "http://localhost:$port" | "http://127.0.0.1:$port") case "$port" in "" | *[!0-9]*) die 2 "$wrong" ;; esac ;;
+  *) die 2 "$wrong" ;;
 esac
+no_answer() { die 3 "Groundcrew does not answer at $base. Start it, then try again. $port_hint"; }
 
 # ---- The keychain ----
 
@@ -86,7 +99,7 @@ connect() {
   agent="$(printf '%s' "${1:-Claude Code}" | tr -d '"\\\000-\037\177')"
   token="$(read_token)" || token=""
   if [ -n "$token" ]; then
-    status="$(with_token -o /dev/null -w '%{http_code}' -H "X-Groundcrew-Task: connect" "$base/v1/me")" || die 3 "Groundcrew does not answer at $base. Start it, then try again."
+    status="$(with_token -o /dev/null -w '%{http_code}' -H "X-Groundcrew-Task: connect" "$base/v1/me")" || no_answer
     case "$status" in
       200) echo "$agent is connected already. What it can use: api.sh GET /v1/me"; return ;;
       403) echo "$agent is connected already, but the owner permitted nothing. The owner can turn things on at $base/#tools and $base/#machines"; return ;;
@@ -96,7 +109,7 @@ connect() {
   answer="$(printf '{"agent":"%s"}' "$agent" | access)" || code=$?
   case "$code" in
     0) ;;
-    3) die 3 "Groundcrew does not answer at $base. Start it, then try again." ;;
+    3) no_answer ;;
     *) die 1 "Groundcrew refused the request: $(field "$answer" error)" ;;
   esac
   secret="$(field "$answer" secret)"
@@ -165,13 +178,13 @@ esac
 
 need_keychain
 token="$(read_token)" || token=""
-[ -n "$token" ] || die 1 "this agent is not connected to Groundcrew. Ask the owner, then run: api.sh connect"
+[ -n "$token" ] || die 1 "this agent is not connected to Groundcrew at $base. Ask the owner, then run: api.sh connect. $port_hint"
 # A file that is half there must not look complete.
 to="$tmp/body"
 [ -z "$out" ] || to="$out.part"
 status="$(with_token -g -X "$method" -H "X-Groundcrew-Task: $(task_name)" -o "$to" -w '%{http_code}' "$@" "$base$path")" || {
   [ -z "$out" ] || rm -f "$to"
-  die 3 "Groundcrew did not answer at $base."
+  no_answer
 }
 case "$status" in
   2*) if [ -n "$out" ]; then mv "$to" "$out"; else cat "$to" 2>/dev/null; fi ;;

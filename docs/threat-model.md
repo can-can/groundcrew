@@ -951,7 +951,9 @@ What protects it:
   ends it at the next request. It ends also after 30 days with no request. It is not valid for the
   portal, the run API or the API of the sandboxes.
 - **The token is in the keychain.** `api.sh` gives it to `security` and to `curl` by standard input:
-  it is in no argument, no file and no output. `api.sh` sends it only to this computer.
+  it is in no argument, no file and no output. `api.sh` sends it only to this
+  computer: it checks the address from `GC_URL` and the one that `groundcrew skill install` saved (the
+  file `address` of the skill) in the same way, before it reads the token.
 - **No web page can call the API.** A request with `Origin` or `Sec-Fetch-Site` gets `403`, before
   the broker looks at the token. A name other than `localhost` gets `421` (DNS rebinding). The
   API sends no CORS header.
