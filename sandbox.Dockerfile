@@ -110,12 +110,13 @@ ENV DO_NOT_TRACK=1 \
     NPM_CONFIG_FUND=false \
     NPM_CONFIG_AUDIT=false
 
-# Agents use python3, file, unzip, xxd and ss (iproute2) with no look if they are there. A missing one
-# costs more than a second try: the next commands of the same line run with the old file.
+# Agents use python3, Pillow (python3-pil), file, zip, unzip, xxd and ss (iproute2) with no look if they
+# are there. A missing one costs more than a second try: the next commands of the same line run with
+# the old file, or with none.
 # No pip: the network rules of a sandbox do not permit PyPI by default.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client ripgrep procps jq less bash \
-    ffmpeg webp bc python3 file unzip xxd iproute2 \
+    ffmpeg webp bc python3 python3-pil file zip unzip xxd iproute2 \
     chromium fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/*
 

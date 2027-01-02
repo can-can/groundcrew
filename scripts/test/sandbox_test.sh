@@ -7,11 +7,26 @@
 #                                   so no image comes out without one of the programs
 #   sandbox_test.sh --each-missing  as root: hides one program after the other, and looks
 #                                   that the test fails with its name, and only with this
+#                                   and the programs that need it
 #
-# The test files are here as text: a check needs no other program of the list.
+# The test files are here as text. Only the checks in "needs" use another program of the list.
 set -u
 
-programs="python3 file unzip xxd ss gh"
+programs="python3 pillow file zip unzip xxd ss gh"
+# needs PROGRAM: the other program of the list that its check uses.
+needs() {
+  case "$1" in
+    pillow) echo python3 ;;
+    zip) echo unzip ;;
+  esac
+}
+# place PROGRAM: its file. Pillow is a library: the folder that python3 imports as PIL.
+place() {
+  case "$1" in
+    pillow) python3 -c 'import os, PIL; print(os.path.dirname(PIL.__file__))' ;;
+    *) command -v "$1" ;;
+  esac
+}
 png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC"
 zip="UEsDBBQAAAAIAAAAIQBFs53uCgAAABkAAAAFAAAAYS50eHRLLkotV0jGJLgAUEsBAhQAFAAAAAgAAAAhAEWzne4KAAAAGQAAAAUAAAAAAAAAAAAAAAAAAAAAAGEudHh0UEsFBgAAAAABAAEAMwAAAC0AAAAAAA=="
 
@@ -28,10 +43,27 @@ open("text", "w").write(text.replace("old", name))' || return 1
   [ "$(cat text)" = "the new text" ] || { echo "the file did not change"; return 1; }
   ! python3 -m pip --version >/dev/null 2>&1 || { echo "pip is there"; return 1; }
 }
+# An agent changes the size of a screenshot and saves it in a smaller format.
+check_pillow() {
+  echo "$png" | base64 -d > in.png
+  python3 -c '
+from PIL import Image
+picture = Image.open("in.png").convert("RGB").resize((40, 30))
+for name, kind in ("out.jpg", "JPEG"), ("out.webp", "WEBP"):
+    picture.save(name)
+    saved = Image.open(name)
+    saved.load()
+    assert (saved.format, saved.size) == (kind, (40, 30)), (name, saved.format, saved.size)'
+}
 check_file() {
   echo "$png" | base64 -d > picture
   file picture | tee out
   grep -q "PNG image data, 1 x 1" out
+}
+check_zip() {
+  mkdir from to && echo "first" > from/a.txt && echo "second" > from/b.txt || return 1
+  (cd from && zip -q ../two.zip a.txt b.txt) && unzip -q two.zip -d to || return 1
+  [ "$(cat to/a.txt)" = first ] && [ "$(cat to/b.txt)" = second ]
 }
 check_unzip() {
   echo "$zip" | base64 -d > a.zip
@@ -83,12 +115,13 @@ case "${1:-}" in
   --each-missing)
     bad=0
     for p in $programs; do
-      path="$(command -v "$p")" || { echo "FAIL: $p is not in the image"; exit 1; }
+      path="$(place "$p")" || { echo "FAIL: $p is not in the image"; exit 1; }
       mv "$path" "$path.hidden"
       if out="$(sh "$0")"; then code=0; else code=$?; fi
       mv "$path.hidden" "$path"
+      want="$(for q in $programs; do [ "$q" != "$p" ] && [ "$(needs "$q")" != "$p" ] || echo "$q"; done)"
       names="$(printf '%s\n' "$out" | sed -n 's/^FAIL \([^:]*\):.*/\1/p')"
-      if [ "$code" = 1 ] && [ "$names" = "$p" ]; then
+      if [ "$code" = 1 ] && [ "$names" = "$want" ]; then
         echo "ok: without $p the test ends with 1 and says: $(printf '%s\n' "$out" | grep ^FAIL)"
       else
         echo "FAIL: without $p the test ended with $code and said: $out"
