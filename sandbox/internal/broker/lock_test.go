@@ -89,6 +89,16 @@ func (f *fakeWakePlatform) Wake(_ context.Context, k key.Key, ev WakeEvent) erro
 	return nil
 }
 
+// quickPassphrases makes the work for a passphrase small: with the strength of the product,
+// each try takes some seconds with the race detector. TestTheStrengthOfTheProduct in
+// secretstore uses the real strength.
+func quickPassphrases(t *testing.T) {
+	t.Helper()
+	old := secretstore.ScryptWorkFactor
+	secretstore.ScryptWorkFactor = 10
+	t.Cleanup(func() { secretstore.ScryptWorkFactor = old })
+}
+
 func newLockFix(t *testing.T, prep func(f *lockFix)) *lockFix {
 	t.Helper()
 	dir := t.TempDir()
@@ -313,6 +323,7 @@ func TestLockOuterRestartTimeoutAndHostError(t *testing.T) {
 // Scenarios 11, 12, 13, 14: Passphrase length check, insecure HTTP refusal,
 // exponential backoff (1m, 2m, 4m, 8m, 15m cap) persisted across broker restarts.
 func TestLockPassphraseSetupBackoffAndInsecureHTTP(t *testing.T) {
+	quickPassphrases(t)
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -691,6 +702,7 @@ func TestLockRotationFaultKeepsTheNewKey(t *testing.T) {
 // The move to a passphrase stopped before it changed a secret, and only the broker
 // started again. The file with the wrapped key must not lock the store later.
 func TestLockPassphraseMoveThatDidNotStart(t *testing.T) {
+	quickPassphrases(t)
 	f, _ := upgradeFix(t)
 	other, err := secretstore.GenerateKey()
 	must(t, err)
@@ -709,9 +721,7 @@ func TestLockPassphraseMoveThatDidNotStart(t *testing.T) {
 
 // Many requests at the same time do not get more tries than one after the other.
 func TestLockTriesAtTheSameTime(t *testing.T) {
-	old := secretstore.ScryptWorkFactor
-	secretstore.ScryptWorkFactor = 10
-	defer func() { secretstore.ScryptWorkFactor = old }()
+	quickPassphrases(t)
 	f := newLockFix(t, nil)
 	must(t, f.lock.SetupPassphrase("a fake passphrase"))
 	f.powerLoss()

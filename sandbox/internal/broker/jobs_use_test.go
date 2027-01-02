@@ -2,9 +2,11 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +247,144 @@ func TestAJobThatUsesAllProcesses(t *testing.T) {
 	})
 	if code != 1 || got.fault != faultProcLimit || !got.own || got.detail != "100 processes at the start, 990 at the most, the limit is 1000" {
 		t.Fatalf("exit %d, %+v, %+v, log:\n%s", code, got, jr.use, log.String())
+	}
+}
+
+// longPauses makes each pause of the measuring loop 10 minutes long, so a job that waits
+// for the end of a pause hangs. left gives the processes of the loops (the loop and its
+// pause) that still run. The other parts of the broker that sleep for 1 second do not
+// have the token of the job.
+func longPauses(t *testing.T, home string) (conn dockerConn, left func() []string) {
+	t.Helper()
+	bin := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(bin, "sleep"), []byte(`#!/bin/sh
+[ "$*" = 1 ] && [ -n "${GH_TOKEN+x}" ] || exec /bin/sleep "$@"
+echo "$$ $PPID" >> "$HOME/pauses"
+exec /bin/sleep 600
+`), 0o755))
+	return dockerConn{localConn{home}, "export PATH='" + bin + "':\"$PATH\"\n"}, func() []string {
+		b, _ := os.ReadFile(filepath.Join(home, "pauses"))
+		return slices.DeleteFunc(strings.Fields(string(b)), func(pid string) bool {
+			// A process that ended has no command line, also before its parent knows it.
+			line, _ := os.ReadFile("/proc/" + pid + "/cmdline")
+			return !strings.Contains(string(line), "sleep\x00600") && !strings.Contains(string(line), "/gc-jobs/run/")
+		})
+	}
+}
+
+// The measuring stops at once when the command ends, and no process of it stays: also
+// not after a cancel, after a new start of the broker, or for a job that no broker follows.
+func TestTheMeasuringStopsAtOnce(t *testing.T) {
+	// The command runs on until the loop is in a pause and the file go-on is there.
+	const cmd = `until kill -0 $(tail -n 1 "$HOME/pauses" 2>/dev/null) 2>/dev/null; do sleep 0.05; done
+touch "$HOME/started"; until [ -e "$HOME/go-on" ]; do sleep 0.05; done; exit 1`
+	const id = "0123456789abcdef"
+	type fix struct {
+		home string
+		conn dockerConn
+		mk   func(id, issue, cmd string) *jobRun
+		log  strings.Builder
+	}
+	goOn := func(f *fix) { must(t, os.WriteFile(filepath.Join(f.home, "go-on"), nil, 0o644)) }
+	// run calls then when the command runs, and gives the end of the job.
+	run := func(f *fix, jr *jobRun, then func(cancel context.CancelFunc)) (int, error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		over, told := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(told)
+			for {
+				if _, err := os.Stat(filepath.Join(f.home, "started")); err == nil {
+					then(cancel)
+					return
+				}
+				select {
+				case <-over:
+					return
+				case <-time.After(20 * time.Millisecond):
+				}
+			}
+		}()
+		code, err := runJobOnConn(ctx, f.conn, jr, &f.log)
+		close(over)
+		<-told
+		return code, err
+	}
+	// leave is a stop of the broker: the job stays.
+	leave := func(t *testing.T, f *fix) {
+		t.Helper()
+		jr := f.mk(id, "i1", cmd)
+		jr.keep = true
+		if _, err := run(f, jr, func(cancel context.CancelFunc) { cancel() }); !errors.Is(err, errJobLeft) {
+			t.Fatalf("error %v, log:\n%s", err, f.log.String())
+		}
+	}
+	for name, do := range map[string]func(t *testing.T, f *fix){
+		"the command ends": func(t *testing.T, f *fix) {
+			jr := f.mk(id, "i1", cmd)
+			code, err := run(f, jr, func(context.CancelFunc) { goOn(f) })
+			if err != nil || code != 1 {
+				t.Fatalf("exit %d, error %v, log:\n%s", code, err, f.log.String())
+			}
+			if jr.use == nil || !jr.use.ran || len(jr.use.disks) != 1 {
+				t.Fatalf("the numbers did not come: %+v", jr.use)
+			}
+		},
+		"a cancel": func(t *testing.T, f *fix) {
+			jr := f.mk(id, "i1", cmd)
+			code, err := run(f, jr, func(cancel context.CancelFunc) { jr.cancelled.Store(true); cancel() })
+			if err != nil || code != 143 {
+				t.Fatalf("exit %d, error %v, log:\n%s", code, err, f.log.String())
+			}
+		},
+		"a new start of the broker": func(t *testing.T, f *fix) {
+			leave(t, f)
+			jr := f.mk(id, "i1", cmd)
+			jr.keep, jr.resumed = true, true
+			code, err := run(f, jr, func(context.CancelFunc) { goOn(f) })
+			if err != nil || code != 1 || jr.use == nil {
+				t.Fatalf("exit %d, error %v, numbers %+v, log:\n%s", code, err, jr.use, f.log.String())
+			}
+		},
+		"a job that no broker follows": func(t *testing.T, f *fix) {
+			leave(t, f)
+			jr := f.mk("1123456789abcdef", "i2", "true")
+			jr.alone = true
+			if code, err := run(f, jr, func(context.CancelFunc) {}); err != nil || code != 0 {
+				t.Fatalf("exit %d, error %v, log:\n%s", code, err, f.log.String())
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, mk := vmJobFixture(t)
+			conn, left := longPauses(t, home)
+			do(t, &fix{home: home, conn: conn, mk: mk})
+			end := time.Now().Add(30 * time.Second)
+			for len(left()) > 0 && time.Now().Before(end) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if pids := left(); len(pids) > 0 {
+				t.Fatalf("processes of the measuring still run: %v", pids)
+			}
+		})
+	}
+}
+
+// A stop can come directly after the start, before the process of the pause is ready for
+// a signal.
+func TestTheMeasuringStopsDirectlyAfterItsStart(t *testing.T) {
+	home := t.TempDir()
+	conn, left := longPauses(t, home)
+	script := "_vm_active() { :; }\n" + vmUse() + `
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  _use_start; _use_stop
+  [ -n "$_use" ] || { echo "stop $i gave no numbers"; exit 1; }
+done`
+	out, err := conn.Run(context.Background(), "export GH_TOKEN=x; /bin/bash -c "+shellQuote(script), nil)
+	if err != nil || len(out) > 0 {
+		t.Fatalf("error %v: %s", err, out)
+	}
+	if pids := left(); len(pids) > 0 {
+		t.Fatalf("processes of the measuring still run: %v", pids)
 	}
 }

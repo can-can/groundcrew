@@ -35,6 +35,12 @@ var (
 // says "fork" on stderr, and bash 3.2 also ends: the line comes from the trap. bash 3.2
 // runs this trap only in a shell of "( )", not in one of "<( )".
 //
+// The loop sleeps in the background and waits for that (_z): bash runs a trap only after
+// a command in the foreground ends, but at once during "wait". So _use_stop does not wait
+// for the end of the second. The second "wait" is for the sleep that the trap ended: no
+// process stays. The signal for the sleep is KILL: a process that started a moment ago
+// still has the traps of its shell, and a TERM is lost.
+//
 // _use_end runs after the command and before the clean-up. Only when the disk was almost
 // full, it finds how much of the used space is of this job (_use_files, and Docker on a
 // Linux machine). Each question has a time limit, and a number that is not known stays
@@ -53,11 +59,15 @@ _use_read() {
   [ -z "$(_vm_active)" ] || _o=1
 }
 _use_loop() {
-  _s1=; _s2=; _l1=; _l2=; _p0=; _pm=; _o=0; _t=0; _q=
+  _s1=; _s2=; _l1=; _l2=; _p0=; _pm=; _o=0; _t=0; _q=; _z=
   trap 'echo "use others=$_o tight=$_t procs=$_p0:$_pm disk1=$_s1:$_l1 disk2=$_s2:$_l2"' EXIT
-  trap '_q=1' TERM
+  trap '_q=1; [ -z "$_z" ] || kill -9 "$_z" 2>/dev/null' TERM
   _use_read; echo "pid $(exec sh -c 'echo $PPID')"
-  while [ -z "$_q" ] && kill -0 $$ 2>/dev/null; do sleep 1 >/dev/null; _use_read; done
+  while [ -z "$_q" ] && kill -0 $$ 2>/dev/null; do
+    sleep 1 >/dev/null 2>&1 & _z=$!
+    { [ -z "$_q" ] || kill -9 "$_z"; wait "$_z"; [ -z "$_q" ] || wait "$_z"; } 2>/dev/null
+    _z=; _use_read
+  done
 }
 _use_start() {
   _use=; exec 8< <( (_use_loop) 2>&1 </dev/null)

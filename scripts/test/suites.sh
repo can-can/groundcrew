@@ -133,7 +133,9 @@ run() {
     others) in_go sh -c 'go test $(go list ./... | grep -v "internal/broker$")' ;;
     portal) in_node "npm run check" ;;
     pages) pages ;;
-    race) in_go go test -race ./... ;;
+    # The limit is for each package. The default of go (10 minutes) is too near to the
+    # time of the broker package on a slow computer.
+    race) in_go go test -race -timeout 20m ./... ;;
     mesh) in_mesh sh -c 'l=$(gofmt -l .); [ -z "$l" ] || { gofmt -d .; echo "gofmt: these files need a format: $l"; exit 1; }; go vet ./... && go run "$1" ./... && go test -race ./...' mesh "$govulncheck" ;;
   esac
 }

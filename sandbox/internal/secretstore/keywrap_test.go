@@ -19,6 +19,39 @@ func fastScrypt(t *testing.T) {
 	})
 }
 
+// The other tests make the work small. This one has the strength that a person gets.
+func TestTheStrengthOfTheProduct(t *testing.T) {
+	key, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := GenerateRecoveryCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, secret, factor string
+		wrap                 func([]byte, string) ([]byte, error)
+		unwrap               func([]byte, string) ([]byte, error)
+	}{
+		{"passphrase", "correct horse battery", "18", WrapWithPassphrase, UnwrapWithPassphrase},
+		{"recovery code", code, "15", WrapWithRecoveryCode, UnwrapWithRecoveryCode},
+	} {
+		wrapped, err := c.wrap(key, c.secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The second line of an age file: "-> scrypt <salt> <work factor>".
+		head := strings.Fields(strings.SplitN(string(wrapped), "\n", 3)[1])
+		if len(head) != 4 || head[1] != "scrypt" || head[3] != c.factor {
+			t.Errorf("%s: the file says %q, want the work factor %s", c.name, head, c.factor)
+		}
+		if got, err := c.unwrap(wrapped, c.secret); err != nil || !bytes.Equal(got, key) {
+			t.Errorf("%s: unwrap = %v, match=%t", c.name, err, bytes.Equal(got, key))
+		}
+	}
+}
+
 func TestPassphraseWrapAndValidation(t *testing.T) {
 	fastScrypt(t)
 	key, err := GenerateKey()

@@ -207,6 +207,7 @@ func TestOnboardingProgramCheckRunsAgain(t *testing.T) {
 // No sandbox can start while the secret store is locked. That is no fault: the check
 // starts when the store is open.
 func TestTheProgramCheckWaitsForTheSecretStore(t *testing.T) {
+	quickPassphrases(t)
 	f, l := newOnboardingFix(t, checkGood), newLockFix(t, nil)
 	c, fs, _ := newProgramCheck(t, func(conn *ws.Conn) {
 		siOut(conn, wire.Stdout, "GCCHECK OK claude 2\nGCCHECK OK codex 1\n")
