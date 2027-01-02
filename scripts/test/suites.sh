@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# suites.sh [SUITE...]: runs the full tests of this repository in containers, and
-# prints one line for each suite and the failures. With no name, it runs all:
+# suites.sh [all | SUITE...]: runs the full tests of this repository in containers, and
+# prints one line for each suite and the failures. The suites are:
 #
 #   lint     gofmt, staticcheck, govulncheck
 #   scripts  the tests of the install, update and join scripts, the small programs of
@@ -12,6 +12,10 @@
 #   pages    the browser checks of the portal
 #   race     all Go tests with the race detector
 #   mesh     the module meshhost
+#
+# With no name, it skips a suite when the branch changed none of its files
+# (suite-files.txt), and says so in the line of the suite. In doubt, it runs all. "all"
+# and names skip nothing: CI and the release give names.
 #
 # It needs only bash and Docker. The logs and the pictures of the portal go to
 # $GC_ARTIFACTS (a job of linux-run gives this folder), or to a new folder. The exit
@@ -33,10 +37,60 @@ page_image="mcr.microsoft.com/playwright:v$playwright-noble"
 # machine can run the same script.
 label="gc-tests-${GC_JOB_ID:-$$}"
 
+# files SUITE: the files and folders that a suite uses, one on each line.
+files() { awk -v suite="$1" '$1 == suite { print $2 }' "$repo/scripts/test/suite-files.txt"; }
+# mounts SUITE: the options that give a container only these files.
+mounts() {
+  local path
+  mounts=()
+  while read -r path; do mounts+=(-v "$repo/$path":"/r/$path"); done < <(files "$1")
+}
+
+# find_base finds $base, the commit of origin/main on which the branch starts. $why is the
+# reason to run all suites, or empty.
+find_base() {
+  local changes path
+  base='' why=''
+  if ! changes="$(git -C "$repo" status --porcelain --untracked-files=all 2>/dev/null)"; then
+    why="git cannot read the repository"
+  elif [ -n "$changes" ]; then
+    why="there are changes with no commit"
+  elif [ "$(git -C "$repo" rev-parse --is-shallow-repository)" != false ]; then
+    why="the history is not complete"
+  elif ! base="$(git -C "$repo" merge-base refs/remotes/origin/main HEAD 2>/dev/null)"; then
+    why="git finds no common commit with origin/main"
+  elif [ "$base" = "$(git -C "$repo" rev-parse HEAD)" ]; then
+    why="this commit is on origin/main"
+  else
+    while read -r path; do
+      [ -n "$why" ] || same "$path" || why="a commit changes $path"
+    done < <(files all)
+  fi
+}
+# same PATH...: true when no commit after $base touched these files. It looks at each
+# commit, and not only at the two ends. An old origin/main gives an older base, so more
+# commits: then more suites can run, but never fewer.
+same() {
+  local touched
+  touched="$(
+    set -o pipefail
+    git -C "$repo" rev-list "$base..HEAD" |
+      git -C "$repo" --literal-pathspecs diff-tree --stdin -m -r --root --no-commit-id --name-only -- "$@"
+  )" && [ -z "$touched" ]
+}
+# skipped SUITE: true, with a line for the output, when the suite has nothing new to test.
+skipped() {
+  local path list=()
+  [ -n "$base" ] && [ -z "$why" ] || return 1
+  while read -r path; do list+=("$path"); done < <(files "$1")
+  [ "${#list[@]}" -gt 0 ] && same "${list[@]}" || return 1
+  echo "$1 skipped: no change in its files since $base"
+}
+
 # On Linux the files are not of root, the user in the container. Then git gives go no
 # information about the commit, and "go list" fails without this flag.
 in_go() { docker run --init --rm --name "$label-go" -e GOFLAGS=-buildvcs=false -v "$repo":/r -w /r/sandbox -v gc-gomod:/go/pkg/mod -v gc-gocache:/root/.cache/go-build "$go_image" "$@"; }
-in_mesh() { docker run --init --rm --name "$label-go" -e GOFLAGS=-buildvcs=false -v "$repo":/r -w /r/sandbox/meshhost -v gc-gomod:/go/pkg/mod -v gc-gocache127:/root/.cache/go-build "$mesh_image" "$@"; }
+in_mesh() { mounts mesh; docker run --init --rm --name "$label-go" -e GOFLAGS=-buildvcs=false "${mounts[@]}" -w /r/sandbox/meshhost -v gc-gomod:/go/pkg/mod -v gc-gocache127:/root/.cache/go-build "$mesh_image" "$@"; }
 
 # part NAME COMMAND...: runs one part of a suite, with its own log.
 part() {
@@ -63,10 +117,15 @@ parts() {
 }
 
 # sandbox_image builds the public part of the sandbox image, and uses its programs with
-# the rights of an agent: no root, no capabilities, no network.
+# the rights of an agent: no root, no capabilities, no network. The build gets only the
+# files of suite-files.txt.
 sandbox_image() {
-  local image="$label-sandbox" code=0
-  docker build --target public -t "$image" -f "$repo/sandbox.Dockerfile" "$repo" || return 1
+  local image="$label-sandbox" code=0 context
+  context="$(mktemp -d)" || return 1
+  (set -o pipefail; files scripts/sandbox-image | tar -C "$repo" -cf - -T - | tar -C "$context" -xpf -) &&
+    docker build --target public -t "$image" -f "$context/sandbox.Dockerfile" "$context" || code=1
+  rm -rf "${context:?}"
+  [ "$code" = 0 ] || return 1
   local test=(-v "$repo/scripts/test/sandbox_test.sh":/sandbox_test.sh:ro --network none "$image" sh /sandbox_test.sh)
   docker run --rm --cap-drop ALL --security-opt no-new-privileges "${test[@]}" &&
     docker run --rm --user 0 "${test[@]}" --each-missing || code=1
@@ -102,18 +161,22 @@ scripts() {
   part skill-bash32 "${on[@]}" bash:3.2 bash -c 'apk add -q git nodejs curl; ln -sf /usr/local/bin/bash /bin/sh; node --test /gc/scripts/test/skill_test.mjs' &
   part join "${on[@]}" --network none bash:3.2 bash /gc/scripts/test/join_test.sh &
   part join-linux "${on[@]}" --network none bash:3.2 bash /gc/scripts/test/join_linux_test.sh &
-  part sandbox-image sandbox_image &
+  [ -n "$no_image" ] || part sandbox-image sandbox_image &
   part unlock "${on[@]}" --network none alpine:3 sh /gc/scripts/test/unlock_test.sh &
   # shellcheck disable=SC2016
   part unlock-bash32 "${on[@]}" --network none bash:3.2 bash -c 'ln -sf /usr/local/bin/bash /bin/sh; sh /gc/scripts/test/unlock_test.sh' &
+  part suites "${on[@]}" bash:3.2 bash -c 'apk add -q git && bash /gc/scripts/test/suites_test.sh' &
   part check in_go sh -c 'apt-get -qq update && apt-get -qq install -y jq python3 && sh ../scripts/test/check_test.sh' &
   part shellcheck "${on[@]}" -w /gc "koalaman/shellcheck:v$shellcheck" -S warning "${shell_files[@]}" &
   parts
 }
 
-# in_node runs a command in the folder of the portal.
+# in_node runs a command in the folder of the portal. The build writes into dist.
 in_node() {
-  docker run --init --rm -v "$repo":/r -v gc-npm:/root/.npm -w /r/portal "$node_image" sh -c "npm ci --ignore-scripts --no-audit --no-fund --silent && $1"
+  local dist="sandbox/internal/broker/page/dist"
+  mounts "$suite"
+  mkdir -p "$repo/$dist"
+  docker run --init --rm "${mounts[@]}" -v "$repo/$dist":"/r/$dist" -v gc-npm:/root/.npm -w /r/portal "$node_image" sh -c "npm ci --ignore-scripts --no-audit --no-fund --silent && $1"
 }
 # run.js divides the checks into parts and runs them at the same time.
 pages() {
@@ -138,12 +201,20 @@ run() {
   esac
 }
 
-[ $# -gt 0 ] || set -- lint scripts broker others portal pages race mesh
+base='' why=''
+if [ $# = 0 ]; then
+  find_base
+  [ -z "$why" ] || echo "all suites run: $why"
+fi
+[ $# -gt 0 ] && [ "$*" != all ] || set -- lint scripts broker others portal pages race mesh
 for suite in "$@"; do
   case "$suite" in lint | scripts | broker | others | portal | pages | race | mesh) ;; *) echo "suites: no suite $suite" >&2; exit 2 ;; esac
 done
 failed=0
 for suite in "$@"; do
+  skipped "$suite" && continue
+  no_image=''
+  [ "$suite" != scripts ] || ! skipped scripts/sandbox-image || no_image=yes
   start=$(date +%s)
   run "$suite" > "$out/$suite.log" 2>&1
   code=$?

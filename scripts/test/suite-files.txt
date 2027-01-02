@@ -1,0 +1,43 @@
+# The files that a suite uses, one path (a file or a folder) on each line. Only
+# scripts/test/suites.sh reads this list. With no suite name, it skips a suite of this
+# list when no commit of the branch touched one of its files. A suite with no line here
+# always runs.
+#
+# A suite of this list sees only its files: the others are not in its containers or its
+# build. So when a suite does not find a file of the repository, add the file here.
+
+# A change in one of these files runs all suites: the tests, and their versions.
+all scripts/test/suites.sh
+all scripts/test/suite-files.txt
+all sandbox/Makefile
+
+portal portal
+
+pages portal
+pages sandbox/pagecheck
+
+mesh sandbox/meshhost
+mesh sandbox/go.mod
+mesh sandbox/internal/hostcmd
+mesh sandbox/internal/hostlink
+mesh sandbox/internal/ws
+
+# The part of the suite "scripts" that builds the sandbox image.
+scripts/sandbox-image sandbox.Dockerfile
+scripts/sandbox-image .dockerignore
+scripts/sandbox-image LICENSE
+scripts/sandbox-image NOTICE
+scripts/sandbox-image scripts/licenses.sh
+scripts/sandbox-image scripts/test/sandbox_test.sh
+scripts/sandbox-image sandbox/gh-wrapper.sh
+scripts/sandbox-image sandbox/go.mod
+scripts/sandbox-image sandbox/go.sum
+scripts/sandbox-image sandbox/cmd/audio-mcp
+scripts/sandbox-image sandbox/cmd/gc-task
+scripts/sandbox-image sandbox/cmd/macos-run
+scripts/sandbox-image sandbox/cmd/mobbin-mcp
+scripts/sandbox-image sandbox/cmd/usage
+scripts/sandbox-image sandbox/cmd/web-fetch
+scripts/sandbox-image sandbox/internal/mcpserver
+scripts/sandbox-image sandbox/internal/tasktool
+scripts/sandbox-image sandbox/internal/testplan

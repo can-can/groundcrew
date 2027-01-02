@@ -45,7 +45,8 @@ Run Go only in a container, not on the computer of a person.
 | `sandbox/meshhost/` | `make -C sandbox mesh-check` |
 | `scripts/` | The files in `scripts/test/`. The first lines of each file have its command |
 | The keys: `lock*.go`, `lib-unlock.sh`, `lib-host.sh`, the volumes in `compose.yml` | Also `scripts/test/unlock_real.sh` (real containers and power cuts, Linux job), `scripts/test/container_real.sh` (the same with the repository in a container, Linux job) and `scripts/test/keychain_real.sh` (real keychain, macOS job) |
-| All of them | `bash scripts/test/suites.sh`, or with names: `lint scripts broker others portal pages race mesh` |
+| The full tests | `bash scripts/test/suites.sh`. It skips a suite when the branch changed none of its files |
+| All suites, or some | `bash scripts/test/suites.sh all`, or with names: `lint scripts broker others portal pages race mesh`. It skips nothing |
 
 To run only some browser checks in the sandbox, give a regular expression for
 their names, for example `ONLY='^setup-' node sandbox/pagecheck/run.js`.
@@ -64,6 +65,18 @@ GitHub (about 1 minute). A new script goes into `scripts/test/shellcheck.txt`.
 For commands that need Docker, send a Linux job from the sandbox:
 
     linux-run submit -C . --timeout 90m -- bash scripts/test/suites.sh
+
+With no name, `portal`, `pages`, `mesh` and the sandbox image (a part of `scripts`) can be
+skipped. `scripts/test/suite-files.txt` has the files of each one. The line of a skipped suite
+has the commit of `main` that it was compared with:
+
+    pages skipped: no change in its files since <commit>
+
+This is a good result for a branch, but it is not "passed": write "skipped" in your result.
+In doubt, all suites run, for example with a change that has no commit, or with no
+`origin/main`; the first line then has the reason. So commit and push before you send the
+job. A suite of the list sees only its files: when it does not find a file of the
+repository, add the file to the list. CI on `main` and the release always run all eight.
 
 The screenshots of the portal come back with the job (`artifacts/extra/tests/pages/`).
 If you do not have `linux-run`, say in your result which tests you did not run. Never
