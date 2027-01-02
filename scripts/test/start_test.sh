@@ -69,7 +69,17 @@ export GC_VERIFY_BIN="$tmp/bin/gc-verify"
 fails=0 cases=0 case_name=""
 fail() { fails=$((fails + 1)); echo "FAIL $case_name: $1"; }
 eq() { [ "$1" = "$2" ] || fail "$3: got \"$1\", want \"$2\""; }
-has() { cat "$tmp/out" "$tmp/err" | grep -qF -- "$1" || fail "no text \"$1\" in the output: $(cat "$tmp/out" "$tmp/err")"; }
+# The output of the one container goes through "tee", which can be later than the end of the
+# work. So a text has 5 seconds to come.
+has() {
+  n=0
+  until cat "$tmp/out" "$tmp/err" | grep -qF -- "$1"; do
+    [ "$n" -lt 50 ] || break
+    n=$((n + 1))
+    /bin/sleep 0.1
+  done
+  cat "$tmp/out" "$tmp/err" | grep -qF -- "$1" || fail "no text \"$1\" in the output: $(cat "$tmp/out" "$tmp/err")"
+}
 
 has_not() { ! cat "$tmp/out" "$tmp/err" | grep -qF -- "$1" || fail "the text \"$1\" is in the output: $(cat "$tmp/out" "$tmp/err")"; }
 
