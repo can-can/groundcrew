@@ -1,0 +1,3 @@
+1
+00:00:00,300 --> 00:00:14,902
+Linux 沙箱跑不了 Xcode。一条测试计划命令就能把构建排到你的 Apple silicon Mac，在精简版 iPhone Simulator 里跑完 XCUITest 与 Maestro 并拿回录屏。

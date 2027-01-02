@@ -1,0 +1,3 @@
+1
+00:00:00,300 --> 00:00:14,902
+Linux sandboxes cannot run Xcode. With one test plan command, an agent queues a build on your Apple silicon Mac, runs XCUITest and Maestro in a slim iPhone Simulator, and gets back the video.
