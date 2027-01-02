@@ -624,9 +624,13 @@ async function checks({ world, check, expect, reload, full, focusId, flat, sizes
     await openForm(p);
     await p.click("[id='mcp-auth:oauth']");
     await fill(p, { name: "Sample Board", url: "https://board.example.com/mcp" });
-    await p.route("**/api/connectors", async r => { await new Promise(done => setTimeout(done, 400)); await r.continue(); });
+    let answer;
+    const closed = new Promise(done => { answer = done; });
+    await p.route("**/api/connectors", async r => { if (r.request().method() === "POST") await closed; await r.continue(); });
     await send(p).click();
     await drawer(p).getByRole("button", { name: "Cancel" }).click();
+    await p.waitForSelector("dialog[open]", { state: "detached" });
+    answer();
     await p.waitForSelector("text=Sample Board is added. It is on the page Tools.");
     await p.waitForSelector("[data-tool=sample_board]");
     await p.waitForTimeout(300);
