@@ -166,6 +166,7 @@ scripts() {
   # shellcheck disable=SC2016
   part unlock-bash32 "${on[@]}" --network none bash:3.2 bash -c 'ln -sf /usr/local/bin/bash /bin/sh; sh /gc/scripts/test/unlock_test.sh' &
   part suites "${on[@]}" bash:3.2 bash -c 'apk add -q git && bash /gc/scripts/test/suites_test.sh' &
+  part shard "${on[@]}" --network none -v gc-gocache:/root/.cache/go-build "$go_image" sh /gc/scripts/test/shard_test.sh &
   part check in_go sh -c 'apt-get -qq update && apt-get -qq install -y jq python3 && sh ../scripts/test/check_test.sh' &
   part shellcheck "${on[@]}" -w /gc "koalaman/shellcheck:v$shellcheck" -S warning "${shell_files[@]}" &
   parts

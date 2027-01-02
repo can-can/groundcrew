@@ -28,6 +28,7 @@ scripts/test/release_real.sh
 scripts/test/mac_real.sh
 scripts/test/tpm_real.sh
 scripts/test/keychain_real.sh
+scripts/test/shard_test.sh
 scripts/test/suites.sh
 scripts/test/suites_test.sh
 scripts/test/join_linux_test.sh
