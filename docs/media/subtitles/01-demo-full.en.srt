@@ -1,0 +1,27 @@
+1
+00:00:00,250 --> 00:00:09,732
+Groundcrew connects your coding agents to everything they need: sandboxes, tools, artifacts, and build machines. Set it up once, and just use it.
+
+2
+00:00:10,625 --> 00:00:19,716
+Install Groundcrew on your own computer with one command. Docker is the only requirement. It starts the services and prints a one-time portal link.
+
+3
+00:00:20,708 --> 00:00:32,437
+Connect the official coding agent programs you already pay for: Claude Code, Codex, Antigravity, or Grok. Only the official programs talk to your providers, using your own sign-in.
+
+4
+00:00:33,333 --> 00:00:45,219
+Give a task from the portal, the CLI, GitHub Issues, or Multica. The agent works in an isolated Docker sandbox with a deny-by-default network, while your tool keys stay in the broker.
+
+5
+00:00:46,125 --> 00:00:57,932
+When a task needs Xcode or Docker, the agent sends a test plan to your Mac build VM or Linux machine. Groundcrew boots a slim iPhone Simulator, runs the tests, and films the result.
+
+6
+00:00:58,917 --> 00:01:07,903
+When the job finishes, the agent wakes up and hands back a pull request with screenshots, test video, and live artifacts that you can comment on directly.
+
+7
+00:01:08,742 --> 00:01:15,507
+Groundcrew is open source under Apache 2.0. Set it up once on your computer, and just start building.

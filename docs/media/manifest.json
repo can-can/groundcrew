@@ -1,0 +1,99 @@
+{
+  "ref": "v0.3.1",
+  "generated_at": "2027-01-02T06:40:22.256Z",
+  "stage_errors": [],
+  "measured_captures": {
+    "install_v0_3_1_command_s": 293,
+    "install_v0_3_1_ready_s": 302,
+    "install_v0_3_0_ready_s": 253,
+    "update_0_3_0_to_0_3_1_s": 232,
+    "total_job_s": 851
+  },
+  "files": [
+    {
+      "file": "01-demo-full.mp4",
+      "bytes": 4284974,
+      "duration_s": 76.32,
+      "resolution": "1920x1080",
+      "sha256": "649fd11144b8a5a69dbaded5a451c5c9fd520d9bee5b9492161d3b5af55a8eef"
+    },
+    {
+      "file": "02-readme-loop.gif",
+      "bytes": 574975,
+      "duration_s": 19,
+      "resolution": "800x450",
+      "sha256": "1b4af3db126ba8cccbdb2b1e8ac3726f17896518d51fda30427115052e580516"
+    },
+    {
+      "file": "02-readme-loop.mp4",
+      "bytes": 494546,
+      "duration_s": 19.04,
+      "resolution": "1280x720",
+      "sha256": "07d702b8a5000680b2f610598cb801aa14393233c123b72e231572c2a23f9449"
+    },
+    {
+      "file": "03-clip-side-by-side.mp4",
+      "bytes": 750540,
+      "duration_s": 14.51,
+      "resolution": "1920x1080",
+      "sha256": "87ea38e773bbde2a22a675c658b736161dfbfa91b5d09966b1a710fe53964266"
+    },
+    {
+      "file": "04-clip-keys-out.mp4",
+      "bytes": 776944,
+      "duration_s": 14.54,
+      "resolution": "1920x1080",
+      "sha256": "944f54b8a7b38fec662aa03d659006830161ba57e6c8d0ae1eb61b54484c3582"
+    },
+    {
+      "file": "05-clip-ios-simulator.mp4",
+      "bytes": 961949,
+      "duration_s": 17.02,
+      "resolution": "1920x1080",
+      "sha256": "bea0e5f43361959c1c4f3bf1c468db0b1f790de211b6e31b65b887a5a0acc036"
+    },
+    {
+      "file": "06-clip-live-update.mp4",
+      "bytes": 642923,
+      "duration_s": 13.77,
+      "resolution": "1920x1080",
+      "sha256": "7d9d63bd91e071cce4c853d9f36fc0c5836b57399d29b803ce11cd0cfa4c48f1"
+    },
+    {
+      "file": "covers/01-demo-full.png",
+      "bytes": 415466,
+      "resolution": "1280x720",
+      "sha256": "58411194ad99eebf7e82ca20367d20e4936e7f53a39063ba8a6b7a0ded117ed4"
+    },
+    {
+      "file": "covers/02-readme-loop.png",
+      "bytes": 405418,
+      "resolution": "1280x720",
+      "sha256": "2af526d0c858db1831e2c7e09a5202b0f11e71ed0ca3198c6ea21e6d9ee4f3fd"
+    },
+    {
+      "file": "covers/03-clip-side-by-side.png",
+      "bytes": 413013,
+      "resolution": "1280x720",
+      "sha256": "4062f6138db684e7a5c5772a7d898134aad1fc24e74ed60859ba777e0910e491"
+    },
+    {
+      "file": "covers/04-clip-keys-out.png",
+      "bytes": 409969,
+      "resolution": "1280x720",
+      "sha256": "1fe6f4e2aadbe6ff022351fb95e7e673f443ece256042826654aebb922ca5c63"
+    },
+    {
+      "file": "covers/05-clip-ios-simulator.png",
+      "bytes": 448203,
+      "resolution": "1280x720",
+      "sha256": "6d8fb1e4fe3919ea52245e2702af86e0bf421a6f03b47c355fb9075c58b41b53"
+    },
+    {
+      "file": "covers/06-clip-live-update.png",
+      "bytes": 407700,
+      "resolution": "1280x720",
+      "sha256": "ba862a462df23a818186cd7c0233ad213dbb903d18b4152a1957854f519a186c"
+    }
+  ]
+}

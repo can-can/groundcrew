@@ -1,0 +1,3 @@
+1
+00:00:00,300 --> 00:00:10,906
+Update Groundcrew while your agents keep working. Every release is verified with Sigstore, the broker swaps cleanly, and running sandboxes continue without losing active work.
