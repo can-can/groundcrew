@@ -50,7 +50,7 @@ services:
   # key home volume and the login store (uid 1000: sandbox user and broker).
   work-init:
     # alpine:3.22
-    image: alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+    image: alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     user: "0:0"
     network_mode: none
     command:
@@ -72,7 +72,7 @@ services:
   # computer, only in memory. Each container gets only the volume with its own token.
   key-holder:
     # alpine:3.22
-    image: alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+    image: alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     user: "1000:1000"
     network_mode: none
     read_only: true
