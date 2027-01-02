@@ -438,6 +438,9 @@ func NewAdminAPI(a *Admin, open bool) *AdminAPI {
 	if a.Own != nil {
 		a.Own.routes(mux, s.auth)
 	}
+	if a.Remote != nil {
+		a.Remote.routes(mux, s.auth)
+	}
 	if a.Settings != nil {
 		a.Settings.routes(mux, s.auth)
 	}

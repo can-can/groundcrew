@@ -39,6 +39,8 @@ type Admin struct {
 	Artifacts *ArtifactService
 	// Own is the API of the own agents, at /v1/ of the portal; nil: no such API.
 	Own *OwnAPI
+	// Remote is the entry for the agents that come from the internet; nil: no such entry.
+	Remote *RemoteEntry
 	// PageRuns are the runs that the broker starts for the page.
 	PageRuns *PageRuns
 	// Settings is the Settings page; nil: no such page.

@@ -484,6 +484,10 @@ func serve(ctx context.Context, args []string) error {
 	tasksFile := fs.String("tasks-file", "/work/home/.settings/tasks.json", "file with the history of the last tasks of the page")
 	sessionsFile := fs.String("sessions-file", "/work/home/.settings/sessions.json", "file with the browsers that are signed in to the portal: for each one a SHA-256 of its session, no value that signs in (empty: a new start of the broker signs each browser out)")
 	ownAgentsFile := fs.String("own-agents-file", "/work/home/.settings/own-agents.json", "file with the own agents of the owner, which call the broker from their own computer: for each one a SHA-256 of its token and its rights (empty: kept in memory only)")
+	remoteFile := fs.String("remote-entry-file", "/work/home/.settings/remote-entry.json", "file with the switch and the public address of the remote entry, with no secret (empty: kept in memory only)")
+	remoteAgentsFile := fs.String("remote-agents-file", "/work/home/.settings/remote-agents.json", "file with the remote agents, which call the remote entry from the internet: for each one a SHA-256 of its key and its rights (empty: kept in memory only)")
+	remoteListen := fs.String("remote-listen", ":8094", "listen address of the remote entry. It is open only while the owner has the switch on")
+	tunnelTokenFile := fs.String("tunnel-token-file", "/run/gc-tunnel/token", "file in memory where the broker writes the key of the tunnel for cloudflared, while the remote entry is open")
 	passkeysFile := fs.String("passkeys-file", "/work/home/.settings/passkeys.json", "file with the WebAuthn passkey public keys of the portal (empty: kept in memory only)")
 	portalBind := fs.String("portal-bind", os.Getenv("GC_BIND_ADDR"), "bind address of the portal port on the Docker host (default: $GC_BIND_ADDR)")
 	portalPort := fs.Int("portal-port", envInt("GC_PAGE_PORT", 3200), "port of the portal on the Docker host (default: $GC_PAGE_PORT)")
@@ -793,6 +797,11 @@ func serve(ctx context.Context, args []string) error {
 		ownAgents.Ended = admin.Own.EndedIn(m.Code)
 		cleanUps = append(cleanUps, ownAgents.CleanUp, admin.Own.CleanUp)
 		go admin.Own.Run(ctx, *gcInterval)
+		remoteAgents := &broker.OwnAgents{File: *remoteAgentsFile, Scope: broker.RemoteScope, TokenHead: broker.RemoteTokenHead}
+		remoteAgents.Ended = admin.Own.EndedIn(nil)
+		cleanUps = append(cleanUps, remoteAgents.CleanUp)
+		admin.Remote = &broker.RemoteEntry{Agents: remoteAgents, Connectors: admin.Connectors, Store: store, Locked: lockSvc.Locked,
+			File: *remoteFile, TokenFile: *tunnelTokenFile, Listen: *remoteListen, Version: version}
 		taskTool := &broker.TaskToolService{Jobs: jobs, Adapters: adapters, Dir: filepath.Join(*homeRoot, "task-files")}
 		m.TaskTool, adapters.TaskTool = taskTool, taskTool
 		go taskTool.Run(ctx)
@@ -847,6 +856,7 @@ func serve(ctx context.Context, args []string) error {
 			go logins.Tick(ctx)
 		}
 		_, _ = store.ImportAgentTokens()
+		admin.Remote.Refresh()
 	}
 	lockSvc.OnEmpty = func() {
 		m.Code.Reset()
@@ -860,6 +870,7 @@ func serve(ctx context.Context, args []string) error {
 			m.GitHub.ResetCA()
 		}
 		join.ResetCert()
+		admin.Remote.Refresh()
 	}
 	// Wait and run again: a program at its usage limit gets no new run until
 	// the reset. Tasks of a platform that can wake them get a wake-up then.
@@ -880,6 +891,16 @@ func serve(ctx context.Context, args []string) error {
 		// An update starts the broker again: with a locked store, nothing could check it.
 		admin.Helper = &broker.Helper{File: *helperFile, A: admin, Ctx: ctx, Locked: lockSvc.Locked}
 		server.Updates = admin.Helper
+		if admin.Remote != nil {
+			admin.Remote.Helper = admin.Helper
+			go admin.Remote.Run(ctx)
+			web.wg.Go(func() {
+				<-ctx.Done()
+				sctx, cancel := context.WithTimeout(context.Background(), drainTime)
+				defer cancel()
+				admin.Remote.Shutdown(sctx)
+			})
+		}
 		updatesCtx, stopUpdates := context.WithCancel(ctx)
 		updatesDone := make(chan struct{})
 		go func() {

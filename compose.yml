@@ -203,6 +203,8 @@ services:
       - artifacts_mem:/run/gc-artifacts:ro
       - opensandbox_mem:/run/gc-opensandbox:ro
       - cli_mem:/run/gc-cli:ro
+      # The key of the tunnel, while the remote entry is open (compose.tunnel.yml).
+      - tunnel_mem:/run/gc-tunnel
     networks: [default, artifacts]
     depends_on:
       opensandbox-server:
@@ -355,6 +357,12 @@ volumes:
       device: tmpfs
       o: size=1m,mode=0700,uid=1000,gid=1000${GC_KEYS_NOSWAP-,noswap}
   artifacts_mem:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1m,mode=0700,uid=1000,gid=1000${GC_KEYS_NOSWAP-,noswap}
+  tunnel_mem:
     driver: local
     driver_opts:
       type: tmpfs

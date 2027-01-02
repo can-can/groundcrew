@@ -813,7 +813,7 @@ func (h *Helper) viewUpdates() *upgradeView {
 			v.GCBusy = busy
 		}
 	}
-	if h.job.Action != "" && h.job.Action != helperAdd && h.job.Action != helperRemove && h.job.Action != helperNetwork && !h.active() && h.job.State != "" {
+	if h.job.Action != "" && h.job.Action != helperAdd && h.job.Action != helperRemove && h.job.Action != helperNetwork && h.job.Action != helperTunnel && !h.active() && h.job.State != "" {
 		v.Failure = h.job.Text
 		v.Log = h.job.Output
 		if h.job.State != stepFailed {

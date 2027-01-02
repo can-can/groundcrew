@@ -151,26 +151,26 @@ get_adapter() {
   drop_bases
 }
 
-# drop_running_platform removes the compose copy of adapter $1 from $running,
-# whether save_running wrote it as N.yml or platform_add wrote it as platform-NAME.yml.
-drop_running_platform() {
-  rm -f "$running/platform-$1.yml"
+# drop_running removes the copy of the compose file $1 from $running, whether save_running
+# wrote it as N.yml or a later command wrote it as $2.yml.
+drop_running() {
+  rm -f "$running/$2.yml"
   [ -f "$running/files" ] || return 0
   rm -rf "$running.new"
   mkdir -p "$running.new"
   [ ! -f "$running/sandbox.toml" ] || cp "$running/sandbox.toml" "$running.new/sandbox.toml"
-  if [ "$agent_folder" != "adapters/$1" ] && [ -f "$running/agent-update.sh" ]; then
+  if [ "$1" != "$agent_folder/compose.yml" ] && [ -f "$running/agent-update.sh" ]; then
     cp "$running/agent-update.sh" "$running.new/agent-update.sh"
   fi
   n=0 m=0
   while IFS= read -r path; do
     n=$((n + 1))
-    [ "${path#"$PWD/"}" != "$(platform_file "$1")" ] || continue
+    [ "${path#"$PWD/"}" != "$1" ] || continue
     m=$((m + 1))
     [ ! -f "$running/$n.yml" ] || cp "$running/$n.yml" "$running.new/$m.yml"
     printf '%s\n' "$path" >> "$running.new/files"
   done < "$running/files"
-  for f in "$running"/platform-*.yml; do
+  for f in "$running"/platform-*.yml "$running/tunnel.yml"; do
     [ -f "$f" ] || continue
     cp "$f" "$running.new/"
   done
@@ -197,7 +197,7 @@ platform_remove() {
   # The files in secrets/ belong to user 1000.
   docker run --rm --network none -v "$PWD/secrets":/s "$helper_image" rm -f "/s/adapter_$1_token" || die "The token of the adapter is there still: secrets/adapter_$1_token"
   save_compose_list "$(compose_list | grep -vxF "$(platform_file "$1")")"
-  drop_running_platform "$1"
+  drop_running "$(platform_file "$1")" "platform-$1"
   if printf '%s\n' "$services" | grep -qx broker; then
     docker compose up -d --no-deps broker || die "The broker did not start again. The lines above tell the cause."
     wait_healthy

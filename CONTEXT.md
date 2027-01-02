@@ -12,6 +12,9 @@ your answers. One thing has one name.
 | **owner** | The person who installed Groundcrew and gives the approvals | user, admin |
 | **agent** | A coding agent with a name and a role | bot, worker |
 | **own agent** | A coding agent that the owner runs on their own computer, for example Claude Code, and that uses the services, the machines and the artifacts of Groundcrew with the HTTP API. It has no sandbox and no run. At the start it can use nothing: the owner selects each thing | local agent, external agent, client |
+| **remote agent** | An agent that runs in the cloud of its maker, for example Claude Duet, and that the owner permitted to call the remote entry. It has a key of its own, no sandbox and no run. At the start it can use nothing | cloud agent, external agent |
+| **remote entry** | The one address of the broker that the internet can reach: `/mcp`, for the remote agents only. It is off until the owner opens it | gateway, public API |
+| **tunnel** | The two containers that bring the requests from the public address of the owner to the remote entry: `tunnel` (cloudflared, which connects out) and `door` (our relay, the only thing that `tunnel` can reach) | VPN, proxy |
 | **agent program** | The official program that an agent runs: Claude, Codex, Grok, Antigravity | model, CLI |
 | **sign-in** | The login of an agent program, made with the subscription of the owner | account, API key |
 | **secret store** | The part of the broker that keeps what the owner gave: the sign-ins, the tokens and the keys of the code accounts. An installation has one. The built-in store keeps them in encrypted files | vault, keychain, login store |
@@ -36,7 +39,7 @@ your answers. One thing has one name.
 | **code account** | A user or an organization on a code platform that the owner connected, with a GitHub App or with a token. An installation can have many. The broker selects one for each request of an agent, by the repository | GitHub login, integration |
 | **task platform** | A program with the tasks of a person: Multica, GitHub Issues. Its tasks start agents in Groundcrew | integration, backend |
 | **adapter** | The program that connects one task platform to the broker | plugin, bridge |
-| **setup helper** | The container that adds or removes an adapter, opens or closes the portal in the home network, and starts fixed update jobs for the broker. It can do only this | installer, updater |
+| **setup helper** | The container that adds or removes an adapter, opens or closes the portal in the home network, starts or removes the tunnel, and starts fixed update jobs for the broker. It can do only this | installer, updater |
 | **`gc-task`** | The program in a sandbox with which an agent reads and changes its task, on each task platform | CLI, platform tool |
 | **release** | A signed version of Groundcrew that a person installs without the repository: a version number, a setup image and its Sigstore signature | build, package |
 | **setup image** | The image with all files of a release. It installs and updates Groundcrew, and it can have all of Groundcrew in one container | installer, all-in-one image |
@@ -51,6 +54,6 @@ your answers. One thing has one name.
 - A comment of the owner on an **artifact** starts the next run of its task.
 - An **own agent** names its **task**, by default with the repository and the branch. Such a task has
   jobs and artifacts, but no sandbox and no run, so no comment starts it. "All agents" in the list of
-  a service has no own agents.
+  a service has no own agents and no remote agents.
 - Each **Mac** has one **build VM**. All agents share it. A **Linux machine** has
   none: its jobs run on the machine itself.

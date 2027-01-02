@@ -142,6 +142,9 @@ that a test can catch belongs in a test, not here.
   through a file in a `tmpfs` volume with a name (`noswap` needs Linux 6.4, and
   `docker run --tmpfs` refuses it). Antigravity replaces its sign-in file (rename), so a
   link to memory becomes a real file: its whole folder must be in memory.
+- A compose network with only `internal: true` still has an address of the Docker host, so its
+  containers reach each port that the host has open. Add `gateway_mode_ipv4: isolated`, and ask
+  for Docker Engine 28: an older engine can ignore it with no error.
 - `/usr/bin/security` shows a dialog for a locked keychain: ask `SecKeychainGetStatus` with
   `osascript` first. Always give it the path of the keychain, or `-U` changes the first item
   with this name in any keychain. A system service cannot read the login keychain.

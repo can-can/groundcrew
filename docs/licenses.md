@@ -50,6 +50,8 @@ gets them from the address of that project (`compose.yml`,
 
 ## Not in our images
 
+- **[cloudflared](https://github.com/cloudflare/cloudflared)** (Apache-2.0), only while the remote
+  entry is open: the official image, at the address in `compose.tunnel.yml`.
 - **Claude Code, Grok and Antigravity.** Their terms do not let us give copies to
   other people. Each installation gets them from the official addresses
   (`scripts/programs.txt`).

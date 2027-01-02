@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -58,19 +59,20 @@ type OwnAgent struct {
 	LastUse time.Time `json:"last_use"`
 	OwnRights
 	saved time.Time // the last use that the file has
+	scope string    // of its list ("": ownScope)
 }
 
 func (a OwnAgent) ends() time.Time { return a.LastUse.Add(ownLife) }
 
 // ref is the agent in the list of a service.
 func (a OwnAgent) ref() AgentRef {
-	return AgentRef{Platform: key.PlatformOwn, Scope: ownScope, Agent: a.ID}
+	return AgentRef{Platform: key.PlatformOwn, Scope: cmp.Or(a.scope, ownScope), Agent: a.ID}
 }
 
 // key gives the key of a task of the agent. Two own agents with the same task name
 // have the same TaskID, so the page shows one task, but each one has its own folder.
 func (a OwnAgent) key(task string) key.Key {
-	return key.Key{Platform: key.PlatformOwn, Scope: ownScope, Agent: a.ID, Kind: key.KindTask, TaskID: ownTaskID(task)}
+	return key.Key{Platform: key.PlatformOwn, Scope: cmp.Or(a.scope, ownScope), Agent: a.ID, Kind: key.KindTask, TaskID: ownTaskID(task)}
 }
 
 func ownTaskID(name string) string {
@@ -91,10 +93,15 @@ type ownState struct {
 	Tasks  map[string]ownTask `json:"tasks"`
 }
 
-// OwnAgents keeps the own agents and the names of their tasks.
+// OwnAgents keeps the own agents and the names of their tasks. The remote agents
+// (remote_entry.go) have a list of the same type, with a different file, scope and start
+// of the token. So a token of one list is not good in the other one.
 type OwnAgents struct {
 	File string // "": only in the memory of the broker
-	Now  func() time.Time
+	// Scope and TokenHead are of the list ("": ownScope and ownTokenHead).
+	Scope     string
+	TokenHead string
+	Now       func() time.Time
 	// Ended runs for each agent whose access ended, to take it out of the lists.
 	Ended func(AgentRef)
 
@@ -134,7 +141,7 @@ func (o *OwnAgents) load() {
 		o.st.Tasks = map[string]ownTask{}
 	}
 	for i := range o.st.Agents {
-		o.st.Agents[i].saved = o.st.Agents[i].LastUse
+		o.st.Agents[i].saved, o.st.Agents[i].scope = o.st.Agents[i].LastUse, o.Scope
 	}
 }
 
@@ -172,7 +179,7 @@ func (o *OwnAgents) Add(name string, r OwnRights) (OwnAgent, error) {
 		return OwnAgent{}, errBusy("Too many agents are connected. Remove the access of one first.")
 	}
 	now := o.now()
-	a := OwnAgent{ID: hex.EncodeToString(id), Name: name, Created: now, LastUse: now, OwnRights: r}
+	a := OwnAgent{ID: hex.EncodeToString(id), Name: name, Created: now, LastUse: now, OwnRights: r, scope: o.Scope}
 	o.st.Agents = append(o.st.Agents, a)
 	if err := o.save(); err != nil {
 		o.st.Agents = o.st.Agents[:len(o.st.Agents)-1]
@@ -182,20 +189,26 @@ func (o *OwnAgents) Add(name string, r OwnRights) (OwnAgent, error) {
 }
 
 // Mint gives the agent its token. It works one time. The token is in no file and no log.
-func (o *OwnAgents) Mint(id string) (string, error) {
+func (o *OwnAgents) Mint(id string) (string, error) { return o.mint(id, false) }
+
+// Renew gives an agent that has a token a new one. The old one ends at once.
+func (o *OwnAgents) Renew(id string) (string, error) { return o.mint(id, true) }
+
+func (o *OwnAgents) mint(id string, again bool) (string, error) {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
-	token := ownTokenHead + base64.RawURLEncoding.EncodeToString(b)
+	token := cmp.Or(o.TokenHead, ownTokenHead) + base64.RawURLEncoding.EncodeToString(b)
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.load()
 	i := o.find(id)
-	if i < 0 || o.st.Agents[i].Sum != "" {
+	if i < 0 || (o.st.Agents[i].Sum != "") != again {
 		return "", errNoOwnAgent
 	}
+	old := o.st.Agents[i]
 	o.st.Agents[i].Sum, o.st.Agents[i].LastUse = tokenSum(token), o.now()
 	if err := o.save(); err != nil {
-		o.st.Agents[i].Sum = ""
+		o.st.Agents[i] = old
 		return "", err
 	}
 	return token, nil

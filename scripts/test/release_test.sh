@@ -49,10 +49,10 @@ digest() { printf 'sha256:%s\n' "$(printf '%s00000000000000000000000000000000000
 # digit: it makes the images of the broker and of the sandbox different.
 release() {
   mkdir -p "$folder/scripts" "$folder/opensandbox" "$folder/adapters/github-issues" "$folder/adapters/multica"
-  for f in onboard.sh lib.sh lib-update.sh lib-unlock.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh tested-engines.txt; do
+  for f in onboard.sh lib.sh lib-update.sh lib-unlock.sh lib-platform.sh lib-tunnel.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh tested-engines.txt; do
     cp "$src/scripts/$f" "$folder/scripts/" 2>/dev/null
   done
-  cp "$src/compose.yml" "$folder/"
+  cp "$src/compose.yml" "$src/compose.tunnel.yml" "$folder/"
   cp "$src/opensandbox/sandbox.toml" "$folder/opensandbox/"
   cp "$src/adapters/github-issues/compose.yml" "$src/adapters/github-issues/manifest.json" "$folder/adapters/github-issues/"
   cp "$src/adapters/multica/compose.yml" "$src/adapters/multica/manifest.json" "$src/adapters/multica/update.sh" "$folder/adapters/multica/"
@@ -68,7 +68,7 @@ release() {
   } > "$folder/images.env"
   # One layer of 1000 bytes for each image, and 100 for the other processor.
   { sed -n 's/^GC_IMAGE_[A-Z_]*=//p' "$folder/images.env"
-    sed -n 's/.*image[: =]*"*\([a-z0-9./-]*@sha256:[0-9a-f]*\).*/\1/p' "$folder/compose.yml" "$folder/opensandbox/sandbox.toml" | sort -u
+    sed -n 's/.*image[: =]*"*\([a-z0-9./-]*@sha256:[0-9a-f]*\).*/\1/p' "$folder/compose.yml" "$folder/compose.tunnel.yml" "$folder/opensandbox/sandbox.toml" | sort -u
   } | while read -r image; do
     layer="$(printf '%s' "$image" | sha256sum | cut -c 1-12)"
     echo "amd64 $image $layer 1000"

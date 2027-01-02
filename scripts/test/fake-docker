@@ -90,6 +90,9 @@ case "$*" in
     engine
     [ ! -f "$f/no_compose" ] || { echo "docker: 'compose' is not a docker command" >&2; exit 1; } ;;
   "info --format "*) answer engine_name ;;
+  # server_version: a different version of the engine.
+  "version --format {{.Server.Version}}") cat "$f/server_version" 2>/dev/null || echo 29.1.0 ;;
+  "network rm groundcrew-tunnel") [ ! -f "$f/no_tunnel" ] || { echo "Error response from daemon: network groundcrew-tunnel not found" >&2; exit 1; } ;;
   # The label of the execd, the relay, the artifacts and the agent image. The
   # files execd_label, relay_label, artifacts_label and agent_label have the values.
   "image inspect -f "*"groundcrew."*"-inputs"*)

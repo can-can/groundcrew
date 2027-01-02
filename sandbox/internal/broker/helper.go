@@ -30,6 +30,7 @@ const (
 	helperAdd     = "add"
 	helperRemove  = "remove"
 	helperNetwork = "network"
+	helperTunnel  = "tunnel"
 )
 
 const (
@@ -295,6 +296,51 @@ func (h *Helper) AskNetwork(open bool) error {
 	return nil
 }
 
+// AskTunnel asks the setup helper to start the two containers of the tunnel, or to remove
+// them.
+func (h *Helper) AskTunnel(open bool) error {
+	if h == nil {
+		return errBusy("The setup helper does not run.")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.load()
+	if h.active() {
+		return errBusy(h.busyText(h.job.HelperJob))
+	}
+	if !h.here() {
+		return errBusy("The setup helper does not answer. Start it again with this command in a terminal: " + h.A.Commands.Install())
+	}
+	job := HelperJob{Action: helperTunnel, Platform: "close"}
+	if open {
+		job.Platform = "open"
+	}
+	old := h.job
+	if err := h.set(HelperNote{HelperJob: job, State: helperAsked}); err != nil {
+		h.job = old
+		return err
+	}
+	close(h.news)
+	h.news = make(chan struct{})
+	return nil
+}
+
+// tunnelEnd tells if the job of the tunnel ended, and its fault.
+func (h *Helper) tunnelEnd() (ended bool, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.load()
+	switch {
+	case h.job.Action != helperTunnel:
+		return true, nil
+	case h.active():
+		return false, nil
+	case h.job.State == stepFailed:
+		return true, errBusy(cmp.Or(h.job.Text, helperStopped))
+	}
+	return true, errBusy(helperStopped)
+}
+
 // adapter gives the state of the adapter of a platform. ok is false when no adapter of
 // a folder has this name.
 func (h *Helper) adapter(platform string) (installed, away, ok bool) {
@@ -379,6 +425,9 @@ func (h *Helper) busyText(j HelperJob) string {
 	if j.Action == helperNetwork {
 		return "The setup helper changes the network setting of the portal now."
 	}
+	if j.Action == helperTunnel {
+		return "The setup helper opens or closes the tunnel now."
+	}
 	if j.Action != helperAdd && j.Action != helperRemove {
 		return "The setup helper is updating Groundcrew."
 	}
@@ -454,7 +503,7 @@ func (h *Helper) Note(n HelperNote) error {
 	h.seen = h.now()
 	switch n.State {
 	case stepDone:
-		if n.Action != helperAdd && n.Action != helperRemove && n.Action != helperNetwork {
+		if n.Action != helperAdd && n.Action != helperRemove && n.Action != helperNetwork && n.Action != helperTunnel {
 			return h.completed(n)
 		}
 		return h.set(HelperNote{})

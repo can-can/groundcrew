@@ -6,17 +6,18 @@ starts runs with the token of the broker. The adapter of a task platform, for
 example Multica, has its own token, and the broker sends it events and calls. See
 [Adapters of task platforms](#adapters-of-task-platforms-gc-adapterv1).
 
-The broker has four HTTP surfaces. Each one has its own authentication. The last two
-have the same port.
+The broker has five HTTP surfaces. Each one has its own authentication. The portal API and
+the API of the own agents have the same port.
 
 | Surface | Who calls it | Port in the broker | How to reach it | Authentication |
 |---|---|---|---|---|
 | Run API | An adapter | 8090 | `http://broker:8090`, only on the compose network `groundcrew_default`. The port is not published. | Header `X-GC-Token` |
 | Sandbox API | A program in a sandbox | 8091 | `$GC_JOBS_URL` in the sandbox. This is the relay on the bridge gateway, port 18081. | `Authorization: Bearer $GC_JOBS_TOKEN` (one token for each run) |
 | API of the own agents | A coding agent on the computer of the owner | 8092, only below `/v1/` | `http://localhost:3200/v1/` on the Docker host | `Authorization: Bearer <token>` (one token for each agent that the owner permitted) |
+| Remote entry | A remote agent: an agent in the cloud of its maker | 8094, only while the owner has it open | `https://<address of the owner>/mcp`, through the tunnel. The port is not published. | `Authorization: Bearer <key>` (one key for each remote agent) |
 | Portal API | The browser of the owner | 8092 | `http://localhost:3200` on the Docker host (`GC_BIND_ADDR`, `GC_PAGE_PORT`) | Session cookie (from a one-time link, a 6-character code, or a passkey); local Unix socket inside the broker container for host commands |
 
-A fourth listener (port 8093, TLS) is for the host agents of the Macs. It is
+Another listener (port 8093, TLS) is for the host agents of the Macs. It is
 not an API for adapters. See `docs/macos.md`.
 
 The API has no version number other than the `/v1` path part. It is not
@@ -29,6 +30,7 @@ Contents:
 - [Run API](#run-api)
 - [Sandbox API](#sandbox-api)
 - [API of the own agents](#api-of-the-own-agents)
+- [Remote entry](#remote-entry)
 - [Portal API](#portal-api)
 - [Write an adapter](#write-an-adapter)
 - [Names](#names)
@@ -1353,6 +1355,27 @@ list of each [service](#who-can-use-a-service).
 
 ---
 
+## Remote entry
+
+Code: `remote_entry.go`, `remote_mcp.go`. A remote agent is an agent in the cloud of its maker, for
+example Claude Duet. It speaks MCP (Streamable HTTP, with no session) at one path: `/mcp`.
+
+| Request | Answer |
+|---|---|
+| A different path, or a host name that is not the public address | `404` with no body, also with a good key |
+| `/mcp` with no key, a wrong key, a removed key, or a key with no request for 30 days | `401` with no body and `WWW-Authenticate: Bearer` |
+| `/mcp` with the key of a remote agent | MCP. A body has at most 4 MiB |
+
+| Tool | What it gives |
+|---|---|
+| `what_can_i_use` | `agent` (its name), `services` (`service`, `name`, `level`; the level of a remote agent is always `read`), `artifacts`, and `note`: what the owner must do first. It changes nothing. |
+
+The broker keeps the SHA-256 of each key and the rights in `/work/home/.settings/remote-agents.json`
+(`--remote-agents-file`), and the switch and the address in `remote-entry.json`
+(`--remote-entry-file`). The key of the tunnel is in the secret store.
+
+---
+
 ## Portal API
 
 Code: `sandbox/internal/broker/admin_api.go` (`AdminAPI`, `AdminHandler`), `admin.go`,
@@ -1692,6 +1715,23 @@ Code: `own_page.go`. They are for the pages Connect, Tools and Machines. Each on
 In the list of a service, an own agent is `{"platform":"own","scope":"own","agent":"<id>"}`. `all`
 has no own agents: the owner selects each one.
 
+#### The remote entry and the remote agents
+
+Code: `remote_page.go`. The portal has no page for them yet. Each one needs a session, or the local
+socket (`sandbox-broker api`).
+
+| Method | Path | What it does |
+|---|---|---|
+| `GET` | `/api/remote` | `on` (the switch), `opening`, `open` (the listener), `locked` (it waits for the secret store), `host`, `address` (for the agent), `target` (the service address for Cloudflare), `has_key`, `connected`, `seen` (the last good answer at the public address), `lost` (since when there is none), `fault`, and `agents` (`id`, `name`, `created`, `last_use`, `artifacts`, `services`). No key. |
+| `POST` | `/api/remote/open` | Body `{"address":"https://agents.example.com","tunnel_key":"..."}`. Without a value, the one of before is good. `202`: the setup helper starts the tunnel, and the broker calls the public address for 90 seconds at most. With no answer, it closes again, `fault` has the cause, and the address stays. `400` for a wrong address or key, `409` when the secret store is locked or the setup helper is busy or away. |
+| `POST` | `/api/remote/close` | Closes the listener at once, and then the setup helper removes the tunnel. The agents and their keys stay. `204`. |
+| `POST` | `/api/remote/agents` | Body `{"name":"Claude Duet","artifacts":false,"services":["linear"]}`. `{"id","key","address"}`: the only time that the key is in an answer. |
+| `POST` | `/api/remote/agents/{id}/key` | Makes a new key, with the same answer. The old key ends at once, and the choices stay. |
+| `POST` | `/api/remote/agents/{id}/remove` | Ends the access at once, and takes the agent out of all lists. `204`. |
+
+In the list of a service, a remote agent is `{"platform":"own","scope":"remote","agent":"<id>"}`. `all`
+has no remote agents.
+
 #### MCP servers
 
 Code: `connector_mcp.go`. OpenConnector keeps the server, its key and its tools. For the
@@ -1806,7 +1846,7 @@ The setup helper asks the broker for its work. It has no network: it runs the co
 
 | Method | Path | What it does |
 |---|---|---|
-| `GET` | `/api/helper` | Waits at most 25 seconds for a job: `200` with `{"action":"add","platform":"multica"}` or `{"action":"network","platform":"open"}` (`open` or `close`), or `204`. A job comes again until there is a note about it. A remove whose platform has an active run now becomes `failed`. |
+| `GET` | `/api/helper` | Waits at most 25 seconds for a job: `200` with `{"action":"add","platform":"multica"}` or `{"action":"network","platform":"open"}` (`open` or `close`; the same for the action `tunnel`), or `204`. A job comes again until there is a note about it. A remove whose platform has an active run now becomes `failed`. |
 | `POST` | `/api/helper` | Tells about the job: `action`, `platform`, `state` (`waiting`, `running`, `done`, `failed`), `text`, `output`, `done`, `total`. `waiting` gives the job back: an install or update runs, and the helper asks again after it. |
 
 There is a helper when it asked in the last 15 seconds. A job with no news for 1 minute is

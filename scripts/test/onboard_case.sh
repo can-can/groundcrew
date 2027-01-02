@@ -51,12 +51,12 @@ new_case() {
   FAKE_DOCKER="$tmp/fake$cases"
   export FAKE_DOCKER
   mkdir -p "$repo/scripts" "$repo/opensandbox" "$repo/sandbox/cmd" "$repo/sandbox/internal" "$FAKE_DOCKER"
-  for f in onboard.sh lib.sh tested-engines.txt build-execd.sh build-relay.sh build-artifacts.sh artifacts-start.sh build-sandbox.sh licenses.sh lib-update.sh lib-unlock.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh; do
+  for f in onboard.sh lib.sh tested-engines.txt build-execd.sh build-relay.sh build-artifacts.sh artifacts-start.sh build-sandbox.sh licenses.sh lib-update.sh lib-unlock.sh lib-platform.sh lib-tunnel.sh lib-release.sh lib-programs.sh lib-helper.sh; do
     cp "$src/scripts/$f" "$repo/scripts/" 2>/dev/null
   done
   cp "$src/opensandbox/UPSTREAM" "$repo/opensandbox/"
   cp -R "$src/opensandbox/patches" "$repo/opensandbox/"
-  cp "$src/relay.Dockerfile" "$src/artifacts.Dockerfile" "$src/LICENSE" "$repo/"
+  cp "$src/relay.Dockerfile" "$src/artifacts.Dockerfile" "$src/LICENSE" "$src/compose.tunnel.yml" "$repo/"
   cp -R "$src/sandbox/cmd/gc-relay" "$src/sandbox/cmd/multica-supervisor" "$repo/sandbox/cmd/"
   mkdir -p "$repo/adapters"
   cp -R "$src/adapters/multica" "$repo/adapters/"

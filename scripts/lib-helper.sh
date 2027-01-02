@@ -7,7 +7,7 @@
 # the broker for work with "docker exec" (sandbox-broker helper-wait), and tells about it
 # (helper-note).
 #
-# A job is an adapter action, a network switch, or a fixed update action from lib-programs.sh. The helper runs
+# A job is an adapter action, a network switch, the tunnel of the remote entry, or a fixed update action from lib-programs.sh. The helper runs
 # nothing else, and it takes no path, address or command from the broker.
 #
 # In the one container (install/start.sh), the helper is a process of that container.
@@ -132,12 +132,12 @@ helper_job() {
         helper_end failed "The setup helper has no adapter with this name." ""
         return 0
       fi ;;
-    network)
+    network | tunnel)
       case "$name" in
         open | close) ;;
         *)
           name="$(printf %s "$name" | tr -cd 'a-z0-9-')"
-          helper_end failed "The setup helper accepts only open or close for network." ""
+          helper_end failed "The setup helper accepts only open or close for $action." ""
           return 0 ;;
       esac ;;
     *)
@@ -154,11 +154,10 @@ helper_job() {
   wait_for_install || return 0
   log="$state_dir/helper.log"
   rm -f "$state_dir/helper.phase" "$state_dir/helper.progress"
-  if [ "$action" = network ]; then
-    sh scripts/onboard.sh network "$name" > "$log" 2>&1 </dev/null &
-  else
-    sh scripts/onboard.sh platform "$action" "$name" > "$log" 2>&1 </dev/null &
-  fi
+  case "$action" in
+    add | remove) sh scripts/onboard.sh platform "$action" "$name" > "$log" 2>&1 </dev/null & ;;
+    *) sh scripts/onboard.sh "$action" "$name" > "$log" 2>&1 </dev/null & ;;
+  esac
   job_process=$!
   told="" quiet=0
   while kill -0 "$job_process" 2>/dev/null; do

@@ -27,6 +27,8 @@ tested it.
   it was verified from a real sandbox with a service that is not connected.
 - An **own agent** (a coding agent on your computer that uses the API) has no sandbox of
   Groundcrew. It can use only what you turned on. But with jobs it **can get a GitHub token** (B9).
+- The **remote entry** is the only part that the internet can reach, and it is off until you open it.
+  Who has the key of a remote agent can do what you turned on for this agent, and no more (B10).
 - Some parts are built but not verified to the end. The text says "not
   verified" at each of them.
 
@@ -37,6 +39,8 @@ flowchart LR
   owner["Owner browser"]
   caller["Adapter<br/>(groundcrew, Multica, GitHub Issues)"]
   own["Own agent<br/>(Claude Code of the owner)"]
+  remote["Remote agent<br/>(Claude Duet)"]
+  cf["Cloudflare"]
   mac["Host agent of a Mac or a Linux machine<br/>(optional)"]
 
   subgraph engine["Docker engine"]
@@ -46,6 +50,10 @@ flowchart LR
       conn["OpenConnector"]
       arts["Open Artifacts<br/>(own network, no internet)"]
       relay["Relay"]
+      door["Relay door"]
+    end
+    subgraph tnet["Network of the tunnel: no internet, no computer"]
+      cfd["cloudflared"]
     end
     helper["Setup helper<br/>has the Docker socket, no network"]
     subgraph bridge["Default bridge"]
@@ -59,6 +67,9 @@ flowchart LR
   broker -- "B7" --> arts
   own -- "B9: token of the agent, HTTP, port 3200" --> broker
   caller -- "B2: broker token" --> broker
+  remote -- "B10: HTTPS, key of the agent" --> cf
+  cfd -- "connects out" --> door --> cf
+  cfd -- "B10: only port 8094" --> door --> broker
   sbx -- "B3: run token" --> relay --> broker
   broker -- "B4: API key" --> osb
   osb -- "Docker socket" --> sbx
@@ -100,6 +111,8 @@ of the default bridge, in the range 40000 to 60000
 | **The key of the secret store** | System secure storage on the host (macOS Keychain via `/usr/bin/security` with `-T /usr/bin/security`, or Linux TPM2 via `systemd-creds --with-key=tpm2`), or an `age`-encrypted passphrase file (`store/.key.age`) on computers without secure storage. Held in RAM-only `tmpfs` (`noswap`, `/run/gc-keys/store_key`) across broker restarts by `key-holder`. Optional recovery code wraps the same key in `store/.recovery.age`. New installations never write `secrets/store_key`. | The broker (through `keys_mem`, not mounted in `connector` or sandboxes), and the host user / unlock service. After a computer or outer-container restart, RAM is empty and the broker starts locked until unlocked. |
 | **The sessions of the portal** | `/work/home/.settings/sessions.json` in the volume `groundcrew-key-homes` (`sessions.go`) | The broker. The file has the SHA-256 of the token of each session, the name of the browser, sign-in method/source/address, and times. It has no value that signs a browser in. |
 | **The tokens of the own agents** | On the computer of the owner: in the login keychain of macOS. In the broker: only the SHA-256, in `/work/home/.settings/own-agents.json` (`own_agents.go`). | Each program of the same user can ask the keychain for it (B9). The file of the broker has no value that gives access. |
+| **The keys of the remote agents** | At the maker of the agent, where the owner pasted the key. In the broker: only the SHA-256, in `/work/home/.settings/remote-agents.json` (`own_agents.go`). | The maker of the agent, and Cloudflare, which sees each request (B10). |
+| **The key of the tunnel** | The secret store, name `tunnel-key`. While the remote entry is open, also in a `tmpfs` volume (`tunnel_mem`). | The broker and the container `tunnel`. Who has it can take the public address, but not open the remote entry. |
 | **The passkeys of the portal** | `/work/home/.settings/passkeys.json` in the volume `groundcrew-key-homes` (`passkeys.go`) | The broker. Public keys, credential metadata, and per-host random user handles only. Never private keys. |
 
 ## What is inside a run sandbox
@@ -646,17 +659,18 @@ Code: `opensandbox.go` (`Client.do`), `compose.yml`.
   and no open port, and it ends when the daemon has its new container. The setup container can also start it during a portal update.
 - **The setup helper, `groundcrew-helper`, has the Docker socket all the time**
   (`scripts/lib-helper.sh`). It adds or removes an adapter, opens or closes
-  the portal in the home network, or starts fixed update jobs for the broker. It
+  the portal in the home network, starts or removes the tunnel (B10), or starts
+  fixed update jobs for the broker. It
   runs as root, with no network and no open port, and it mounts the installation
   folder and nothing else of the computer.
   - It takes only fixed actions from the broker: `add` or `remove` with the
-    name of a folder in `adapters/`, `network` with `open` or `close`, and for
+    name of a folder in `adapters/`, `network` or `tunnel` with `open` or `close`, and for
     a release `programs`, `update` or `auto-update` without arguments and
     `retry`, `return` or `works` with one name from the program table. No
     version, command, path, image or download address comes from the broker.
   - Nobody can send it a request. It asks the broker with `docker exec` over
     the local channel. A signed-in owner (B1) can request adapter changes,
-    network switches, a release, or a retry. Automatic program updates and
+    network switches, the remote entry, a release, or a retry. Automatic program updates and
     automatic Groundcrew updates have separate switches and both start off. For
     both `update` and `auto-update`, the setup container verifies the Sigstore
     signature of `release.env` against the pinned Groundcrew signing identity
@@ -982,6 +996,49 @@ What does not protect it:
 - **The name of an agent is its own text.** Another program can use the name "Claude Code". The code is
   the proof.
 
+### B10. A remote agent to the broker
+
+Code: `remote_entry.go`, `remote_mcp.go`, `remote_page.go`, `compose.tunnel.yml`,
+`scripts/lib-tunnel.sh`. Check with real containers: `scripts/test/remote_try.sh check`.
+
+An agent in the cloud of its maker calls `https://<address of the owner>/mcp`. The request goes to
+Cloudflare, through the connection that `cloudflared` opened from inside, to the relay `door`, and to
+port 8094 of the broker. No port of the computer or of the router opens.
+
+What protects it:
+
+- **Off until the owner opens it.** With the switch off, the broker has no listener on port 8094, and
+  the two containers are not there. The listener is also closed while the secret store is locked.
+- **A listener of its own.** It knows one path, for one host name. Each other request gets the same
+  empty `404`, with or without a key. The portal, the run API, the sandbox API and the API of the own
+  agents are on other ports, and the rule of the own agents (only the name `localhost`) is as before.
+- **A key for each agent**, 32 random bytes. The broker keeps only the SHA-256. No key, a wrong key and
+  a removed key get the same empty `401`, with no name of a product. `Remove access` ends the key at the
+  next request. It ends also after 30 days with no request. It is not good for another API, and the
+  token of an own agent is not good here.
+- **Nothing is selected at the start**, and "All agents" in the list of a service has no remote
+  agents. There is no tool for jobs, so a remote agent does not come to a GitHub token or a machine.
+- **cloudflared can reach only the relay.** Its network has no internet and no address of the computer
+  (`gateway_mode_ipv4: isolated`, from Docker Engine 28; the setup helper refuses an older one). The
+  relay has three fixed routes: the remote entry, and the two addresses of Cloudflare for a tunnel. So
+  a wrong service address at Cloudflare, or a person in the account at Cloudflare, does not reach the
+  portal, the connector or the home network.
+- **The setup helper takes two words** for it: `tunnel open` and `tunnel close`. The key of the tunnel
+  does not go through the helper.
+
+What does not protect it:
+
+- **Cloudflare ends the TLS.** It can read each request and answer, with the key of the agent in it. A
+  person who controls the account of the owner there can do this too, or send the address elsewhere.
+- **The key is the only proof.** Who has it is the agent, from each place. There is no second step and
+  no list of addresses. Make a new key when you do not know where the old one is.
+- **No limit for requests or wrong keys** yet, other than those of Cloudflare. A key has 256 bits, so
+  trying does not find one.
+- **The answer is for a model in the cloud.** The names of the services that you turned on leave your
+  computer. An agent that follows injected instructions can give them to others.
+- **`cloudflared` is a program of Cloudflare**, in the official image at a fixed digest. It runs with no
+  root, no capabilities and a file system that is read-only.
+
 ### The broker itself
 
 The broker is the centre. A person who controls the broker process has: all
@@ -1082,6 +1139,7 @@ Secrets at rest:
 |---|---|---|
 | **An agent that follows injected instructions** (text in a web page, an issue, a file of a repository), in a run sandbox | Commands as uid 1000 in that sandbox. The model sign-in of the program (B3d). All files of the work folders and of the key home. All rights of the GitHub token on GitHub during the run (B3e). The read actions of all connected services, and the write or destructive actions of each service where the owner set that level (B3f). 60 web fetches. Ways to send data out: the model host, GitHub, web fetch. Files that stay for the next run of the same key, and, with `groundcrew run --direct`, for the next Claude task of the same agent name. | No route to the broker run API, the portal, OpenSandbox, OpenConnector, the LAN or other sandboxes. No Docker socket. No `secrets/`. No copy of the GitHub token (proxy on, no macOS jobs). No connector token. No refresh token of Codex or Grok. The work folders of other keys are not mounted. |
 | **An own agent that follows injected instructions**, on the computer of the owner | All that the coding agent can do there, which Groundcrew does not limit. In Groundcrew: the services, jobs and artifacts that the owner turned on for it, and with jobs the GitHub token of the job (B9). | The list of the owner, the level of each service, `Remove access`, and the permission questions of the coding agent. |
+| **A person on the internet**, with the remote entry open | Learns that the address answers: an empty `404` or `401`. With the key of a remote agent: what the owner turned on for that agent. Today this is the list of its services. | No open port. One path, one key for each agent, and `Remove access` (B10). |
 | **A malicious dependency** that runs in a sandbox (an npm package, a build script, a test) | The same as the row above. It runs as the same user, with the same files, environment and network. It needs no injected text: a normal `npm install` is enough. | The same as the row above. The package host is `registry.npmjs.org` only, so the code cannot download a second stage from a different host; it can get one from npm or from GitHub. |
 | **A person on the LAN**, default settings | Nothing. The portal is on `127.0.0.1`. The relay and the execd ports are on the gateway address of the Docker bridge. If that address answers from the LAN on the Docker engine in use: not verified. | The bind addresses. And for each port its own authentication: portal sessions/pairing/passkeys, run token, execd token. |
 | **A person on the LAN**, portal opened to the LAN (`GC_BIND_ADDR=0.0.0.0`) | The sign-in page (and can fill the 20 waiting pairing slots for 5 minutes, blocking 6-character code sign-in while other methods still work). With a view of the network traffic: the session cookie or pairing exchange, because there is no TLS; then full portal control (B1). With `--admin-open`: full portal control at once. | No fixed key to guess; explicit owner approval for pairing codes, one-time links, or passkeys, when the traffic is not visible to them. |
@@ -1094,6 +1152,9 @@ Secrets at rest:
 
 Each item was checked in the code.
 
+- **The remote entry is in its first part.** A remote agent can only ask what it can use. There are no
+  tools for the services or the artifacts, no page in the portal, no limit for requests and no list of
+  the calls yet. It was not tested with a real address at Cloudflare.
 - **The own agents work only on macOS**, and only on the computer with Docker. The scripts store no
   token on Linux.
 - **No real connection of a connector service was made.** The write rule

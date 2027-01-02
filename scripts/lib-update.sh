@@ -114,6 +114,8 @@ save_running() {
 $(printf '%s\n' "$files" | tr ',' '\n')
 END
   printf '%s\n' "$files" | tr ',' '\n' > "$running.new/files"
+  # A broker that is the same keeps its label from before the tunnel.
+  ! tunnel_added || grep -q "$tunnel_file\$" "$running.new/files" || cp "$tunnel_file" "$running.new/tunnel.yml"
   cp "$toml" "$running.new/sandbox.toml"
   [ -z "$agent_service" ] || cp "$agent_folder/update.sh" "$running.new/agent-update.sh"
   rm -rf "$running"

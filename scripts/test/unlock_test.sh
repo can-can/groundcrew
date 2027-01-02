@@ -31,7 +31,7 @@ new_case() {
   bin="$root/bin"
   fake="$root/fake"
   mkdir -p "$repo/scripts" "$repo/secrets" "$repo/opensandbox" "$bin" "$fake" "$root/home/Library/LaunchAgents" "$root/etc/groundcrew" "$root/etc/systemd"
-  for f in groundcrew onboard.sh lib.sh lib-host.sh lib-unlock.sh lib-update.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh add-mac.sh; do
+  for f in groundcrew onboard.sh lib.sh lib-host.sh lib-unlock.sh lib-update.sh lib-platform.sh lib-tunnel.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh add-mac.sh; do
     cp "$src/scripts/$f" "$repo/scripts/"
   done
   chmod 0755 "$repo/scripts/groundcrew"

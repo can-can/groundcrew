@@ -249,7 +249,7 @@ layers() {
     layers "$registry/${image##*/}" "$image" </dev/null
   done
   # The official images of the other services.
-  sed -n 's/.*image[: =]*"*\([a-z0-9./-]*@sha256:[0-9a-f]*\).*/\1/p' compose.yml opensandbox/sandbox.toml | sort -u | while IFS= read -r image; do
+  sed -n 's/.*image[: =]*"*\([a-z0-9./-]*@sha256:[0-9a-f]*\).*/\1/p' compose.yml compose.tunnel.yml opensandbox/sandbox.toml | sort -u | while IFS= read -r image; do
     layers "$image" "$image" </dev/null
   done
 } > layers.txt
@@ -257,12 +257,12 @@ layers() {
 
 mkdir -p tree/scripts tree/opensandbox tree/adapters/github-issues tree/adapters/multica tree/skills
 mv images.env layers.txt tree/
-cp compose.yml LICENSE NOTICE tree/
+cp compose.yml compose.tunnel.yml LICENSE NOTICE tree/
 cp opensandbox/sandbox.toml tree/opensandbox/
 cp adapters/github-issues/compose.yml adapters/github-issues/manifest.json tree/adapters/github-issues/
 cp adapters/multica/compose.yml adapters/multica/manifest.json adapters/multica/update.sh tree/adapters/multica/
 cp -R skills/groundcrew tree/skills/
-for f in groundcrew onboard.sh lib.sh lib-host.sh lib-update.sh lib-unlock.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh programs.sh programs.txt tested-engines.txt; do
+for f in groundcrew onboard.sh lib.sh lib-host.sh lib-update.sh lib-unlock.sh lib-platform.sh lib-tunnel.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh programs.sh programs.txt tested-engines.txt; do
   cp "scripts/$f" tree/scripts/
 done
 rm .dockerignore

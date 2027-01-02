@@ -277,6 +277,63 @@ for job in "network 0.0.0.0" "network open;id" "network ../open" "network" "netw
   [ ! -e "$repo/.groundcrew/helper.log" ] || fail "a command ran"
 done
 
+new_case "a job opens and closes the tunnel, and the broker stays"
+with_helper "tunnel open" "tunnel close"
+before="$(cat "$repo/.env")"
+mkdir -p "$repo/.groundcrew/running"
+echo "$repo/compose.yml" > "$repo/.groundcrew/running/files"
+echo one > "$repo/.groundcrew/running/1.yml"
+echo 'cp .env "$FAKE_DOCKER/env_open"; ls .groundcrew/running > "$FAKE_DOCKER/running_open"' > "$FAKE_DOCKER/on_rm"
+onboard helper
+eq "$code" 0 "exit code"
+notes '[.action, .platform, .state] | join(" ")' "tunnel open running,tunnel open done,tunnel close running,tunnel close done"
+called "compose up -d --no-deps --force-recreate door tunnel"
+called "compose rm -s -f door tunnel"
+called "network rm groundcrew-tunnel"
+eq "$(grep '^pull' "$FAKE_DOCKER/log")" "pull -q $(sed -n 's/^ *image: \(cloudflare.*\)/\1/p' "$src/compose.tunnel.yml")" "the pulls"
+grep -qxF "COMPOSE_FILE=compose.yml:compose.tunnel.yml" "$FAKE_DOCKER/env_open" || fail "COMPOSE_FILE while it is open: $(cat "$FAKE_DOCKER/env_open")"
+grep -qxF tunnel.yml "$FAKE_DOCKER/running_open" || fail "the version that runs has no tunnel: $(cat "$FAKE_DOCKER/running_open")"
+eq "$(cat "$repo/.env")" "$before" ".env after the close"
+eq "$(ls "$repo/.groundcrew/running" | paste -s -d , -)" "1.yml,files" "the version that runs after the close"
+! grep '^compose up\|^compose rm' "$FAKE_DOCKER/log" | grep -q broker || fail "the broker started again"
+no_lock
+
+new_case "a close with no tunnel"
+with_helper "tunnel close"
+touch "$FAKE_DOCKER/no_tunnel"
+before="$(cat "$repo/.env")"
+onboard helper
+notes .state "running,done"
+eq "$(cat "$repo/.env")" "$before" ".env"
+
+new_case "an old engine cannot keep the tunnel apart from this computer"
+with_helper "tunnel open"
+echo 27.5.1 > "$FAKE_DOCKER/server_version"
+before="$(cat "$repo/.env")"
+onboard helper
+eq "$(jq -r .state "$FAKE_DOCKER/notes" | tail -n 1)" failed "the last state"
+eq "$(jq -r .text "$FAKE_DOCKER/notes" | tail -n 1)" "The remote entry needs Docker Engine 28 or newer. Update Docker and try again." "the cause"
+eq "$(cat "$repo/.env")" "$before" ".env"
+not_called "compose up"
+
+new_case "the image of the tunnel does not come"
+with_helper "tunnel open"
+touch "$FAKE_DOCKER/pull_base_fails"
+before="$(cat "$repo/.env")"
+onboard helper
+eq "$(jq -r .text "$FAKE_DOCKER/notes" | tail -n 1)" "The download of the tunnel failed: connection refused." "the cause"
+eq "$(cat "$repo/.env")" "$before" ".env"
+not_called "compose up"
+
+for job in "tunnel" "tunnel list" "tunnel open;id" "tunnel open extra" "tunnel ../open"; do
+  new_case "bad tunnel job: $job"
+  with_helper "$job"
+  onboard helper
+  notes .state failed
+  not_called "compose up"
+  [ ! -e "$repo/.groundcrew/helper.log" ] || fail "a command ran"
+done
+
 new_case "a wrong use"
 onboard helper now
 eq "$code" 2 "exit code"

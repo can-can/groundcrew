@@ -30,6 +30,7 @@ const (
 	secretMachinesCert  = "machines-cert"
 	secretConnectorKey  = "connector-encryption-key"
 	secretAgentGHTokens = "github-agent-tokens"
+	secretTunnelKey     = "tunnel-key"
 	// The new key of OpenConnector while its rotation runs.
 	secretConnectorKeyNext = "connector-encryption-key-next"
 )

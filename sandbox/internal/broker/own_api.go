@@ -242,14 +242,9 @@ func (o *OwnAPI) me(w http.ResponseWriter, r *http.Request, c ownCall) {
 		out.Artifacts, out.Folder = true, o.Artifacts.workspace(c.grant.Key)
 	}
 	if o.Connector.On() && o.connectors().On() {
-		_, rows, err := o.connectors().List(r.Context(), "", "", true, 0, 0)
-		if err != nil {
+		var err error
+		if out.Services, err = o.connectors().connected(r.Context(), c.grant.Key); err != nil {
 			out.Fault = "the connector does not answer now"
-		}
-		for _, row := range rows {
-			if row.Connected && row.Access.serves(c.grant.Key) {
-				out.Services = append(out.Services, OwnService{row.Service, row.Name, row.Level})
-			}
 		}
 	}
 	jobReply(w, out, nil)

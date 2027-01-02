@@ -1,0 +1,63 @@
+# The way from the internet to the remote entry of the broker (docs/threat-model.md, B10).
+# The setup helper starts and removes these two containers when the owner opens and closes
+# the remote entry (scripts/lib-tunnel.sh). An installation with no remote entry does not
+# have them.
+services:
+  # The only thing that the tunnel can reach: the remote entry, and the two addresses of
+  # Cloudflare for a tunnel. The name "door" is also in the service address that the owner
+  # writes at Cloudflare: http://door:8094.
+  door:
+    image: groundcrew-relay:dev # sh scripts/build-relay.sh
+    command:
+      - --route
+      - :8094=broker:8094
+      - --route
+      - :7844=region1.v2.argotunnel.com:7844
+      - --route
+      - :7845=region2.v2.argotunnel.com:7844
+    networks: [default, tunnel]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    restart: unless-stopped
+
+  # It connects out to Cloudflare, so no port is open. Its key comes from the broker in a
+  # file in memory, never from the settings of the container.
+  tunnel:
+    # cloudflare/cloudflared:2026.12.2
+    image: cloudflare/cloudflared@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --protocol
+      - http2
+      - --edge
+      - door:7844
+      - --edge
+      - door:7845
+      - run
+      - --token-file
+      - /run/gc-tunnel/token
+    user: "1000:1000"
+    volumes:
+      - tunnel_mem:/run/gc-tunnel:ro
+    networks: [tunnel]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    depends_on:
+      door:
+        condition: service_started
+    restart: unless-stopped
+
+networks:
+  tunnel:
+    name: groundcrew-tunnel
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      # A network that is only "internal" still has an address of the Docker host, and so
+      # each port that the host has open. With "isolated" it has none.
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

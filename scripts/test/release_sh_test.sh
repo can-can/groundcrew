@@ -24,7 +24,7 @@ has_not() { ! grep -qF -- "$1" "$2" || fail "unexpected \"$1\" in $2"; }
 repo="$tmp/repo"
 mkdir -p "$repo/scripts" "$repo/opensandbox" "$repo/adapters/github-issues" "$repo/adapters/multica" "$repo/skills/groundcrew" "$repo/install"
 cp "$src/scripts/release.sh" "$repo/scripts/"
-for f in groundcrew onboard.sh lib.sh lib-host.sh lib-update.sh lib-unlock.sh lib-platform.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh programs.sh programs.txt tested-engines.txt; do
+for f in groundcrew onboard.sh lib.sh lib-host.sh lib-update.sh lib-unlock.sh lib-platform.sh lib-tunnel.sh lib-release.sh lib-programs.sh lib-helper.sh setup.sh programs.sh programs.txt tested-engines.txt; do
   echo "# stub $f" > "$repo/scripts/$f"
 done
 for s in execd relay artifacts; do
@@ -48,6 +48,11 @@ cat > "$repo/compose.yml" <<'END'
 services:
   opensandbox-server:
     image: opensandbox/server@sha256:1111111111111111111111111111111111111111111111111111111111111111
+END
+cat > "$repo/compose.tunnel.yml" <<'END'
+services:
+  tunnel:
+    image: cloudflare/cloudflared@sha256:3333333333333333333333333333333333333333333333333333333333333333
 END
 cat > "$repo/opensandbox/sandbox.toml" <<'END'
 image = "opensandbox/egress@sha256:2222222222222222222222222222222222222222222222222222222222222222"
@@ -208,6 +213,9 @@ has "GC_DECIDE_NOTE=Check passkey before updating." "$repo/release/release.env"
 has "GC_IMAGE_EXECD=ghcr.io/can-can/groundcrew-execd@$dig_execd" "$repo/release/tree/images.env"
 has "GC_IMAGE_RELAY=ghcr.io/can-can/groundcrew-relay@$dig_relay" "$repo/release/tree/images.env"
 has "GC_IMAGE_ARTIFACTS=ghcr.io/can-can/groundcrew-artifacts@$dig_art" "$repo/release/tree/images.env"
+# The tunnel of the remote entry: its compose file, its script, and the size of its image.
+[ -f "$repo/release/tree/compose.tunnel.yml" ] && [ -f "$repo/release/tree/scripts/lib-tunnel.sh" ] || fail "the files of the tunnel are not in the release"
+has "imagetools inspect --raw cloudflare/cloudflared@sha256:3333333333333333333333333333333333333333333333333333333333333333" "$FAKE_LOG"
 # join must pass immutable @sha256: references to imagetools create, never mutable :0.2.0-linux-* tags.
 grep '^docker buildx imagetools create ' "$FAKE_LOG" > "$tmp/creates.log"
 [ -s "$tmp/creates.log" ] || fail "no imagetools create calls recorded"

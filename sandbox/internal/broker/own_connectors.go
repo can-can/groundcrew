@@ -18,6 +18,18 @@ func (a Access) serves(k key.Key) bool {
 	return a.Has(k)
 }
 
+// connected gives the services with an account that the agent of k can use now.
+func (c *ConnectorAdmin) connected(ctx context.Context, k key.Key) ([]OwnService, error) {
+	_, rows, err := c.List(ctx, "", "", true, 0, 0)
+	out := []OwnService{}
+	for _, row := range rows {
+		if row.Connected && row.Access.serves(k) {
+			out = append(out, OwnService{row.Service, row.Name, row.Level})
+		}
+	}
+	return out, err
+}
+
 // servicesOf gives the services that have g in their list.
 func (c *ConnectorAdmin) servicesOf(g AgentRef) []string {
 	if !c.On() {

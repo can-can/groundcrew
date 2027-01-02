@@ -4,6 +4,7 @@ scripts/programs.sh
 scripts/lib-programs.sh
 scripts/lib-release.sh
 scripts/lib-helper.sh
+scripts/lib-tunnel.sh
 scripts/lib-unlock.sh
 scripts/release.sh
 scripts/release-list.sh
@@ -23,6 +24,7 @@ scripts/test/unlock_test.sh
 scripts/test/unlock_real.sh
 scripts/test/container_real.sh
 scripts/test/lib-real.sh
+scripts/test/remote_try.sh
 scripts/test/runs_real.sh
 scripts/test/release_real.sh
 scripts/test/mac_real.sh

@@ -51,7 +51,7 @@
         "/^opensandbox/sandbox.toml$/",
         "/^scripts/lib.*\\.sh$/",
         "/^scripts/build-execd\\.sh$/",
-        "/^compose\\.yml$/"
+        "/^compose(\\.tunnel)?\\.yml$/"
       ],
       "matchStrings": [
         "# (?<depName>[a-z0-9./-]+):(?<currentValue>[a-z0-9.-]+)[^\\n]*\\n[^\\n]*@(?<currentDigest>sha256:[a-f0-9]{64})"

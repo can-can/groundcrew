@@ -200,10 +200,15 @@ The services after command 6:
 | `work-init` | Runs one time at each start. It makes the top folders of the volumes and sets their owner. | None |
 
 The container `groundcrew-helper` is beside them. It is the **setup helper**: it adds or removes
-an adapter, opens or closes the portal in the home network, or starts an update from the portal. It has the Docker socket, no network and no port
+an adapter, opens or closes the portal in the home network, starts or removes the tunnel of the remote entry, or starts an update from the portal. It has the Docker socket, no network and no port
 (`docs/threat-model.md`, B4). The install and each update start it. `docker rm -f groundcrew-helper`
 removes it until then, and the portal shows commands in place of the buttons. Do this also when
 you go to an older commit that has no `scripts/lib-helper.sh`: that version does not remove it.
+
+While the remote entry is open, there are two more services, from `compose.tunnel.yml`: `tunnel`
+(cloudflared) and `door` (a relay). They have no open port. The setup helper writes the file into
+`COMPOSE_FILE`, and takes it out when the remote entry closes. This needs Docker Engine 28
+(`docs/threat-model.md`, B10).
 
 The sandboxes are not services of the compose file. OpenSandbox makes them
 as containers on the default bridge of the Docker engine.
@@ -283,7 +288,7 @@ All are optional, but `GC_GATEWAY`. The scripts write `GC_GATEWAY`,
 | `GC_GATEWAY` | Written by `setup.sh` | The gateway address of the default bridge |
 | `GC_SANDBOX_REV` | Written by `build-sandbox.sh` | The ID of the sandbox image, `-`, and the ID of the execd image. The broker gets it as `--image-rev`. Do not change it by hand. |
 | `GC_PAGE_PORT` | `3200` | The port of the portal on the host. After a change, run `groundcrew skill install` again. |
-| `COMPOSE_FILE` | `compose.yml` | The compose files, with `:` between them. `platform add` and `platform remove` write it. |
+| `COMPOSE_FILE` | `compose.yml` | The compose files, with `:` between them. `platform add`, `platform remove` and the remote entry write it. |
 | `GC_COMMAND` | Written by the install and the update | How you call the command `groundcrew` from each terminal and folder, for example `docker exec groundcrew groundcrew` or `sh ~/groundcrew/scripts/groundcrew`. The portal shows its commands with it. A value that you set stays. When you return to a version that does not have this setting, it can stay in `.env`. |
 | `GC_MULTICA_RELAY_PORT` | `18080` | Only with the adapter for Multica: the port of `multica-relay` on the gateway address. Set it when a different program uses this port. |
 | `GC_PAGE_URL` | `http://localhost:<GC_PAGE_PORT>` | The address of the portal in the browser of the owner. The broker uses it as its portal address (`--page-url`), and the connector uses it as the origin of the OAuth callback address (`OOMOL_CONNECT_ORIGIN`). Set it when you open the portal at a different address. |

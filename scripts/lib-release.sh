@@ -50,7 +50,7 @@ service_images() {
   echo "$broker_image=$GC_IMAGE_BROKER"
   echo "$relay_image=$GC_IMAGE_RELAY"
   echo "$artifacts_image=$GC_IMAGE_ARTIFACTS"
-  other_images compose.yml | sed 's/\(.*\)/\1=\1/'
+  { other_images compose.yml; ! tunnel_added || other_images "$tunnel_file"; } | sed 's/\(.*\)/\1=\1/'
   for name in $(platforms); do echo "groundcrew-$name-adapter:dev=$(adapter_address "$name")"; done
 }
 

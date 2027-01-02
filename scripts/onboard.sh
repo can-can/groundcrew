@@ -72,6 +72,8 @@ artifacts_image=groundcrew-artifacts:dev
 broker_bin=/usr/local/bin/sandbox-broker
 # shellcheck source=scripts/lib-platform.sh
 . scripts/lib-platform.sh
+# shellcheck source=scripts/lib-tunnel.sh
+. scripts/lib-tunnel.sh
 # shellcheck source=scripts/lib-update.sh
 . scripts/lib-update.sh
 # shellcheck source=scripts/lib-helper.sh
@@ -651,6 +653,11 @@ case "$cmd" in
     [ $# -eq 1 ] || usage
     case "$1" in open | close) ;; *) usage ;; esac
     network_cmd "$1"
+    ;;
+  tunnel) # only for the setup helper: the broker has the switch and the key (lib-tunnel.sh)
+    [ $# -eq 1 ] || usage
+    case "$1" in open | close) ;; *) usage ;; esac
+    tunnel_cmd "$1"
     ;;
   mac-join)
     [ $# -eq 1 ] || usage
