@@ -81,6 +81,11 @@ a return, then records the bad version in `programs-skip`.
 | Debian packages and Debian, distroless, Alpine, Go, Node and Docker images | Dockerfiles, compose and build scripts | All suites and real install. Debian packages resolve at image build time. |
 | Build and test utilities | `sandbox/Makefile`, `scripts/test/suites.sh`, workflows | CI and Linux suites |
 
+`scripts/check.sh`, the quick check in a sandbox, has no versions of its own: Go and
+ShellCheck come from `sandbox/Makefile`, as in the suites. Renovate opens a pull request for
+a new ShellCheck, and the gate leaves it to the owner, because a new version can have new
+warnings.
+
 CI (`.github/workflows/ci.yml`) runs all eight suites on GitHub-hosted Linux
 runners for the public repository (`lint`, `scripts`, `broker`, `others`,
 `portal`, `pages`, `race`, `mesh`). The `lint` suite also runs

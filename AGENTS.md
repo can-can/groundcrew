@@ -51,6 +51,16 @@ To run only some browser checks in the sandbox, give a regular expression for
 their names, for example `ONLY='^setup-' node sandbox/pagecheck/run.js`.
 To test the command itself, run `node sandbox/pagecheck/run_test.js`.
 
+In a sandbox, run this before each Linux job. It finds a wrong name or a ShellCheck
+warning in seconds, and such a job does not wait for the Linux machine only to fail:
+
+    bash scripts/check.sh
+
+It runs gofmt, `go vet ./...` (which compiles the programs and their tests) and ShellCheck,
+with the versions and the script list of the full tests. It runs no test and does not compile
+`sandbox/meshhost/`, so it never replaces the full tests. The first run gets the tools from
+GitHub (about 1 minute). A new script goes into `scripts/test/shellcheck.txt`.
+
 For commands that need Docker, send a Linux job from the sandbox:
 
     linux-run submit -C . --timeout 90m -- bash scripts/test/suites.sh
