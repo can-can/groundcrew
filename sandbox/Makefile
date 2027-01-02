@@ -26,6 +26,9 @@ host-agent:
 STATICCHECK := honnef.co/go/tools/cmd/staticcheck@v0.8.2
 # renovate: datasource=go depName=golang.org/x/vuln
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
+# ShellCheck is for scripts/test/suites.sh and scripts/check.sh.
+# renovate: datasource=github-releases depName=koalaman/shellcheck
+SHELLCHECK := 0.12.0
 check:
 	$(RUN) sh -c 'test -z "$$(gofmt -l .)" || { echo "gofmt: these files need a format:"; gofmt -l .; exit 1; }; \
 		go vet ./... && go run ./cmd/workflow-lint ../.github/workflows && go run $(STATICCHECK) ./... && go run $(GOVULNCHECK) ./... && go test -race ./...'

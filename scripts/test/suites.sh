@@ -26,7 +26,7 @@ mkdir -p "$out"
 # The versions are those of sandbox/Makefile.
 value() { sed -n "s/^$1 := //p" "$repo/sandbox/Makefile"; }
 go_image="$(value IMAGE)"; mesh_image="$(value MESH_IMAGE)"; playwright="$(value PLAYWRIGHT)"
-node_image="$(value NODE_IMAGE)"; staticcheck="$(value STATICCHECK)"; govulncheck="$(value GOVULNCHECK)"
+node_image="$(value NODE_IMAGE)"; staticcheck="$(value STATICCHECK)"; govulncheck="$(value GOVULNCHECK)"; shellcheck="$(value SHELLCHECK)"
 debian_image="$(sed -n 's/^FROM \(debian:[^ ]*\) AS programs$/\1/p' "$repo/sandbox.Dockerfile")"
 page_image="mcr.microsoft.com/playwright:v$playwright-noble"
 # The containers of a job have its ID in their name, so a different job on this
@@ -75,6 +75,9 @@ sandbox_image() {
 }
 
 scripts() {
+  local shell_files
+  # A Mac has bash 3.2, which has no mapfile.
+  IFS=$'\n' read -r -d '' -a shell_files < "$repo/scripts/test/shellcheck.txt"
   local on=(docker run --rm -v "$repo":/gc:ro)
   part onboard "${on[@]}" alpine:3 sh /gc/scripts/test/onboard_test.sh &
   part helper "${on[@]}" --tmpfs /small:size=2m alpine:3 sh /gc/scripts/test/helper_test.sh &
@@ -103,7 +106,8 @@ scripts() {
   part unlock "${on[@]}" --network none alpine:3 sh /gc/scripts/test/unlock_test.sh &
   # shellcheck disable=SC2016
   part unlock-bash32 "${on[@]}" --network none bash:3.2 bash -c 'ln -sf /usr/local/bin/bash /bin/sh; sh /gc/scripts/test/unlock_test.sh' &
-  part shellcheck "${on[@]}" -w /gc koalaman/shellcheck:stable -S warning linux/join.sh adapters/multica/check-instructions.sh scripts/programs.sh scripts/lib-programs.sh scripts/lib-release.sh scripts/lib-helper.sh scripts/lib-unlock.sh scripts/release.sh scripts/release-list.sh scripts/test/release_test.sh scripts/test/release_sh_test.sh scripts/test/install_real.sh scripts/test/programs_there.sh scripts/test/helper_test.sh scripts/lib-host.sh skills/groundcrew/api.sh skills/groundcrew/send.sh install/start.sh install/install.sh scripts/test/start_test.sh scripts/test/install_test.sh scripts/test/unlock_test.sh scripts/test/unlock_real.sh scripts/test/container_real.sh scripts/test/lib-real.sh scripts/test/runs_real.sh scripts/test/release_real.sh scripts/test/mac_real.sh scripts/test/tpm_real.sh scripts/test/keychain_real.sh scripts/test/suites.sh scripts/test/join_linux_test.sh scripts/test/sandbox_test.sh &
+  part check in_go sh -c 'apt-get -qq update && apt-get -qq install -y jq python3 && sh ../scripts/test/check_test.sh' &
+  part shellcheck "${on[@]}" -w /gc "koalaman/shellcheck:v$shellcheck" -S warning "${shell_files[@]}" &
   parts
 }
 
